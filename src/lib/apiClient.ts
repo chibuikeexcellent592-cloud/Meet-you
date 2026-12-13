@@ -1,0 +1,821 @@
+import type {
+  ActivityEvent,
+  Announcement,
+  AuditLog,
+  BlockedUser,
+  CallRecord,
+  ChatMessage,
+  ContactItem,
+  Conversation,
+  ConversationMember,
+  MessageType,
+  NotificationItem,
+  ReportRecord,
+  ScheduledCallItem,
+  SiteConfig,
+  StarredMessage,
+  StatusUpdate,
+  StickerItem,
+  StorageSummaryResponse,
+  UserChatPointer,
+  UserProfile,
+  WorldwideMusicTrack,
+} from '../types/meetyou';
+
+// Session token stays strictly in JS memory (paired with HttpOnly cookie on server)
+let memorySessionToken: string | null = null;
+
+export function setSessionToken(token: string | null): void {
+  memorySessionToken = token;
+}
+
+export function getSessionToken(): string | null {
+  return memorySessionToken;
+}
+
+export async function apiFetch<T = unknown>(url: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
+  headers.set('X-Requested-With', 'MeetYouWeb');
+  if (memorySessionToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${memorySessionToken}`);
+  }
+
+  const res = await fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  const text = await res.text();
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    parsed = {};
+  }
+
+  if (!res.ok) {
+    throw new Error(typeof parsed.error === 'string' ? parsed.error : `Request failed (${res.status})`);
+  }
+  return parsed as T;
+}
+
+// --- Public Site Config & Admin Status ---
+export async function fetchSiteConfig(): Promise<SiteConfig> {
+  const res = await apiFetch<{ siteConfig: SiteConfig }>('/api/site-config');
+  return res.siteConfig;
+}
+
+export async function fetchAdminStatus(): Promise<{ envConfigured: boolean; claimed: boolean }> {
+  return apiFetch('/api/admin/status');
+}
+
+// --- Auth ---
+export async function registerAccount(payload: {
+  displayName: string;
+  password?: string;
+  e2eePublicKey?: string;
+  deviceLabel?: string;
+}): Promise<{ token: string; user: UserProfile; siteConfig: SiteConfig }> {
+  const res = await apiFetch<{ token: string; user: UserProfile; siteConfig: SiteConfig }>('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setSessionToken(res.token);
+  return res;
+}
+
+export interface LoginResult {
+  requiresTwoStep?: boolean;
+  hintName?: string;
+  token?: string;
+  user?: UserProfile;
+  siteConfig?: SiteConfig;
+}
+
+export async function loginAccount(payload: {
+  identifier: string;
+  password?: string;
+  twoStepPin?: string;
+  deviceLabel?: string;
+}): Promise<LoginResult> {
+  const res = await apiFetch<LoginResult>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (res.token) {
+    setSessionToken(res.token);
+  }
+  return res;
+}
+
+export async function loginAdminPortal(payload: {
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: UserProfile; siteConfig: SiteConfig }> {
+  const res = await apiFetch<{ token: string; user: UserProfile; siteConfig: SiteConfig }>('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setSessionToken(res.token);
+  return res;
+}
+
+export async function restoreSession(): Promise<{ token: string; user: UserProfile; siteConfig: SiteConfig } | null> {
+  try {
+    const res = await apiFetch<{
+      authenticated?: boolean;
+      token?: string;
+      user?: UserProfile | null;
+      siteConfig: SiteConfig;
+    }>('/api/auth/me');
+    if (res.authenticated === false || !res.token || !res.user) {
+      setSessionToken(null);
+      return null;
+    }
+    setSessionToken(res.token);
+    return { token: res.token, user: res.user, siteConfig: res.siteConfig };
+  } catch {
+    setSessionToken(null);
+    return null;
+  }
+}
+
+export async function logoutAccount(): Promise<void> {
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  } finally {
+    setSessionToken(null);
+  }
+}
+
+export async function updateMyProfile(patch: Partial<UserProfile>): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>('/api/auth/me', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return res.user;
+}
+
+export async function changeMyPassword(currentPassword: string | undefined, newPassword: string): Promise<UserProfile> {
+  const res = await apiFetch<{ ok: boolean; user: UserProfile }>('/api/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  return res.user;
+}
+
+export async function setTwoStepApi(enabled: boolean, pin?: string): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>('/api/auth/two-step', {
+    method: 'POST',
+    body: JSON.stringify({ enabled, pin }),
+  });
+  return res.user;
+}
+
+export async function addPasskeyApi(label: string): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>('/api/auth/passkeys', {
+    method: 'POST',
+    body: JSON.stringify({ label }),
+  });
+  return res.user;
+}
+
+export async function deletePasskeyApi(id: string): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>(`/api/auth/passkeys/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  return res.user;
+}
+
+export async function rotatePrivateNumberApi(): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>('/api/auth/rotate-number', {
+    method: 'POST',
+  });
+  return res.user;
+}
+
+export async function rotateQrTokenApi(): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>('/api/auth/rotate-qr', {
+    method: 'POST',
+  });
+  return res.user;
+}
+
+export async function deleteMyAccount(): Promise<void> {
+  await apiFetch('/api/auth/me', { method: 'DELETE' });
+  setSessionToken(null);
+}
+
+export async function chatLockPinApi(payload: {
+  action: 'setup' | 'verify' | 'change';
+  pin: string;
+  currentPin?: string;
+}): Promise<{ ok: boolean; verified: boolean; user: UserProfile }> {
+  return apiFetch('/api/auth/chat-lock-pin', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function linkDeviceSessionApi(payload: {
+  label: string;
+  platform?: string;
+}): Promise<{ device: { deviceId: string; label: string; platform: string; lastActiveAt: string }; user: UserProfile }> {
+  return apiFetch('/api/auth/devices/link', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function removeDeviceSessionApi(deviceId: string): Promise<UserProfile> {
+  const res = await apiFetch<{ ok: boolean; user: UserProfile }>(
+    `/api/auth/devices/${encodeURIComponent(deviceId)}`,
+    { method: 'DELETE' },
+  );
+  return res.user;
+}
+
+// --- Users, Contacts, Blocked, Starred ---
+export async function lookupUserByNumberApi(number: string): Promise<UserProfile | null> {
+  const clean = number.replace(/\D/g, '');
+  if (clean.length !== 10) return null;
+  const res = await apiFetch<{ user: UserProfile | null }>(
+    `/api/users/lookup-number?number=${encodeURIComponent(clean)}`,
+  );
+  return res.user;
+}
+
+export async function searchUsersApi(q: string): Promise<UserProfile[]> {
+  const res = await apiFetch<{ users: UserProfile[] }>(`/api/users/search?q=${encodeURIComponent(q)}`);
+  return res.users;
+}
+
+export async function fetchUserDirectory(): Promise<UserProfile[]> {
+  const res = await apiFetch<{ users: UserProfile[] }>('/api/users/directory');
+  return res.users;
+}
+
+export async function fetchUserById(uid: string): Promise<UserProfile | null> {
+  try {
+    const res = await apiFetch<{ user: UserProfile }>(`/api/users/${encodeURIComponent(uid)}`);
+    return res.user;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchContacts(): Promise<ContactItem[]> {
+  const res = await apiFetch<{ contacts: ContactItem[] }>('/api/contacts');
+  return res.contacts;
+}
+
+export async function addContactApi(contactUid: string): Promise<ContactItem[]> {
+  const res = await apiFetch<{ contacts: ContactItem[] }>('/api/contacts', {
+    method: 'POST',
+    body: JSON.stringify({ contactUid }),
+  });
+  return res.contacts;
+}
+
+export async function removeContactApi(contactUid: string): Promise<void> {
+  await apiFetch(`/api/contacts/${encodeURIComponent(contactUid)}`, { method: 'DELETE' });
+}
+
+export async function fetchBlockedUsers(): Promise<BlockedUser[]> {
+  const res = await apiFetch<{ blocked: BlockedUser[] }>('/api/blocked');
+  return res.blocked;
+}
+
+export async function blockUserApi(blockedUid: string, blockedName?: string, reason?: string): Promise<BlockedUser[]> {
+  const res = await apiFetch<{ blocked: BlockedUser[] }>('/api/blocked', {
+    method: 'POST',
+    body: JSON.stringify({ blockedUid, blockedName, reason }),
+  });
+  return res.blocked;
+}
+
+export async function unblockUserApi(blockedUid: string): Promise<void> {
+  await apiFetch(`/api/blocked/${encodeURIComponent(blockedUid)}`, { method: 'DELETE' });
+}
+
+export async function fetchStarredMessages(): Promise<StarredMessage[]> {
+  const res = await apiFetch<{ starred: StarredMessage[] }>('/api/starred');
+  return res.starred;
+}
+
+export async function toggleStarMessageApi(payload: {
+  msgId: string;
+  convId: string;
+  senderName?: string;
+  previewText: string;
+}): Promise<{ starred: boolean; items: StarredMessage[] }> {
+  return apiFetch('/api/starred', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+// --- Favourites & Stickers ---
+export async function fetchFavouritesApi(): Promise<string[]> {
+  const res = await apiFetch<{ favourites: string[] }>('/api/favourites');
+  return res.favourites;
+}
+
+export async function toggleFavouriteApi(targetId: string): Promise<{ isFavourite: boolean; favourites: string[] }> {
+  return apiFetch('/api/favourites/toggle', {
+    method: 'POST',
+    body: JSON.stringify({ targetId }),
+  });
+}
+
+export async function fetchStickersApi(): Promise<StickerItem[]> {
+  const res = await apiFetch<{ stickers: StickerItem[] }>('/api/stickers');
+  return res.stickers;
+}
+
+export async function createStickerApi(payload: {
+  name: string;
+  packName?: string;
+  imageUrl: string;
+  isPublic?: boolean;
+}): Promise<StickerItem> {
+  const res = await apiFetch<{ sticker: StickerItem }>('/api/stickers', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.sticker;
+}
+
+export async function deleteStickerApi(stickerId: string): Promise<void> {
+  await apiFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, { method: 'DELETE' });
+}
+
+// --- Chats & Messages ---
+export async function fetchUserChats(): Promise<UserChatPointer[]> {
+  const res = await apiFetch<{ chats: UserChatPointer[] }>('/api/chats');
+  return res.chats;
+}
+
+export async function updateChatPrefsApi(
+  convId: string,
+  prefs: Partial<Pick<UserChatPointer, 'pinned' | 'archived' | 'muted' | 'locked' | 'unreadCount'>>,
+): Promise<void> {
+  await apiFetch(`/api/chats/${encodeURIComponent(convId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(prefs),
+  });
+}
+
+export async function clearChatApi(convId: string): Promise<void> {
+  await apiFetch(`/api/chats/${encodeURIComponent(convId)}/clear`, { method: 'POST' });
+}
+
+export async function deleteChatApi(convId: string): Promise<void> {
+  await apiFetch(`/api/chats/${encodeURIComponent(convId)}`, { method: 'DELETE' });
+}
+
+export async function fetchStorageSummaryApi(): Promise<StorageSummaryResponse> {
+  return apiFetch('/api/storage/summary');
+}
+
+export async function deleteConversationMediaApi(convId: string, msgId: string): Promise<void> {
+  await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/media/${encodeURIComponent(msgId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function createOrOpenDirectChatApi(peerUid: string): Promise<string> {
+  const res = await apiFetch<{ convId: string }>('/api/chats/direct', {
+    method: 'POST',
+    body: JSON.stringify({ peerUid }),
+  });
+  return res.convId;
+}
+
+export async function createGroupChatApi(payload: {
+  title: string;
+  description?: string;
+  memberUids: string[];
+}): Promise<{ convId: string; inviteCode: string; conversation: Conversation }> {
+  return apiFetch('/api/chats/group', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function joinGroupByCodeApi(inviteCode: string): Promise<{ convId: string; title?: string }> {
+  return apiFetch('/api/chats/join', {
+    method: 'POST',
+    body: JSON.stringify({ inviteCode }),
+  });
+}
+
+export async function fetchConversationDetail(convId: string): Promise<{
+  conversation: Conversation;
+  members: ConversationMember[];
+}> {
+  return apiFetch(`/api/conversations/${encodeURIComponent(convId)}`);
+}
+
+export async function updateConversationApi(
+  convId: string,
+  patch: Partial<Conversation> & { regenerateInvite?: boolean },
+): Promise<Conversation> {
+  const res = await apiFetch<{ conversation: Conversation }>(`/api/conversations/${encodeURIComponent(convId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return res.conversation;
+}
+
+export async function addGroupMemberApi(convId: string, uid: string): Promise<void> {
+  await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/members`, {
+    method: 'POST',
+    body: JSON.stringify({ uid }),
+  });
+}
+
+export async function updateGroupMemberRoleApi(convId: string, uid: string, role: 'admin' | 'member'): Promise<void> {
+  await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/members/${encodeURIComponent(uid)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ role }),
+  });
+}
+
+export async function removeGroupMemberApi(convId: string, uid: string): Promise<void> {
+  await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/members/${encodeURIComponent(uid)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchMessagesApi(convId: string): Promise<ChatMessage[]> {
+  const res = await apiFetch<{ messages: ChatMessage[] }>(
+    `/api/conversations/${encodeURIComponent(convId)}/messages`,
+  );
+  return res.messages;
+}
+
+export async function sendMessageApi(
+  convId: string,
+  payload: Partial<ChatMessage> & { type: MessageType },
+): Promise<ChatMessage> {
+  const res = await apiFetch<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(convId)}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.message;
+}
+
+export async function patchMessageApi(
+  convId: string,
+  msgId: string,
+  patch: { reactionEmoji?: string; editText?: string; deleteForAll?: boolean; pinned?: boolean },
+): Promise<ChatMessage> {
+  const res = await apiFetch<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+  );
+  return res.message;
+}
+
+export async function votePollMessageApi(convId: string, msgId: string, optionId: string): Promise<ChatMessage> {
+  const res = await apiFetch<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}/vote`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ optionId }),
+    },
+  );
+  return res.message;
+}
+
+// --- Statuses & Worldwide Music ---
+export async function fetchStatusesApi(): Promise<StatusUpdate[]> {
+  const res = await apiFetch<{ statuses: StatusUpdate[] }>('/api/statuses');
+  return res.statuses;
+}
+
+export async function postStatusApi(payload: {
+  type: 'text' | 'image' | 'video';
+  text?: string;
+  bgColor?: string;
+  mediaUrl?: string;
+  caption?: string;
+  filter?: string;
+  musicTrack?: string;
+  musicArtist?: string;
+  musicArtwork?: string;
+  musicPreviewUrl?: string;
+  musicSourceUrl?: string;
+  textOverlay?: StatusUpdate['textOverlay'];
+  stickerOverlay?: { imageUrl: string; name: string };
+  textStyle?: 'sans' | 'serif' | 'mono';
+  excludedUids?: string[];
+  closeFriendsOnly?: boolean;
+  resharedFrom?: { uid: string; authorName: string };
+  visibility?: 'everyone' | 'contacts' | 'excluded' | 'close_friends';
+}): Promise<StatusUpdate> {
+  const res = await apiFetch<{ status: StatusUpdate }>('/api/statuses', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.status;
+}
+
+export async function viewStatusApi(statusId: string, reaction?: string): Promise<StatusUpdate> {
+  const res = await apiFetch<{ status: StatusUpdate }>(`/api/statuses/${encodeURIComponent(statusId)}/view`, {
+    method: 'POST',
+    body: JSON.stringify({ reaction }),
+  });
+  return res.status;
+}
+
+export async function deleteStatusApi(statusId: string): Promise<void> {
+  await apiFetch(`/api/statuses/${encodeURIComponent(statusId)}`, { method: 'DELETE' });
+}
+
+export async function searchWorldwideMusicApi(params: {
+  q?: string;
+  country?: string;
+  era?: 'all' | 'latest' | 'classic';
+}): Promise<{ country: string; tracks: WorldwideMusicTrack[] }> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set('q', params.q);
+  if (params.country) qs.set('country', params.country);
+  if (params.era) qs.set('era', params.era);
+  return apiFetch(`/api/music/search?${qs.toString()}`);
+}
+
+export async function resolveMusicLinkApi(url: string): Promise<WorldwideMusicTrack> {
+  const res = await apiFetch<{ track: WorldwideMusicTrack }>('/api/music/resolve-link', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+  return res.track;
+}
+
+// --- Calls ---
+export async function fetchCallsApi(): Promise<CallRecord[]> {
+  const res = await apiFetch<{ calls: CallRecord[] }>('/api/calls');
+  return res.calls;
+}
+
+export async function createCallRecordApi(payload: {
+  id?: string;
+  calleeId: string;
+  convId?: string;
+  callType: 'voice' | 'video';
+}): Promise<CallRecord> {
+  const res = await apiFetch<{ call: CallRecord }>('/api/calls', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.call;
+}
+
+export async function updateCallRecordApi(
+  callId: string,
+  patch: { status?: CallRecord['status']; durationSec?: number },
+): Promise<CallRecord> {
+  const res = await apiFetch<{ call: CallRecord }>(`/api/calls/${encodeURIComponent(callId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return res.call;
+}
+
+export async function fetchScheduledCallsApi(): Promise<ScheduledCallItem[]> {
+  const res = await apiFetch<{ scheduledCalls: ScheduledCallItem[] }>('/api/calls/scheduled');
+  return res.scheduledCalls;
+}
+
+export async function createScheduledCallApi(payload: {
+  peerUid: string;
+  callType: 'voice' | 'video';
+  title?: string;
+  scheduledAt: number;
+}): Promise<ScheduledCallItem> {
+  const res = await apiFetch<{ scheduledCall: ScheduledCallItem }>('/api/calls/scheduled', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.scheduledCall;
+}
+
+export async function deleteScheduledCallApi(id: string): Promise<void> {
+  await apiFetch(`/api/calls/scheduled/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// --- Notifications & Reports ---
+export async function fetchNotificationsApi(): Promise<NotificationItem[]> {
+  const res = await apiFetch<{ notifications: NotificationItem[] }>('/api/notifications');
+  return res.notifications;
+}
+
+export async function markNotificationReadApi(id: string): Promise<void> {
+  await apiFetch(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' });
+}
+
+export async function markAllNotificationsReadApi(): Promise<void> {
+  await apiFetch('/api/notifications/read-all', { method: 'POST' });
+}
+
+export async function submitReportApi(payload: {
+  targetType: 'user' | 'group' | 'message';
+  targetId: string;
+  targetLabel?: string;
+  reason: string;
+  details?: string;
+  reportedExcerpt?: string;
+}): Promise<ReportRecord> {
+  const res = await apiFetch<{ report: ReportRecord }>('/api/reports', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.report;
+}
+
+// --- Admin Full Control, God-Mode Eyes & Website Editor ---
+export interface AdminOverviewResponse {
+  users: UserProfile[];
+  conversations: Conversation[];
+  reports: ReportRecord[];
+  announcements: Announcement[];
+  statuses: StatusUpdate[];
+  calls: CallRecord[];
+  stickers: StickerItem[];
+  scheduledCalls: ScheduledCallItem[];
+  totalMessages: number;
+  activityFeed: ActivityEvent[];
+  auditLogs: AuditLog[];
+  siteConfig: SiteConfig;
+  onlineUids: string[];
+  callMetrics: { activeCalls: number; totalSignaled: number; failedSignals: number };
+}
+
+export interface AdminUserInspection {
+  user: UserProfile;
+  contacts: ContactItem[];
+  blocked: BlockedUser[];
+  starred: StarredMessage[];
+  chats: UserChatPointer[];
+  calls: CallRecord[];
+  statuses: StatusUpdate[];
+  stickers: StickerItem[];
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
+  return apiFetch('/api/admin/overview');
+}
+
+export async function adminFetchConversationMessages(convId: string): Promise<{
+  conversation: Conversation;
+  members: ConversationMember[];
+  messages: ChatMessage[];
+}> {
+  return apiFetch(`/api/admin/conversations/${encodeURIComponent(convId)}/messages`);
+}
+
+export async function adminInjectMessage(
+  convId: string,
+  text: string,
+  type: 'text' | 'system' = 'text',
+): Promise<ChatMessage> {
+  const res = await apiFetch<{ message: ChatMessage }>(
+    `/api/admin/conversations/${encodeURIComponent(convId)}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ text, type }),
+    },
+  );
+  return res.message;
+}
+
+export async function adminDeleteMessage(convId: string, msgId: string): Promise<void> {
+  await apiFetch(
+    `/api/admin/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function adminInspectUser(uid: string): Promise<AdminUserInspection> {
+  return apiFetch(`/api/admin/users/${encodeURIComponent(uid)}/inspect`);
+}
+
+export async function adminImpersonateUser(uid: string): Promise<{
+  token: string;
+  user: UserProfile;
+  siteConfig: SiteConfig;
+}> {
+  const res = await apiFetch<{ token: string; user: UserProfile; siteConfig: SiteConfig }>(
+    `/api/admin/impersonate/${encodeURIComponent(uid)}`,
+    { method: 'POST' },
+  );
+  setSessionToken(res.token);
+  return res;
+}
+
+export async function adminDeleteStatus(id: string): Promise<void> {
+  await apiFetch(`/api/admin/statuses/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function adminDeleteCall(id: string): Promise<void> {
+  await apiFetch(`/api/admin/calls/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function adminCreateUserApi(payload: {
+  displayName: string;
+  password?: string;
+  username?: string;
+  privateNumber?: string;
+  email?: string;
+  bio?: string;
+  role?: 'user' | 'admin' | 'founder';
+  accountStatus?: 'active' | 'suspended' | 'banned' | 'deactivated';
+  verified?: boolean;
+}): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.user;
+}
+
+export async function adminUpdateUserApi(
+  uid: string,
+  patch: Partial<UserProfile> & { newPassword?: string; clearPassword?: boolean },
+): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>(`/api/admin/users/${encodeURIComponent(uid)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return res.user;
+}
+
+export async function adminDeleteUserApi(uid: string): Promise<void> {
+  await apiFetch(`/api/admin/users/${encodeURIComponent(uid)}`, { method: 'DELETE' });
+}
+
+export async function adminDeleteAllUsersApi(): Promise<{ removed: number }> {
+  return apiFetch('/api/admin/users/delete-all', { method: 'POST' });
+}
+
+export async function adminUpdateConversationApi(
+  convId: string,
+  patch: Partial<Conversation>,
+): Promise<Conversation> {
+  const res = await apiFetch<{ conversation: Conversation }>(`/api/admin/conversations/${encodeURIComponent(convId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return res.conversation;
+}
+
+export async function adminDeleteConversationApi(convId: string): Promise<void> {
+  await apiFetch(`/api/admin/conversations/${encodeURIComponent(convId)}`, { method: 'DELETE' });
+}
+
+export async function adminUpdateReportApi(
+  reportId: string,
+  patch: { status?: ReportRecord['status']; resolutionNote?: string },
+): Promise<ReportRecord> {
+  const res = await apiFetch<{ report: ReportRecord }>(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return res.report;
+}
+
+export async function adminSaveSiteConfigApi(config: Partial<SiteConfig>): Promise<SiteConfig> {
+  const res = await apiFetch<{ siteConfig: SiteConfig }>('/api/admin/site-config', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  });
+  return res.siteConfig;
+}
+
+export async function adminBroadcastApi(payload: {
+  title: string;
+  body: string;
+  type: 'announcement' | 'maintenance' | 'update';
+  targetAudience: 'all' | 'admins' | 'verified';
+}): Promise<{ announcement: Announcement; recipients: number }> {
+  return apiFetch('/api/admin/broadcast', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminDeleteAnnouncementApi(id: string): Promise<void> {
+  await apiFetch(`/api/admin/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}

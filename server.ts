@@ -1,0 +1,4055 @@
+import express, { type Request, type Response, type NextFunction } from 'express';
+import http from 'http';
+import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import multer from 'multer';
+import { WebSocketServer, WebSocket } from 'ws';
+import { createServer as createViteServer } from 'vite';
+import {
+  DEFAULT_PRIVACY,
+  DEFAULT_SITE_CONFIG,
+  hashPasswordScrypt,
+  store,
+  verifyPasswordScrypt,
+  type StoredConversation,
+  type StoredUser,
+} from './serverStore.ts';
+import type {
+  ActivityEvent,
+  Announcement,
+  AuditLog,
+  CallRecord,
+  ChatMessage,
+  ConversationMember,
+  CustomChatList,
+  NotificationItem,
+  ReportRecord,
+  ScheduledCallItem,
+  SiteConfig,
+  StatusUpdate,
+  StickerItem,
+  StorageLargeFileItem,
+  StoragePerChatItem,
+  StorageSummaryResponse,
+  UserChatPointer,
+  WorldwideMusicTrack,
+} from './src/types/meetyou.ts';
+
+dotenv.config();
+
+const PORT = 3000;
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const SESSION_SECRET_FILE = path.resolve(DATA_DIR, '.session_secret');
+const SESSION_COOKIE = 'meetyou_session';
+const DESIGNATED_FOUNDER_EMAIL = (process.env.FOUNDER_EMAIL || 'chibuikeexcellent592@gmail.com').trim().toLowerCase();
+
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+function loadOrCreateSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32) {
+    return process.env.SESSION_SECRET;
+  }
+  if (process.env.FOUNDER_SESSION_SECRET && process.env.FOUNDER_SESSION_SECRET.length >= 32) {
+    return process.env.FOUNDER_SESSION_SECRET;
+  }
+  try {
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(48).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(48).toString('hex');
+  }
+}
+
+const SESSION_SECRET = loadOrCreateSessionSecret();
+
+interface SessionPayload {
+  uid: string;
+  role: 'user' | 'admin' | 'founder';
+  iat: number;
+  exp: number;
+}
+
+interface AuthenticatedRequest extends Request {
+  currentUser?: StoredUser;
+  sessionToken?: string;
+}
+
+function signSessionToken(uid: string, role: 'user' | 'admin' | 'founder', ttlMs = 14 * 24 * 60 * 60 * 1000): string {
+  const payload = Buffer.from(
+    JSON.stringify({ uid, role, iat: Date.now(), exp: Date.now() + ttlMs }),
+    'utf8',
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token: string): SessionPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  if (sig.length !== expectedSig.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as SessionPayload;
+    if (!parsed || typeof parsed.uid !== 'string' || typeof parsed.exp !== 'number') return null;
+    if (parsed.exp <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return proto.includes('https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${14 * 24 * 60 * 60}`,
+  ];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isHttps = isHttpsRequest(req);
+  const parts = [`${SESSION_COOKIE}=`, 'Path=/', 'HttpOnly', 'Max-Age=0'];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function extractToken(req: Request): { token: string; fromHeader: boolean } {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const t = authHeader.slice('Bearer '.length).trim();
+    if (t) return { token: t, fromHeader: true };
+  }
+  const cookies = parseCookies(req);
+  return { token: cookies[SESSION_COOKIE] || '', fromHeader: false };
+}
+
+function passesCsrfCheck(req: Request, fromHeader: boolean): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+  if (fromHeader) return true;
+  if (req.headers['x-requested-with'] === 'MeetYouWeb') return true;
+  const origin = req.headers.origin;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0];
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).hostname;
+      if (originHost === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+// --- Sliding Window Rate Limiter ---
+const rateBuckets = new Map<string, number[]>();
+function rateLimit(maxRequests: number | (() => number), windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const limit = typeof maxRequests === 'function' ? maxRequests() : maxRequests;
+    const key = `${req.ip || 'unknown'}:${req.baseUrl}${req.path}`;
+    const now = Date.now();
+    const timestamps = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+    if (timestamps.length >= limit) {
+      res.status(429).json({ error: 'Too many requests. Please slow down.' });
+      return;
+    }
+    timestamps.push(now);
+    rateBuckets.set(key, timestamps);
+    next();
+  };
+}
+
+function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const { token, fromHeader } = extractToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Unauthorized: Sign in required.' });
+    return;
+  }
+  if (!passesCsrfCheck(req, fromHeader)) {
+    res.status(403).json({ error: 'Blocked by CSRF check.' });
+    return;
+  }
+  const decoded = verifySessionToken(token);
+  if (!decoded) {
+    res.status(401).json({ error: 'Session expired. Please sign in again.' });
+    return;
+  }
+  const user = store.data.users[decoded.uid];
+  if (!user) {
+    res.status(401).json({ error: 'Account no longer exists.' });
+    return;
+  }
+  if (user.accountStatus === 'banned' || user.accountStatus === 'suspended') {
+    res.status(403).json({ error: `Account is ${user.accountStatus}. Contact an administrator.` });
+    return;
+  }
+  req.currentUser = user;
+  req.sessionToken = token;
+  next();
+}
+
+function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  requireAuth(req, res, () => {
+    const u = req.currentUser;
+    if (!u || (u.role !== 'admin' && u.role !== 'founder')) {
+      res.status(403).json({ error: 'Administrator privileges required.' });
+      return;
+    }
+    next();
+  });
+}
+
+// --- Safe Media Upload Storage ---
+const ALLOWED_MIME_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'image/avif': '.avif',
+  'audio/webm': '.webm',
+  'audio/ogg': '.ogg',
+  'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
+  'audio/aac': '.aac',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'video/mp4': '.mp4',
+  'video/x-m4v': '.m4v',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'video/3gpp': '.3gp',
+  'video/3gpp2': '.3g2',
+  'video/mpeg': '.mpeg',
+  'video/ogg': '.ogv',
+  'video/x-matroska': '.mkv',
+  'video/avi': '.avi',
+  'video/x-msvideo': '.avi',
+  'application/pdf': '.pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/msword': '.doc',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'application/zip': '.zip',
+};
+
+const SAFE_EXT_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.avif': 'image/avif',
+  '.webm': 'video/webm',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.3gp': 'video/3gpp',
+  '.3g2': 'video/3gpp2',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpeg',
+  '.ogv': 'video/ogg',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg',
+  '.aac': 'audio/aac',
+  '.wav': 'audio/wav',
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.txt': 'text/plain',
+  '.csv': 'text/csv',
+  '.zip': 'application/zip',
+};
+
+function resolveSafeUploadExt(file: Express.Multer.File): string | null {
+  const cleanMime = (file.mimetype || '').split(';')[0].trim().toLowerCase();
+  if (ALLOWED_MIME_EXT[cleanMime]) {
+    return ALLOWED_MIME_EXT[cleanMime];
+  }
+  const origExt = path.extname(file.originalname || '').toLowerCase();
+  if (origExt && SAFE_EXT_MIME[origExt]) {
+    return origExt;
+  }
+  if (cleanMime.startsWith('video/')) return '.mp4';
+  if (cleanMime.startsWith('audio/')) return '.m4a';
+  if (cleanMime.startsWith('image/')) return '.jpg';
+  return null;
+}
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, UPLOADS_DIR);
+  },
+  filename: (_req, file, cb) => {
+    const ext = resolveSafeUploadExt(file) || '.bin';
+    cb(null, `${crypto.randomUUID()}${ext}`);
+  },
+});
+
+function createUploadMiddleware() {
+  const maxBytes = Math.max(1, Math.min(150, store.data.siteConfig.maxUploadMb || 100)) * 1024 * 1024;
+  return multer({
+    storage,
+    limits: { fileSize: maxBytes },
+    fileFilter: (_req, file, cb) => {
+      if (resolveSafeUploadExt(file)) {
+        cb(null, true);
+      } else {
+        const cleanMime = (file.mimetype || '').split(';')[0].trim().toLowerCase();
+        cb(new Error(`Unsupported file type: ${cleanMime || path.extname(file.originalname || '') || 'unknown'}`));
+      }
+    },
+  }).single('file');
+}
+
+// --- Username & Helper Utilities ---
+function slugifyUsername(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '')
+    .slice(0, 18);
+  return base.length >= 2 ? base : `member${crypto.randomInt(100, 999)}`;
+}
+
+function generateUniqueUsername(displayName: string, excludeUid?: string): string {
+  const base = slugifyUsername(displayName);
+  const used = new Set(
+    Object.values(store.data.users)
+      .filter((u) => u.uid !== excludeUid)
+      .map((u) => u.usernameLower),
+  );
+  if (!used.has(base)) return base;
+  for (let i = 0; i < 500; i++) {
+    const candidate = `${base}${crypto.randomInt(10, 9999)}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `${base}${Date.now().toString().slice(-4)}`;
+}
+
+function normalizeDigits(raw: string): string {
+  return raw.replace(/\D/g, '');
+}
+
+function addAuditLog(actor: StoredUser, action: string, targetType: string, targetId: string, details = ''): void {
+  const entry: AuditLog = {
+    id: crypto.randomUUID(),
+    actorUid: actor.uid,
+    actorEmail: actor.email || actor.displayName,
+    actorRole: actor.role === 'founder' ? 'founder' : 'admin',
+    action,
+    targetType,
+    targetId,
+    details,
+    createdAt: Date.now(),
+  };
+  store.data.auditLogs.unshift(entry);
+  if (store.data.auditLogs.length > 500) {
+    store.data.auditLogs.length = 500;
+  }
+}
+
+function sendToAdmins(payload: Record<string, unknown>): void {
+  const raw = JSON.stringify(payload);
+  for (const [uid, set] of userSockets.entries()) {
+    const u = store.data.users[uid];
+    if (!u || (u.role !== 'admin' && u.role !== 'founder')) continue;
+    for (const client of set) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.send(raw);
+      }
+    }
+  }
+}
+
+function recordActivity(
+  category: ActivityEvent['category'],
+  actorUid: string,
+  actorName: string,
+  summary: string,
+  targetId?: string,
+  detail?: string,
+): void {
+  const evt: ActivityEvent = {
+    id: crypto.randomUUID(),
+    category,
+    actorUid,
+    actorName,
+    summary,
+    targetId,
+    detail,
+    createdAt: Date.now(),
+  };
+  store.data.activityFeed.unshift(evt);
+  if (store.data.activityFeed.length > 400) {
+    store.data.activityFeed.length = 400;
+  }
+  sendToAdmins({ event: 'admin:activity', activity: evt });
+}
+
+function pushUserNotification(uid: string, notif: Omit<NotificationItem, 'id' | 'uid' | 'read' | 'createdAt'>): void {
+  if (!store.data.notifications[uid]) store.data.notifications[uid] = [];
+  const item: NotificationItem = {
+    id: crypto.randomUUID(),
+    uid,
+    read: false,
+    createdAt: Date.now(),
+    ...notif,
+  };
+  store.data.notifications[uid].unshift(item);
+  if (store.data.notifications[uid].length > 150) {
+    store.data.notifications[uid].length = 150;
+  }
+  sendToUser(uid, { event: 'notification:new', notification: item });
+}
+
+function buildUserChatPointers(uid: string): UserChatPointer[] {
+  const list: UserChatPointer[] = [];
+  for (const conv of Object.values(store.data.conversations)) {
+    if (conv.status !== 'active') continue;
+    if (!conv.members || !conv.members[uid]) continue;
+    const prefKey = `${uid}__${conv.id}`;
+    const prefs = store.data.chatPrefs[prefKey] || {
+      pinned: false,
+      archived: false,
+      muted: false,
+      unreadCount: 0,
+    };
+
+    let title = conv.title || 'Group Chat';
+    let photoURL = conv.photoURL || '';
+    let peerUid: string | undefined;
+    let peerNumber: string | undefined;
+
+    if (conv.type === 'direct') {
+      const otherUid = Object.keys(conv.members).find((id) => id !== uid);
+      if (otherUid) {
+        peerUid = otherUid;
+        const peer = store.data.users[otherUid];
+        if (peer) {
+          title = peer.displayName;
+          photoURL = peer.photoURL || '';
+          peerNumber = peer.privateNumber;
+        } else {
+          const memberMeta = conv.members[otherUid];
+          title = memberMeta?.displayName || 'Deleted Account';
+          photoURL = memberMeta?.photoURL || '';
+          peerNumber = memberMeta?.privateNumber;
+        }
+      }
+    }
+
+    const convMsgs = store.data.messages[conv.id] || [];
+    const lastMsg = convMsgs.length > 0 ? convMsgs[convMsgs.length - 1] : null;
+
+    list.push({
+      convId: conv.id,
+      uid,
+      type: conv.type,
+      title,
+      photoURL,
+      peerUid,
+      peerNumber,
+      lastMessageText: conv.lastMessageText || '',
+      lastMessageSenderId: conv.lastMessageSenderId || '',
+      lastMessageStatus: lastMsg ? lastMsg.deliveryStatus : undefined,
+      lastMessageAt: conv.lastMessageAt || conv.updatedAt || conv.createdAt || null,
+      unreadCount: prefs.unreadCount || 0,
+      pinned: Boolean(prefs.pinned),
+      archived: Boolean(prefs.archived),
+      muted: Boolean(prefs.muted),
+      locked: Boolean(prefs.locked),
+      updatedAt: conv.updatedAt || conv.createdAt || null,
+    });
+  }
+
+  list.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return (b.lastMessageAt || b.updatedAt || 0) - (a.lastMessageAt || a.updatedAt || 0);
+  });
+  return list;
+}
+
+// --- Real-Time WebSocket Hub & Call Telemetry ---
+interface ClientSocket {
+  ws: WebSocket;
+  uid: string;
+  displayName: string;
+  deviceId: string;
+  userAgent: string;
+  connectedAt: number;
+  lastHeartbeat: number;
+}
+
+const userSockets = new Map<string, Set<ClientSocket>>();
+const callMetrics = {
+  activeCalls: 0,
+  totalSignaled: 0,
+  failedSignals: 0,
+};
+
+function sendToUser(uid: string, payload: Record<string, unknown>, excludeSocket?: WebSocket): number {
+  const set = userSockets.get(uid);
+  if (!set || set.size === 0) return 0;
+  const raw = JSON.stringify(payload);
+  let sent = 0;
+  for (const client of set) {
+    if (client.ws !== excludeSocket && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(raw);
+      sent++;
+    }
+  }
+  return sent;
+}
+
+function broadcastAll(payload: Record<string, unknown>, excludeUid?: string): void {
+  const raw = JSON.stringify(payload);
+  for (const [uid, set] of userSockets.entries()) {
+    if (excludeUid && uid === excludeUid) continue;
+    for (const client of set) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.send(raw);
+      }
+    }
+  }
+}
+
+function removeUserEverywhere(uid: string): void {
+  delete store.data.users[uid];
+  delete store.data.contacts[uid];
+  delete store.data.blocked[uid];
+  delete store.data.starred[uid];
+  delete store.data.notifications[uid];
+
+  for (const ownerUid of Object.keys(store.data.contacts)) {
+    store.data.contacts[ownerUid] = (store.data.contacts[ownerUid] || []).filter((c) => c.contactUid !== uid);
+  }
+  for (const ownerUid of Object.keys(store.data.blocked)) {
+    store.data.blocked[ownerUid] = (store.data.blocked[ownerUid] || []).filter((b) => b.blockedUid !== uid);
+  }
+  for (const key of Object.keys(store.data.chatPrefs)) {
+    if (key.startsWith(`${uid}__`)) {
+      delete store.data.chatPrefs[key];
+    }
+  }
+  for (const conv of Object.values(store.data.conversations)) {
+    if (conv.members && conv.members[uid]) {
+      delete conv.members[uid];
+      conv.memberCount = Object.keys(conv.members).length;
+      if (conv.type === 'direct' || conv.memberCount === 0) {
+        conv.status = 'removed';
+      }
+    }
+  }
+  for (const [statusId, st] of Object.entries(store.data.statuses)) {
+    if (st.uid === uid) delete store.data.statuses[statusId];
+  }
+  const sockets = userSockets.get(uid);
+  if (sockets) {
+    for (const s of sockets) {
+      try {
+        s.ws.close(4003, 'Account removed');
+      } catch {
+        // ignore
+      }
+    }
+    userSockets.delete(uid);
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '2mb' }));
+
+  // --- Health & Infrastructure Status ---
+  app.get('/api/health', (_req, res) => {
+    let totalSockets = 0;
+    for (const set of userSockets.values()) totalSockets += set.size;
+    res.json({
+      status: 'healthy',
+      uptimeSec: Math.floor(process.uptime()),
+      onlineUsers: userSockets.size,
+      activeConnections: totalSockets,
+      totalUsers: Object.keys(store.data.users).length,
+      totalConversations: Object.keys(store.data.conversations).length,
+      callMetrics,
+      infrastructure: {
+        websocketSignaling: true,
+        turnConfigured: Boolean(process.env.TURN_URL),
+        vapidPushConfigured: Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY),
+      },
+    });
+  });
+
+  // --- Public Site Config & Admin Claim Status ---
+  app.get('/api/site-config', (_req, res) => {
+    res.json({ siteConfig: store.data.siteConfig });
+  });
+
+  app.get('/api/admin/status', (_req, res) => {
+    const envConfigured = Boolean(process.env.FOUNDER_EMAIL && process.env.FOUNDER_PASSWORD);
+    const hasAdminUser = Object.values(store.data.users).some((u) => u.role === 'founder' || u.role === 'admin');
+    res.json({
+      envConfigured,
+      claimed: Boolean(store.data.founderCredential) || hasAdminUser,
+    });
+  });
+
+  // --- Authentication: Name + Optional Password Registration (Auto-generates 10-digit Private Number) ---
+  app.post('/api/auth/register', rateLimit(20, 60_000), (req: Request, res: Response) => {
+    if (!store.data.siteConfig.allowRegistrations) {
+      res.status(403).json({ error: 'New registrations are currently paused by the administrator.' });
+      return;
+    }
+    const { displayName, password, e2eePublicKey, deviceLabel } = req.body || {};
+    const cleanName = typeof displayName === 'string' ? displayName.trim().replace(/\s+/g, ' ') : '';
+    const cleanPassword = typeof password === 'string' ? password : '';
+
+    if (cleanName.length < 2 || cleanName.length > 48) {
+      res.status(400).json({ error: 'Please enter a display name between 2 and 48 characters.' });
+      return;
+    }
+    if (cleanPassword.length > 0 && (cleanPassword.length < 6 || cleanPassword.length > 128)) {
+      res.status(400).json({ error: 'If setting a password, it must be at least 6 characters long.' });
+      return;
+    }
+
+    const nameConflict = Object.values(store.data.users).find(
+      (u) => u.displayName.trim().toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (nameConflict) {
+      res.status(409).json({ error: 'That name is already taken. Choose a slightly different name or Sign in.' });
+      return;
+    }
+
+    const uid = `u_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const privateNumber = store.generateUniquePrivateNumber();
+    const username = generateUniqueUsername(cleanName);
+    const hasPwd = cleanPassword.length >= 6;
+    const { salt, hash } = hasPwd ? hashPasswordScrypt(cleanPassword) : { salt: '', hash: '' };
+    const now = Date.now();
+    const sessionDeviceId = crypto.randomUUID();
+
+    const newUser: StoredUser = {
+      uid,
+      displayName: cleanName,
+      username,
+      usernameLower: username.toLowerCase(),
+      privateNumber,
+      bio: `Private ${store.data.siteConfig.appName} member`,
+      moodNote: '',
+      photoURL: '',
+      isOnline: true,
+      lastSeen: now,
+      verified: false,
+      role: 'user',
+      accountStatus: 'active',
+      e2eePublicKey: typeof e2eePublicKey === 'string' ? e2eePublicKey : undefined,
+      privacy: { ...DEFAULT_PRIVACY },
+      notificationsEnabled: true,
+      securityNotifications: true,
+      scamAlert: true,
+      twoStepEnabled: false,
+      passkeys: [],
+      qrToken: crypto.randomBytes(8).toString('hex'),
+      profileLinks: [],
+      customLists: [],
+      closeFriendUids: [],
+      defaultDisappearingSec: 0,
+      sessions: [
+        {
+          deviceId: sessionDeviceId,
+          label: typeof deviceLabel === 'string' && deviceLabel.trim() ? deviceLabel.trim().slice(0, 60) : 'Web Browser',
+          platform: String(req.headers['user-agent'] || 'Web').slice(0, 48),
+          lastActiveAt: new Date(now).toISOString(),
+        },
+      ],
+      passwordHash: hash,
+      passwordSalt: salt,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.data.users[uid] = newUser;
+    recordActivity(
+      'auth',
+      uid,
+      cleanName,
+      `New member registered (${privateNumber})${hasPwd ? '' : ' [skipped password]'}`,
+      uid,
+    );
+    store.saveImmediate();
+
+    const token = signSessionToken(uid, newUser.role);
+    setSessionCookie(req, res, token);
+
+    res.status(201).json({
+      token,
+      user: store.sanitizeUser(newUser),
+      siteConfig: store.data.siteConfig,
+    });
+  });
+
+  // --- Authentication: Sign In with Name (or 10-digit Private Number) + Optional Password + Optional 2FA ---
+  app.post('/api/auth/login', rateLimit(30, 60_000), (req: Request, res: Response) => {
+    const { identifier, name, password, twoStepPin, deviceLabel } = req.body || {};
+    const rawIdentifier = typeof identifier === 'string' ? identifier : typeof name === 'string' ? name : '';
+    const cleanIdent = rawIdentifier.trim();
+    const cleanPassword = typeof password === 'string' ? password : '';
+    const cleanPin = typeof twoStepPin === 'string' ? twoStepPin.trim() : '';
+
+    if (!cleanIdent) {
+      res.status(400).json({ error: 'Name or 10-digit Private Number is required.' });
+      return;
+    }
+
+    const digits = normalizeDigits(cleanIdent);
+    const lower = cleanIdent.toLowerCase().replace(/^@/, '');
+
+    const user = Object.values(store.data.users).find((u) => {
+      if (digits.length === 10 && u.privateNumber === digits) return true;
+      if (u.displayName.trim().toLowerCase() === cleanIdent.toLowerCase()) return true;
+      if (u.usernameLower === lower) return true;
+      return false;
+    });
+
+    if (!user) {
+      res.status(401).json({ error: 'Account not found. Check your name or 10-digit Private Number.' });
+      return;
+    }
+
+    // Never permit passwordless login for admin/founder accounts
+    if (user.role === 'admin' || user.role === 'founder' || Boolean(user.passwordHash)) {
+      if (!cleanPassword || !verifyPasswordScrypt(cleanPassword, user.passwordSalt, user.passwordHash)) {
+        res.status(401).json({ error: 'Incorrect name/number or password.' });
+        return;
+      }
+    }
+
+    if (user.accountStatus === 'banned' || user.accountStatus === 'suspended') {
+      res.status(403).json({ error: `Your account has been ${user.accountStatus}.` });
+      return;
+    }
+
+    // Two-step verification challenge
+    if (user.twoStepEnabled && user.twoStepPinHash && user.twoStepPinSalt) {
+      if (!cleanPin) {
+        res.status(200).json({ requiresTwoStep: true, hintName: user.displayName });
+        return;
+      }
+      if (!verifyPasswordScrypt(cleanPin, user.twoStepPinSalt, user.twoStepPinHash)) {
+        res.status(401).json({ error: 'Incorrect two-step verification PIN.' });
+        return;
+      }
+    }
+
+    const now = Date.now();
+    if (user.accountStatus === 'deactivated') {
+      user.accountStatus = 'active';
+    }
+    user.lastSeen = now;
+    user.updatedAt = now;
+    user.sessions = [
+      {
+        deviceId: crypto.randomUUID(),
+        label: typeof deviceLabel === 'string' && deviceLabel.trim() ? deviceLabel.trim().slice(0, 60) : 'Web Browser',
+        platform: String(req.headers['user-agent'] || 'Web').slice(0, 48),
+        lastActiveAt: new Date(now).toISOString(),
+      },
+      ...(user.sessions || []),
+    ].slice(0, 10);
+    recordActivity('auth', user.uid, user.displayName, `Signed in (${user.privateNumber})`, user.uid);
+    store.saveImmediate();
+
+    const token = signSessionToken(user.uid, user.role);
+    setSessionCookie(req, res, token);
+
+    res.json({
+      token,
+      user: store.sanitizeUser(user),
+      siteConfig: store.data.siteConfig,
+    });
+  });
+
+  // --- Hidden 15-Tap Admin Login (Email + Password) ---
+  app.post('/api/admin/login', rateLimit(15, 60_000), (req: Request, res: Response) => {
+    const { email, password } = req.body || {};
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanPassword = typeof password === 'string' ? password : '';
+
+    if (!cleanEmail || !cleanEmail.includes('@') || !cleanPassword) {
+      res.status(400).json({ error: 'Valid administrator email and password are required.' });
+      return;
+    }
+
+    const envEmail = DESIGNATED_FOUNDER_EMAIL;
+    const envPassword = process.env.FOUNDER_PASSWORD;
+    let authenticatedAs: 'founder' | 'admin' | null = null;
+    let matchedAdminUser: StoredUser | undefined;
+
+    // 1. Check environment secret founder credentials if explicitly provided
+    if (envPassword) {
+      const actualBuf = Buffer.from(cleanPassword);
+      const expectedBuf = Buffer.from(envPassword);
+      const passOk = actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+      if (cleanEmail === envEmail && passOk) {
+        authenticatedAs = 'founder';
+      }
+    }
+
+    // 2. Check existing claimed founder credential in persistent store
+    if (!authenticatedAs && store.data.founderCredential) {
+      if (
+        cleanEmail === store.data.founderCredential.email &&
+        verifyPasswordScrypt(cleanPassword, store.data.founderCredential.salt, store.data.founderCredential.hash)
+      ) {
+        authenticatedAs = 'founder';
+      }
+    }
+
+    // 3. First-run bootstrap claim for the designated founder email when no founderCredential exists yet
+    if (!authenticatedAs && !envPassword && !store.data.founderCredential && cleanEmail === envEmail) {
+      if (cleanPassword.length < 6) {
+        res.status(400).json({ error: 'Administrator password must be at least 6 characters.' });
+        return;
+      }
+      const { salt, hash } = hashPasswordScrypt(cleanPassword);
+      store.data.founderCredential = {
+        email: cleanEmail,
+        salt,
+        hash,
+        claimedAt: Date.now(),
+      };
+      authenticatedAs = 'founder';
+    }
+
+    // 4. Otherwise allow any user account promoted to 'admin' or 'founder' with matching email + password
+    if (!authenticatedAs) {
+      matchedAdminUser = Object.values(store.data.users).find(
+        (u) =>
+          (u.role === 'admin' || u.role === 'founder') &&
+          u.email?.trim().toLowerCase() === cleanEmail &&
+          verifyPasswordScrypt(cleanPassword, u.passwordSalt, u.passwordHash),
+      );
+      if (matchedAdminUser) {
+        authenticatedAs = matchedAdminUser.role === 'founder' ? 'founder' : 'admin';
+      }
+    }
+
+    if (!authenticatedAs) {
+      res.status(401).json({ error: 'Invalid administrator email or password.' });
+      return;
+    }
+
+    const now = Date.now();
+    let adminUser = matchedAdminUser;
+    if (!adminUser) {
+      adminUser = Object.values(store.data.users).find(
+        (u) => u.email?.trim().toLowerCase() === cleanEmail || u.role === 'founder',
+      );
+    }
+
+    if (!adminUser) {
+      const { salt, hash } = hashPasswordScrypt(cleanPassword);
+      const uid = 'founder_admin';
+      adminUser = {
+        uid,
+        displayName: 'Founder Admin',
+        username: 'founder',
+        usernameLower: 'founder',
+        privateNumber: store.generateUniquePrivateNumber(),
+        email: cleanEmail,
+        bio: `${store.data.siteConfig.appName} Platform Administrator`,
+        photoURL: '',
+        isOnline: true,
+        lastSeen: now,
+        verified: true,
+        role: 'founder',
+        accountStatus: 'active',
+        privacy: { ...DEFAULT_PRIVACY },
+        notificationsEnabled: true,
+        sessions: [
+          {
+            deviceId: crypto.randomUUID(),
+            label: 'Admin Console',
+            platform: String(req.headers['user-agent'] || 'Web').slice(0, 48),
+            lastActiveAt: new Date(now).toISOString(),
+          },
+        ],
+        passwordHash: hash,
+        passwordSalt: salt,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.data.users[uid] = adminUser;
+    } else {
+      adminUser.role = authenticatedAs;
+      adminUser.verified = true;
+      adminUser.accountStatus = 'active';
+      adminUser.email = cleanEmail;
+      adminUser.lastSeen = now;
+      adminUser.updatedAt = now;
+    }
+
+    addAuditLog(adminUser, 'ADMIN_PORTAL_SIGNIN', 'auth', adminUser.uid, `Signed in as ${authenticatedAs}`);
+    store.saveImmediate();
+
+    const token = signSessionToken(adminUser.uid, adminUser.role);
+    setSessionCookie(req, res, token);
+
+    res.json({
+      token,
+      user: store.sanitizeUser(adminUser),
+      siteConfig: store.data.siteConfig,
+    });
+  });
+
+  // --- Session Restore / Logout / Profile / Password ---
+  app.get('/api/auth/me', (req: Request, res: Response) => {
+    const { token } = extractToken(req);
+    const decoded = verifySessionToken(token);
+    if (!decoded) {
+      res.json({ authenticated: false, user: null, siteConfig: store.data.siteConfig });
+      return;
+    }
+    const user = store.data.users[decoded.uid];
+    if (!user || user.accountStatus === 'banned' || user.accountStatus === 'suspended') {
+      clearSessionCookie(req, res);
+      res.json({ authenticated: false, user: null, siteConfig: store.data.siteConfig });
+      return;
+    }
+    const refreshedToken = signSessionToken(user.uid, user.role);
+    setSessionCookie(req, res, refreshedToken);
+    res.json({
+      authenticated: true,
+      token: refreshedToken,
+      user: store.sanitizeUser(user),
+      siteConfig: store.data.siteConfig,
+    });
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/change-password', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
+      res.status(400).json({ error: 'New password must be at least 6 characters.' });
+      return;
+    }
+    if (user.passwordHash) {
+      if (typeof currentPassword !== 'string' || !verifyPasswordScrypt(currentPassword, user.passwordSalt, user.passwordHash)) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+    }
+    const { salt, hash } = hashPasswordScrypt(newPassword);
+    user.passwordSalt = salt;
+    user.passwordHash = hash;
+    user.updatedAt = Date.now();
+    store.saveImmediate();
+    res.json({ ok: true, user: store.sanitizeUser(user) });
+  });
+
+  app.patch('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const body = req.body || {};
+    const now = Date.now();
+
+    if (typeof body.displayName === 'string') {
+      const cleanName = body.displayName.trim().replace(/\s+/g, ' ');
+      if (cleanName.length >= 2 && cleanName.length <= 48) {
+        const dup = Object.values(store.data.users).find(
+          (u) => u.uid !== user.uid && u.displayName.trim().toLowerCase() === cleanName.toLowerCase(),
+        );
+        if (dup) {
+          res.status(409).json({ error: 'Another member already uses that name.' });
+          return;
+        }
+        user.displayName = cleanName;
+      }
+    }
+
+    if (typeof body.username === 'string') {
+      const cleanUser = body.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+      if (cleanUser.length >= 2 && cleanUser.length <= 24) {
+        const dup = Object.values(store.data.users).find(
+          (u) => u.uid !== user.uid && u.usernameLower === cleanUser,
+        );
+        if (dup) {
+          res.status(409).json({ error: 'Username is already taken.' });
+          return;
+        }
+        user.username = cleanUser;
+        user.usernameLower = cleanUser;
+      }
+    }
+
+    if (typeof body.bio === 'string') user.bio = body.bio.slice(0, 240);
+    if (typeof body.moodNote === 'string') user.moodNote = body.moodNote.slice(0, 80);
+    if (typeof body.photoURL === 'string') user.photoURL = body.photoURL.slice(0, 500);
+    if (typeof body.recoveryEmail === 'string') {
+      const cleanRec = body.recoveryEmail.trim().toLowerCase().slice(0, 120);
+      if (cleanRec && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRec)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+      user.recoveryEmail = cleanRec;
+    }
+    if (typeof body.e2eePublicKey === 'string') user.e2eePublicKey = body.e2eePublicKey;
+    if (typeof body.notificationsEnabled === 'boolean') user.notificationsEnabled = body.notificationsEnabled;
+    if (typeof body.securityNotifications === 'boolean') user.securityNotifications = body.securityNotifications;
+    if (typeof body.scamAlert === 'boolean') user.scamAlert = body.scamAlert;
+    if (typeof body.silenceUnknownCallers === 'boolean') user.silenceUnknownCallers = body.silenceUnknownCallers;
+    if (typeof body.privacyCheckupDismissed === 'boolean') user.privacyCheckupDismissed = body.privacyCheckupDismissed;
+    if (typeof body.countryCode === 'string' && /^[a-zA-Z]{2}$/.test(body.countryCode.trim())) {
+      user.countryCode = body.countryCode.trim().toUpperCase();
+    }
+    if (body.themePreference === 'light' || body.themePreference === 'dark') {
+      user.themePreference = body.themePreference;
+    }
+    if (body.chatAppearance && typeof body.chatAppearance === 'object') {
+      const ca = body.chatAppearance;
+      const presets = ['clean', 'sky-mist', 'soft-grid', 'midnight-ocean', 'slate-dots', 'custom'] as const;
+      const corners = ['rounded', 'compact', 'classic'] as const;
+      const sizes = ['sm', 'base', 'lg'] as const;
+      user.chatAppearance = {
+        wallpaperPreset: presets.includes(ca.wallpaperPreset) ? ca.wallpaperPreset : 'clean',
+        customWallpaperUrl: typeof ca.customWallpaperUrl === 'string' ? ca.customWallpaperUrl.slice(0, 500) : '',
+        bubbleColor: typeof ca.bubbleColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(ca.bubbleColor) ? ca.bubbleColor : '#0284C7',
+        bubbleCorner: corners.includes(ca.bubbleCorner) ? ca.bubbleCorner : 'rounded',
+        fontSize: sizes.includes(ca.fontSize) ? ca.fontSize : 'sm',
+      };
+    }
+    if (typeof body.defaultDisappearingSec === 'number') {
+      user.defaultDisappearingSec = Math.max(0, Math.min(7776000, Math.floor(body.defaultDisappearingSec)));
+    }
+    if (Array.isArray(body.profileLinks)) {
+      user.profileLinks = body.profileLinks
+        .filter((l: unknown): l is string => typeof l === 'string' && l.trim().length > 0)
+        .map((l: string) => l.trim().slice(0, 180))
+        .slice(0, 5);
+    }
+    if (Array.isArray(body.customLists)) {
+      user.customLists = body.customLists
+        .filter((item: unknown): item is CustomChatList => Boolean(item && typeof item === 'object'))
+        .map((item: CustomChatList) => ({
+          id: typeof item.id === 'string' && item.id ? item.id.slice(0, 40) : crypto.randomUUID(),
+          name: typeof item.name === 'string' ? item.name.trim().slice(0, 32) : 'List',
+          convIds: Array.isArray(item.convIds)
+            ? item.convIds.filter((cid): cid is string => typeof cid === 'string').slice(0, 200)
+            : [],
+        }))
+        .filter((item: CustomChatList) => item.name.length > 0)
+        .slice(0, 15);
+    }
+    if (Array.isArray(body.closeFriendUids)) {
+      user.closeFriendUids = body.closeFriendUids
+        .filter((id: unknown): id is string => typeof id === 'string' && id !== user.uid)
+        .slice(0, 200);
+    }
+    if (body.privacy && typeof body.privacy === 'object') {
+      user.privacy = { ...(user.privacy || DEFAULT_PRIVACY), ...body.privacy };
+    }
+    if (Array.isArray(body.sessions)) {
+      user.sessions = body.sessions.slice(0, 10);
+    }
+
+    user.updatedAt = now;
+    store.saveImmediate();
+
+    const sanitized = store.sanitizeUser(user);
+    broadcastAll({ event: 'user:updated', user: sanitized });
+    res.json({ user: sanitized });
+  });
+
+  app.post('/api/auth/chat-lock-pin', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const action = req.body?.action;
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const currentPin = typeof req.body?.currentPin === 'string' ? req.body.currentPin.trim() : '';
+
+    if (!/^\d{4}$/.test(pin)) {
+      res.status(400).json({ error: 'Chat lock passcode must be exactly 4 digits.' });
+      return;
+    }
+
+    if (action === 'setup') {
+      if (user.chatLockPinHash) {
+        res.status(409).json({ error: 'A 4-digit lock passcode is already set.' });
+        return;
+      }
+      const { salt, hash } = hashPasswordScrypt(pin);
+      user.chatLockPinSalt = salt;
+      user.chatLockPinHash = hash;
+      user.updatedAt = Date.now();
+      store.saveImmediate();
+      const sanitized = store.sanitizeUser(user);
+      broadcastAll({ event: 'user:updated', user: sanitized });
+      res.json({ ok: true, verified: true, user: sanitized });
+      return;
+    }
+
+    if (action === 'change') {
+      if (user.chatLockPinHash) {
+        const ok = verifyPasswordScrypt(currentPin, user.chatLockPinSalt || '', user.chatLockPinHash);
+        if (!ok) {
+          res.status(401).json({ error: 'Current 4-digit passcode is incorrect.' });
+          return;
+        }
+      }
+      const { salt, hash } = hashPasswordScrypt(pin);
+      user.chatLockPinSalt = salt;
+      user.chatLockPinHash = hash;
+      user.updatedAt = Date.now();
+      store.saveImmediate();
+      const sanitized = store.sanitizeUser(user);
+      broadcastAll({ event: 'user:updated', user: sanitized });
+      res.json({ ok: true, verified: true, user: sanitized });
+      return;
+    }
+
+    if (!user.chatLockPinHash) {
+      res.status(400).json({ error: 'No 4-digit lock passcode has been created yet.', requiresPinSetup: true });
+      return;
+    }
+
+    const verified = verifyPasswordScrypt(pin, user.chatLockPinSalt || '', user.chatLockPinHash);
+    if (!verified) {
+      res.status(401).json({ error: 'Incorrect 4-digit lock passcode.', verified: false });
+      return;
+    }
+    res.json({ ok: true, verified: true, user: store.sanitizeUser(user) });
+  });
+
+  app.post('/api/auth/devices/link', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const label = typeof req.body?.label === 'string' && req.body.label.trim()
+      ? req.body.label.trim().slice(0, 48)
+      : 'MEET YOU Desktop / Web';
+    const platform = typeof req.body?.platform === 'string' && req.body.platform.trim()
+      ? req.body.platform.trim().slice(0, 48)
+      : 'Web Companion';
+    if (!user.sessions) user.sessions = [];
+    const newDevice = {
+      deviceId: `dev_${crypto.randomBytes(6).toString('hex')}`,
+      label,
+      platform,
+      lastActiveAt: new Date().toISOString(),
+    };
+    user.sessions.unshift(newDevice);
+    user.sessions = user.sessions.slice(0, 10);
+    user.updatedAt = Date.now();
+    store.saveImmediate();
+    const sanitized = store.sanitizeUser(user);
+    broadcastAll({ event: 'user:updated', user: sanitized });
+    res.status(201).json({ device: newDevice, user: sanitized });
+  });
+
+  app.delete('/api/auth/devices/:deviceId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    user.sessions = (user.sessions || []).filter((s) => s.deviceId !== req.params.deviceId);
+    user.updatedAt = Date.now();
+    store.saveImmediate();
+    const sanitized = store.sanitizeUser(user);
+    broadcastAll({ event: 'user:updated', user: sanitized });
+    res.json({ ok: true, user: sanitized });
+  });
+
+  app.post('/api/auth/two-step', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const { enabled, pin } = req.body || {};
+    if (enabled === false) {
+      user.twoStepEnabled = false;
+      user.twoStepPinHash = '';
+      user.twoStepPinSalt = '';
+      user.updatedAt = Date.now();
+      store.saveImmediate();
+      res.json({ user: store.sanitizeUser(user) });
+      return;
+    }
+    const cleanPin = typeof pin === 'string' ? pin.trim() : '';
+    if (!/^\d{6}$/.test(cleanPin)) {
+      res.status(400).json({ error: 'Two-step verification requires a 6-digit PIN.' });
+      return;
+    }
+    const { salt, hash } = hashPasswordScrypt(cleanPin);
+    user.twoStepEnabled = true;
+    user.twoStepPinSalt = salt;
+    user.twoStepPinHash = hash;
+    user.updatedAt = Date.now();
+    store.saveImmediate();
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.post('/api/auth/passkeys', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const label = typeof req.body?.label === 'string' && req.body.label.trim()
+      ? req.body.label.trim().slice(0, 48)
+      : 'This Device Passkey';
+    if (!user.passkeys) user.passkeys = [];
+    user.passkeys.unshift({
+      id: `pk_${crypto.randomBytes(6).toString('hex')}`,
+      label,
+      createdAt: Date.now(),
+    });
+    user.passkeys = user.passkeys.slice(0, 10);
+    user.updatedAt = Date.now();
+    store.saveImmediate();
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.delete('/api/auth/passkeys/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    user.passkeys = (user.passkeys || []).filter((p) => p.id !== req.params.id);
+    user.updatedAt = Date.now();
+    store.saveImmediate();
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.post('/api/auth/rotate-number', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const newNumber = store.generateUniquePrivateNumber();
+    user.privateNumber = newNumber;
+    user.updatedAt = Date.now();
+    for (const conv of Object.values(store.data.conversations)) {
+      if (conv.members && conv.members[user.uid]) {
+        conv.members[user.uid].privateNumber = newNumber;
+      }
+    }
+    recordActivity('auth', user.uid, user.displayName, `Rotated Private Number to ${newNumber}`, user.uid);
+    store.saveImmediate();
+    const sanitized = store.sanitizeUser(user);
+    broadcastAll({ event: 'user:updated', user: sanitized });
+    res.json({ user: sanitized });
+  });
+
+  app.post('/api/auth/rotate-qr', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    user.qrToken = crypto.randomBytes(8).toString('hex');
+    user.updatedAt = Date.now();
+    store.saveImmediate();
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  // Accounts are permanent unless deleted by an Admin/Founder
+  app.delete('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    if (user.role === 'user') {
+      res.status(403).json({
+        error: 'Accounts are permanently saved on MEET YOU. Only an administrator can delete an account.',
+      });
+      return;
+    }
+    removeUserEverywhere(user.uid);
+    store.saveImmediate();
+    clearSessionCookie(req, res);
+    broadcastAll({ event: 'user:deleted', uid: user.uid });
+    res.json({ ok: true });
+  });
+
+  // --- WebRTC & Push Config ---
+  app.get('/api/rtc-config', requireAuth, (_req, res) => {
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    ];
+    if (process.env.TURN_URL) {
+      iceServers.push({
+        urls: process.env.TURN_URL,
+        username: process.env.TURN_USERNAME || undefined,
+        credential: process.env.TURN_CREDENTIAL || undefined,
+      });
+    }
+    res.json({ iceServers, turnConfigured: Boolean(process.env.TURN_URL) });
+  });
+
+  app.get('/api/push/config', (_req, res) => {
+    res.json({
+      vapidPublicKey: process.env.VAPID_PUBLIC_KEY || null,
+      vapidConfigured: Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY),
+    });
+  });
+
+  // --- Media Upload & Streaming ---
+  app.post('/api/media/upload', rateLimit(60, 60_000), requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    if (store.data.siteConfig.allowMediaUploads === false && req.currentUser!.role === 'user') {
+      res.status(403).json({ error: 'Media uploads are currently paused by the administrator.' });
+      return;
+    }
+    const uploadHandler = createUploadMiddleware();
+    uploadHandler(req, res, (err) => {
+      if (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Upload failed' });
+        return;
+      }
+      if (!req.file) {
+        res.status(400).json({ error: 'No file attached' });
+        return;
+      }
+      res.json({
+        mediaUrl: `/api/media/${req.file.filename}`,
+        fileName: req.file.originalname,
+        mimeType: req.file.mimetype,
+        size: req.file.size,
+      });
+    });
+  });
+
+  app.get('/api/media/:fileId', (req: Request, res: Response) => {
+    const fileId = req.params.fileId;
+    if (!fileId || !/^[a-zA-Z0-9_\-]+\.[a-z0-9]+$/.test(fileId)) {
+      res.status(400).json({ error: 'Invalid media identifier' });
+      return;
+    }
+    const resolved = path.resolve(UPLOADS_DIR, fileId);
+    if (!resolved.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    if (!fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'Media not found' });
+      return;
+    }
+
+    const stat = fs.statSync(resolved);
+    const ext = path.extname(resolved).toLowerCase();
+    const mimeEntry = Object.entries(ALLOWED_MIME_EXT).find(([, e]) => e === ext);
+    const contentType = SAFE_EXT_MIME[ext] || (mimeEntry ? mimeEntry[0] : 'application/octet-stream');
+
+    if (req.query.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="${fileId}"`);
+    }
+    res.setHeader('Cache-Control', 'private, max-age=31536000');
+
+    const range = req.headers.range;
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+      if (Number.isNaN(start) || start >= stat.size || end >= stat.size) {
+        res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
+        return;
+      }
+      const chunksize = end - start + 1;
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunksize,
+        'Content-Type': contentType,
+      });
+      fs.createReadStream(resolved, { start, end }).pipe(res);
+    } else {
+      res.writeHead(200, {
+        'Content-Length': stat.size,
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+      });
+      fs.createReadStream(resolved).pipe(res);
+    }
+  });
+
+  // --- Users, Search, Directory, Contacts, Blocked, Starred ---
+  app.get('/api/presence/online', requireAuth, (_req, res) => {
+    res.json({ onlineUids: Array.from(userSockets.keys()) });
+  });
+
+  // Strict exact 10-digit Private Number lookup (returns null unless all 10 digits match)
+  app.get('/api/users/lookup-number', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const raw = String(req.query.number || '');
+    const digits = normalizeDigits(raw);
+    if (digits.length !== 10) {
+      res.json({ user: null });
+      return;
+    }
+    const found = Object.values(store.data.users).find(
+      (u) =>
+        u.uid !== req.currentUser!.uid &&
+        u.accountStatus !== 'banned' &&
+        u.accountStatus !== 'deactivated' &&
+        u.privateNumber === digits,
+    );
+    if (!found) {
+      res.json({ user: null });
+      return;
+    }
+    res.json({
+      user: {
+        ...store.sanitizeUser(found),
+        isOnline: userSockets.has(found.uid),
+      },
+    });
+  });
+
+  app.get('/api/users/search', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    const digits = normalizeDigits(q);
+    // Strict number-only search: require at least 10 digits for member discovery
+    if (digits.length !== 10) {
+      res.json({ users: [] });
+      return;
+    }
+    const found = Object.values(store.data.users)
+      .filter(
+        (u) =>
+          u.uid !== req.currentUser!.uid &&
+          u.accountStatus !== 'banned' &&
+          u.accountStatus !== 'deactivated' &&
+          u.privateNumber === digits,
+      )
+      .map((u) => ({
+        ...store.sanitizeUser(u),
+        isOnline: userSockets.has(u.uid),
+      }));
+    res.json({ users: found });
+  });
+
+  app.get('/api/users/directory', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    if (req.currentUser!.role === 'user') {
+      res.json({ users: [] });
+      return;
+    }
+    const list = Object.values(store.data.users)
+      .filter((u) => u.accountStatus !== 'banned' && u.accountStatus !== 'deactivated')
+      .map((u) => ({
+        ...store.sanitizeUser(u),
+        isOnline: userSockets.has(u.uid),
+      }));
+    res.json({ users: list });
+  });
+
+  app.get('/api/users/:uid', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const u = store.data.users[req.params.uid];
+    if (!u) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    res.json({
+      user: {
+        ...store.sanitizeUser(u),
+        isOnline: userSockets.has(u.uid),
+      },
+    });
+  });
+
+  app.get('/api/contacts', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const list = (store.data.contacts[req.currentUser!.uid] || []).map((c) => {
+      const target = store.data.users[c.contactUid];
+      return target
+        ? {
+            ...c,
+            displayName: target.displayName,
+            username: target.username,
+            privateNumber: target.privateNumber,
+            photoURL: target.photoURL || '',
+          }
+        : c;
+    });
+    res.json({ contacts: list });
+  });
+
+  app.post('/api/contacts', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const { contactUid } = req.body || {};
+    const target = typeof contactUid === 'string' ? store.data.users[contactUid] : undefined;
+    if (!target || target.uid === uid) {
+      res.status(400).json({ error: 'Invalid contact user.' });
+      return;
+    }
+    if (!store.data.contacts[uid]) store.data.contacts[uid] = [];
+    const existing = store.data.contacts[uid].find((c) => c.contactUid === target.uid);
+    if (!existing) {
+      store.data.contacts[uid].unshift({
+        uid,
+        contactUid: target.uid,
+        displayName: target.displayName,
+        username: target.username,
+        privateNumber: target.privateNumber,
+        photoURL: target.photoURL || '',
+        createdAt: Date.now(),
+      });
+      store.save();
+    }
+    res.json({ ok: true, contacts: store.data.contacts[uid] });
+  });
+
+  app.delete('/api/contacts/:contactUid', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    store.data.contacts[uid] = (store.data.contacts[uid] || []).filter((c) => c.contactUid !== req.params.contactUid);
+    store.save();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/blocked', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ blocked: store.data.blocked[req.currentUser!.uid] || [] });
+  });
+
+  app.post('/api/blocked', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const { blockedUid, blockedName, reason } = req.body || {};
+    if (typeof blockedUid !== 'string' || !blockedUid || blockedUid === uid) {
+      res.status(400).json({ error: 'Invalid user to block.' });
+      return;
+    }
+    if (!store.data.blocked[uid]) store.data.blocked[uid] = [];
+    if (!store.data.blocked[uid].some((b) => b.blockedUid === blockedUid)) {
+      store.data.blocked[uid].unshift({
+        uid,
+        blockedUid,
+        blockedName: typeof blockedName === 'string' ? blockedName : store.data.users[blockedUid]?.displayName || 'User',
+        reason: typeof reason === 'string' ? reason : undefined,
+        createdAt: Date.now(),
+      });
+      store.save();
+    }
+    res.json({ ok: true, blocked: store.data.blocked[uid] });
+  });
+
+  app.delete('/api/blocked/:blockedUid', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    store.data.blocked[uid] = (store.data.blocked[uid] || []).filter((b) => b.blockedUid !== req.params.blockedUid);
+    store.save();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/starred', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ starred: store.data.starred[req.currentUser!.uid] || [] });
+  });
+
+  app.post('/api/starred', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const { msgId, convId, senderName, previewText } = req.body || {};
+    if (typeof msgId !== 'string' || typeof convId !== 'string') {
+      res.status(400).json({ error: 'Message ID and Conversation ID required.' });
+      return;
+    }
+    if (!store.data.starred[uid]) store.data.starred[uid] = [];
+    const idx = store.data.starred[uid].findIndex((s) => s.msgId === msgId);
+    let starred = false;
+    if (idx >= 0) {
+      store.data.starred[uid].splice(idx, 1);
+      starred = false;
+    } else {
+      store.data.starred[uid].unshift({
+        msgId,
+        convId,
+        senderName: typeof senderName === 'string' ? senderName : 'Member',
+        previewText: typeof previewText === 'string' ? previewText.slice(0, 140) : '',
+        createdAt: Date.now(),
+      });
+      starred = true;
+    }
+    store.save();
+    res.json({ ok: true, starred, items: store.data.starred[uid] });
+  });
+
+  // --- Favourites & Stickers ---
+  app.get('/api/favourites', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ favourites: store.data.favourites[req.currentUser!.uid] || [] });
+  });
+
+  app.post('/api/favourites/toggle', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId.trim() : '';
+    if (!targetId) {
+      res.status(400).json({ error: 'targetId is required.' });
+      return;
+    }
+    if (!store.data.favourites[uid]) store.data.favourites[uid] = [];
+    const list = store.data.favourites[uid];
+    const idx = list.indexOf(targetId);
+    let isFavourite = false;
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    } else {
+      list.unshift(targetId);
+      isFavourite = true;
+    }
+    store.save();
+    res.json({ ok: true, isFavourite, favourites: list });
+  });
+
+  app.get('/api/stickers', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const all = Object.values(store.data.stickers)
+      .filter((s) => s.isPublic || s.creatorUid === uid || req.currentUser!.role !== 'user')
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    res.json({ stickers: all });
+  });
+
+  app.post('/api/stickers', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    if (store.data.siteConfig.allowStickers === false && me.role === 'user') {
+      res.status(403).json({ error: 'Sticker creation is currently paused by the administrator.' });
+      return;
+    }
+    const body = req.body || {};
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 32) : 'Custom Sticker';
+    const packName = typeof body.packName === 'string' && body.packName.trim() ? body.packName.trim().slice(0, 32) : 'My Stickers';
+    const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+
+    if (!imageUrl || (!imageUrl.startsWith('/api/media/') && !imageUrl.startsWith('data:image/'))) {
+      res.status(400).json({ error: 'Valid sticker image URL is required.' });
+      return;
+    }
+
+    const sticker: StickerItem = {
+      id: `stk_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+      name,
+      packName,
+      imageUrl,
+      creatorUid: me.uid,
+      creatorName: me.displayName,
+      isPublic: body.isPublic !== false,
+      isBuiltIn: false,
+      createdAt: Date.now(),
+    };
+    store.data.stickers[sticker.id] = sticker;
+    recordActivity('sticker', me.uid, me.displayName, `Created custom sticker "${sticker.name}"`, sticker.id);
+    store.saveImmediate();
+    broadcastAll({ event: 'sticker:created', sticker });
+    res.status(201).json({ sticker });
+  });
+
+  app.delete('/api/stickers/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const st = store.data.stickers[req.params.id];
+    if (!st) {
+      res.status(404).json({ error: 'Sticker not found.' });
+      return;
+    }
+    if (st.creatorUid !== me.uid && me.role === 'user') {
+      res.status(403).json({ error: 'Only the sticker creator or founder/admin can delete this sticker.' });
+      return;
+    }
+    delete store.data.stickers[st.id];
+    store.save();
+    res.json({ ok: true });
+  });
+
+  // --- Chats & Conversations ---
+  app.get('/api/chats', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ chats: buildUserChatPointers(req.currentUser!.uid) });
+  });
+
+  app.patch('/api/chats/:convId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const convId = req.params.convId;
+    const prefKey = `${uid}__${convId}`;
+    const existing = store.data.chatPrefs[prefKey] || {
+      pinned: false,
+      archived: false,
+      muted: false,
+      locked: false,
+      unreadCount: 0,
+    };
+    const body = req.body || {};
+    if (body.locked === true && !req.currentUser!.chatLockPinHash) {
+      res.status(400).json({ error: 'Create your 4-digit lock passcode first.', requiresPinSetup: true });
+      return;
+    }
+    store.data.chatPrefs[prefKey] = {
+      pinned: typeof body.pinned === 'boolean' ? body.pinned : existing.pinned,
+      archived: typeof body.archived === 'boolean' ? body.archived : existing.archived,
+      muted: typeof body.muted === 'boolean' ? body.muted : existing.muted,
+      locked: typeof body.locked === 'boolean' ? body.locked : Boolean(existing.locked),
+      unreadCount: typeof body.unreadCount === 'number' ? Math.max(0, body.unreadCount) : existing.unreadCount,
+    };
+    store.save();
+    sendToUser(uid, { event: 'chats:refresh', convId });
+    res.json({ ok: true, prefs: store.data.chatPrefs[prefKey] });
+  });
+
+  app.post('/api/chats/:convId/clear', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    store.data.messages[conv.id] = [];
+    conv.lastMessageText = '';
+    conv.lastMessageSenderId = '';
+    conv.lastMessageAt = Date.now();
+    conv.pinnedMessageId = undefined;
+    conv.pinnedMessagePreview = undefined;
+    conv.updatedAt = Date.now();
+    const prefKey = `${me.uid}__${conv.id}`;
+    if (store.data.chatPrefs[prefKey]) {
+      store.data.chatPrefs[prefKey].unreadCount = 0;
+    }
+    store.saveImmediate();
+    for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, { event: 'chat:cleared', convId: conv.id });
+      sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/chats/:convId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    delete store.data.chatPrefs[`${me.uid}__${conv.id}`];
+    if (conv.members && conv.members[me.uid]) {
+      delete conv.members[me.uid];
+      conv.memberCount = Object.keys(conv.members).length;
+      if (conv.memberCount === 0) {
+        conv.status = 'removed';
+      }
+      conv.updatedAt = Date.now();
+    }
+    store.save();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/chats/direct', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const { peerUid } = req.body || {};
+    const peer = typeof peerUid === 'string' ? store.data.users[peerUid] : undefined;
+    if (!peer || peer.uid === me.uid) {
+      res.status(400).json({ error: 'Valid recipient user required.' });
+      return;
+    }
+
+    const sorted = [me.uid, peer.uid].sort();
+    const convId = `${sorted[0]}__${sorted[1]}`;
+    const now = Date.now();
+    let conv = store.data.conversations[convId];
+
+    if (!conv) {
+      conv = {
+        id: convId,
+        type: 'direct',
+        createdBy: me.uid,
+        e2eeEnabled: true,
+        memberCount: 2,
+        lastMessageText: '',
+        lastMessageSenderId: '',
+        lastMessageAt: now,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+        members: {
+          [me.uid]: {
+            uid: me.uid,
+            displayName: me.displayName,
+            privateNumber: me.privateNumber,
+            photoURL: me.photoURL || '',
+            role: 'member',
+            joinedAt: now,
+          },
+          [peer.uid]: {
+            uid: peer.uid,
+            displayName: peer.displayName,
+            privateNumber: peer.privateNumber,
+            photoURL: peer.photoURL || '',
+            role: 'member',
+            joinedAt: now,
+          },
+        },
+      };
+      store.data.conversations[convId] = conv;
+      store.save();
+    } else {
+      conv.status = 'active';
+      if (!conv.members) conv.members = {};
+      if (!conv.members[me.uid]) {
+        conv.members[me.uid] = {
+          uid: me.uid,
+          displayName: me.displayName,
+          privateNumber: me.privateNumber,
+          photoURL: me.photoURL || '',
+          role: 'member',
+          joinedAt: now,
+        };
+      }
+      if (!conv.members[peer.uid]) {
+        conv.members[peer.uid] = {
+          uid: peer.uid,
+          displayName: peer.displayName,
+          privateNumber: peer.privateNumber,
+          photoURL: peer.photoURL || '',
+          role: 'member',
+          joinedAt: now,
+        };
+      }
+      conv.memberCount = Object.keys(conv.members).length;
+      conv.updatedAt = now;
+      store.save();
+    }
+
+    sendToUser(peer.uid, { event: 'chats:refresh', convId });
+    res.json({ convId, conversation: conv });
+  });
+
+  app.post('/api/chats/group', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    if (!store.data.siteConfig.allowGroupCreation && me.role === 'user') {
+      res.status(403).json({ error: 'Group creation is temporarily disabled by the administrator.' });
+      return;
+    }
+    const { title, description, memberUids } = req.body || {};
+    const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 60) : '';
+    if (cleanTitle.length < 2) {
+      res.status(400).json({ error: 'Group name must be at least 2 characters.' });
+      return;
+    }
+
+    const convId = `grp_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+    const inviteCode = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const now = Date.now();
+    const members: Record<string, ConversationMember> = {
+      [me.uid]: {
+        uid: me.uid,
+        displayName: me.displayName,
+        privateNumber: me.privateNumber,
+        photoURL: me.photoURL || '',
+        role: 'owner',
+        joinedAt: now,
+      },
+    };
+
+    const extraUids = Array.isArray(memberUids) ? memberUids.filter((id): id is string => typeof id === 'string') : [];
+    for (const uid of extraUids) {
+      const target = store.data.users[uid];
+      if (target && !members[uid]) {
+        members[uid] = {
+          uid: target.uid,
+          displayName: target.displayName,
+          privateNumber: target.privateNumber,
+          photoURL: target.photoURL || '',
+          role: 'member',
+          joinedAt: now,
+        };
+      }
+    }
+
+    const conv: StoredConversation = {
+      id: convId,
+      type: 'group',
+      title: cleanTitle,
+      description: typeof description === 'string' ? description.trim().slice(0, 240) : '',
+      photoURL: '',
+      createdBy: me.uid,
+      e2eeEnabled: false,
+      inviteCode,
+      onlyAdminsPost: false,
+      onlyAdminsEditInfo: true,
+      allowMemberInvites: true,
+      memberCount: Object.keys(members).length,
+      lastMessageText: `Group "${cleanTitle}" created`,
+      lastMessageSenderId: me.uid,
+      lastMessageAt: now,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+      members,
+    };
+
+    store.data.conversations[convId] = conv;
+    store.data.groupInvites[inviteCode] = {
+      inviteCode,
+      convId,
+      title: cleanTitle,
+      description: conv.description,
+      createdBy: me.uid,
+      active: true,
+      createdAt: now,
+    };
+    store.data.messages[convId] = [
+      {
+        id: crypto.randomUUID(),
+        convId,
+        senderId: me.uid,
+        senderName: me.displayName,
+        type: 'system',
+        text: `${me.displayName} created group "${cleanTitle}"`,
+        deliveryStatus: 'read',
+        createdAt: now,
+      },
+    ];
+    store.save();
+    recordActivity('group', me.uid, me.displayName, `Created group "${cleanTitle}" (${Object.keys(members).length} members)`, convId);
+
+    for (const targetUid of Object.keys(members)) {
+      sendToUser(targetUid, { event: 'chats:refresh', convId });
+    }
+    res.status(201).json({ convId, inviteCode, conversation: conv });
+  });
+
+  app.post('/api/chats/join', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const rawCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim().toUpperCase() : '';
+    const invite = store.data.groupInvites[rawCode];
+    if (!invite || !invite.active) {
+      res.status(404).json({ error: 'Invite code not found or expired.' });
+      return;
+    }
+    const conv = store.data.conversations[invite.convId];
+    if (!conv || conv.status !== 'active') {
+      res.status(404).json({ error: 'Group is no longer active.' });
+      return;
+    }
+    const now = Date.now();
+    if (!conv.members[me.uid]) {
+      conv.members[me.uid] = {
+        uid: me.uid,
+        displayName: me.displayName,
+        privateNumber: me.privateNumber,
+        photoURL: me.photoURL || '',
+        role: 'member',
+        inviteCode: rawCode,
+        joinedAt: now,
+      };
+      conv.memberCount = Object.keys(conv.members).length;
+      conv.updatedAt = now;
+      if (!store.data.messages[conv.id]) store.data.messages[conv.id] = [];
+      store.data.messages[conv.id].push({
+        id: crypto.randomUUID(),
+        convId: conv.id,
+        senderId: me.uid,
+        senderName: me.displayName,
+        type: 'system',
+        text: `${me.displayName} joined via invite code`,
+        deliveryStatus: 'read',
+        createdAt: now,
+      });
+      store.save();
+    }
+    res.json({ convId: conv.id, title: conv.title });
+  });
+
+  app.get('/api/conversations/:convId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    if (!conv.members[me.uid] && me.role === 'user') {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    const members = Object.values(conv.members).map((m) => {
+      const liveUser = store.data.users[m.uid];
+      return liveUser
+        ? {
+            ...m,
+            displayName: liveUser.displayName,
+            privateNumber: liveUser.privateNumber,
+            photoURL: liveUser.photoURL || '',
+          }
+        : m;
+    });
+    res.json({ conversation: conv, members });
+  });
+
+  app.patch('/api/conversations/:convId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const memberRole = conv.members[me.uid].role;
+    const isAdmin = memberRole === 'owner' || memberRole === 'admin' || me.role !== 'user';
+    if (conv.onlyAdminsEditInfo && !isAdmin) {
+      res.status(403).json({ error: 'Only group admins can edit group details.' });
+      return;
+    }
+    const body = req.body || {};
+    if (typeof body.title === 'string' && body.title.trim()) conv.title = body.title.trim().slice(0, 60);
+    if (typeof body.description === 'string') conv.description = body.description.trim().slice(0, 240);
+    if (typeof body.photoURL === 'string') conv.photoURL = body.photoURL.slice(0, 500);
+    if (isAdmin) {
+      if (typeof body.onlyAdminsPost === 'boolean') conv.onlyAdminsPost = body.onlyAdminsPost;
+      if (typeof body.onlyAdminsEditInfo === 'boolean') conv.onlyAdminsEditInfo = body.onlyAdminsEditInfo;
+      if (typeof body.allowMemberInvites === 'boolean') conv.allowMemberInvites = body.allowMemberInvites;
+      if (body.regenerateInvite) {
+        if (conv.inviteCode && store.data.groupInvites[conv.inviteCode]) {
+          store.data.groupInvites[conv.inviteCode].active = false;
+        }
+        const newCode = crypto.randomBytes(4).toString('hex').toUpperCase();
+        conv.inviteCode = newCode;
+        store.data.groupInvites[newCode] = {
+          inviteCode: newCode,
+          convId: conv.id,
+          title: conv.title || 'Group',
+          description: conv.description,
+          createdBy: me.uid,
+          active: true,
+          createdAt: Date.now(),
+        };
+      }
+    }
+    conv.updatedAt = Date.now();
+    store.save();
+
+    for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+    }
+    res.json({ conversation: conv });
+  });
+
+  app.post('/api/conversations/:convId/members', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid] || conv.type !== 'group') {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    const targetUid = typeof req.body?.uid === 'string' ? req.body.uid : '';
+    const target = store.data.users[targetUid];
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const now = Date.now();
+    conv.members[target.uid] = {
+      uid: target.uid,
+      displayName: target.displayName,
+      privateNumber: target.privateNumber,
+      photoURL: target.photoURL || '',
+      role: 'member',
+      joinedAt: now,
+    };
+    conv.memberCount = Object.keys(conv.members).length;
+    conv.updatedAt = now;
+    store.save();
+    sendToUser(target.uid, { event: 'chats:refresh', convId: conv.id });
+    res.json({ ok: true, memberCount: conv.memberCount });
+  });
+
+  app.patch('/api/conversations/:convId/members/:uid', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const myRole = conv.members[me.uid].role;
+    if (myRole !== 'owner' && myRole !== 'admin' && me.role === 'user') {
+      res.status(403).json({ error: 'Only group admins can update member roles.' });
+      return;
+    }
+    const targetMember = conv.members[req.params.uid];
+    if (!targetMember) {
+      res.status(404).json({ error: 'Member not found.' });
+      return;
+    }
+    const nextRole = req.body?.role === 'admin' ? 'admin' : 'member';
+    if (targetMember.role !== 'owner') {
+      targetMember.role = nextRole;
+      targetMember.updatedAt = Date.now();
+      store.save();
+    }
+    res.json({ ok: true, member: targetMember });
+  });
+
+  app.delete('/api/conversations/:convId/members/:uid', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const targetUid = req.params.uid;
+    const isSelf = targetUid === me.uid;
+    const myRole = conv.members[me.uid].role;
+    if (!isSelf && myRole !== 'owner' && myRole !== 'admin' && me.role === 'user') {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    delete conv.members[targetUid];
+    conv.memberCount = Object.keys(conv.members).length;
+    if (conv.memberCount === 0) conv.status = 'removed';
+    conv.updatedAt = Date.now();
+    store.save();
+    sendToUser(targetUid, { event: 'chats:refresh', convId: conv.id });
+    res.json({ ok: true });
+  });
+
+  // --- Messages ---
+  app.get('/api/conversations/:convId/messages', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    if (!conv.members[me.uid] && me.role === 'user') {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    const msgs = store.data.messages[conv.id] || [];
+
+    // Clear unread count & mark incoming messages read if reader respects readReceipts
+    const prefKey = `${me.uid}__${conv.id}`;
+    if (store.data.chatPrefs[prefKey]) {
+      store.data.chatPrefs[prefKey].unreadCount = 0;
+    }
+    let changed = false;
+    const readSenders = new Set<string>();
+    if (me.privacy?.readReceipts !== false) {
+      for (const m of msgs) {
+        if (m.senderId !== me.uid && m.deliveryStatus !== 'read') {
+          m.deliveryStatus = 'read';
+          changed = true;
+          readSenders.add(m.senderId);
+          sendToUser(m.senderId, {
+            event: 'chat:receipt',
+            convId: conv.id,
+            msgId: m.id,
+            status: 'read',
+            byUid: me.uid,
+          });
+        }
+      }
+      for (const senderUid of readSenders) {
+        sendToUser(senderUid, { event: 'chats:refresh', convId: conv.id });
+      }
+    }
+    if (changed) store.save();
+
+    res.json({ messages: msgs });
+  });
+
+  app.post(
+    '/api/conversations/:convId/messages',
+    rateLimit(() => Math.max(10, store.data.siteConfig.spamRateLimitPerMin || 60), 60_000),
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const me = req.currentUser!;
+      const conv = store.data.conversations[req.params.convId];
+      if (!conv || !conv.members[me.uid]) {
+        res.status(404).json({ error: 'Conversation not found.' });
+        return;
+      }
+      if (conv.type === 'group' && conv.onlyAdminsPost) {
+        const memberRole = conv.members[me.uid].role;
+        if (memberRole !== 'owner' && memberRole !== 'admin' && me.role === 'user') {
+          res.status(403).json({ error: 'Only group admins can send messages in this group.' });
+          return;
+        }
+      }
+
+      // Check block status for direct chats
+      const recipientUids = Object.keys(conv.members).filter((uid) => uid !== me.uid);
+      if (conv.type === 'direct' && recipientUids.length === 1) {
+        const peerUid = recipientUids[0];
+        const iBlockedPeer = (store.data.blocked[me.uid] || []).some((b) => b.blockedUid === peerUid);
+        const peerBlockedMe = (store.data.blocked[peerUid] || []).some((b) => b.blockedUid === me.uid);
+        if (iBlockedPeer || peerBlockedMe) {
+          res.status(403).json({ error: 'Messaging is blocked between these accounts.' });
+          return;
+        }
+      }
+
+      const body = req.body || {};
+      const now = Date.now();
+      const msg: ChatMessage = {
+        id: typeof body.id === 'string' && body.id ? body.id : crypto.randomUUID(),
+        convId: conv.id,
+        senderId: me.uid,
+        senderName: me.displayName,
+        type: body.type || 'text',
+        text: typeof body.text === 'string' ? body.text : undefined,
+        ciphertext: typeof body.ciphertext === 'string' ? body.ciphertext : undefined,
+        iv: typeof body.iv === 'string' ? body.iv : undefined,
+        e2ee: Boolean(body.e2ee),
+        senderPubKey: typeof body.senderPubKey === 'string' ? body.senderPubKey : undefined,
+        replyToId: typeof body.replyToId === 'string' ? body.replyToId : undefined,
+        replyPreview: typeof body.replyPreview === 'string' ? body.replyPreview : undefined,
+        forwardedFrom: typeof body.forwardedFrom === 'string' ? body.forwardedFrom : undefined,
+        mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl : undefined,
+        mediaName: typeof body.mediaName === 'string' ? body.mediaName : undefined,
+        mediaMime: typeof body.mediaMime === 'string' ? body.mediaMime : undefined,
+        mediaSize: typeof body.mediaSize === 'number' ? body.mediaSize : undefined,
+        durationSec: typeof body.durationSec === 'number' ? body.durationSec : undefined,
+        stickerId: typeof body.stickerId === 'string' ? body.stickerId : undefined,
+        stickerName: typeof body.stickerName === 'string' ? body.stickerName : undefined,
+        location: body.location && typeof body.location === 'object' ? body.location : undefined,
+        sharedContact: body.sharedContact && typeof body.sharedContact === 'object' ? body.sharedContact : undefined,
+        poll:
+          body.type === 'poll' && body.poll && typeof body.poll === 'object' && typeof body.poll.question === 'string'
+            ? {
+                question: String(body.poll.question).trim().slice(0, 180),
+                allowMultiple: Boolean(body.poll.allowMultiple),
+                options: Array.isArray(body.poll.options)
+                  ? body.poll.options
+                      .slice(0, 8)
+                      .map((opt: { id?: string; text?: string }) => ({
+                        id: typeof opt?.id === 'string' && opt.id ? opt.id : crypto.randomUUID().slice(0, 8),
+                        text: String(opt?.text || '').trim().slice(0, 80),
+                        voterUids: [],
+                      }))
+                      .filter((o: { text: string }) => o.text.length > 0)
+                  : [],
+              }
+            : undefined,
+        eventPayload:
+          body.type === 'event' && body.eventPayload && typeof body.eventPayload === 'object'
+            ? {
+                title: String(body.eventPayload.title || 'Event').trim().slice(0, 100),
+                startsAt: String(body.eventPayload.startsAt || '').slice(0, 64),
+                location: typeof body.eventPayload.location === 'string' ? body.eventPayload.location.trim().slice(0, 120) : '',
+                description: typeof body.eventPayload.description === 'string' ? body.eventPayload.description.trim().slice(0, 300) : '',
+              }
+            : undefined,
+        reactions: {},
+        pinned: false,
+        deletedForAll: false,
+        deliveryStatus: 'sent',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (!store.data.messages[conv.id]) store.data.messages[conv.id] = [];
+      store.data.messages[conv.id].push(msg);
+
+      const preview =
+        msg.e2ee
+          ? 'Encrypted message'
+          : msg.type === 'sticker'
+            ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
+            : msg.type === 'image'
+              ? 'Photo'
+              : msg.type === 'video'
+                ? 'Video'
+                : msg.type === 'audio'
+                  ? 'Voice note'
+                  : msg.type === 'document'
+                    ? msg.mediaName || 'Document'
+                    : msg.type === 'location'
+                      ? 'Location'
+                      : msg.type === 'poll'
+                        ? `Poll: ${msg.poll?.question || 'Vote now'}`
+                        : msg.type === 'event'
+                          ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
+                          : msg.type === 'contact'
+                            ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
+                            : (msg.text || '').slice(0, 90);
+
+      conv.lastMessageText = preview;
+      conv.lastMessageSenderId = me.uid;
+      conv.lastMessageAt = now;
+      conv.updatedAt = now;
+
+      recordActivity(
+        'message',
+        me.uid,
+        me.displayName,
+        `${conv.type === 'group' ? `[${conv.title || 'Group'}]` : 'Direct'} ${msg.type === 'sticker' ? 'sent a sticker' : msg.e2ee ? 'sent an encrypted message' : `sent: "${preview}"`}`,
+        conv.id,
+      );
+
+      for (const targetUid of recipientUids) {
+        const prefKey = `${targetUid}__${conv.id}`;
+        const existing = store.data.chatPrefs[prefKey] || {
+          pinned: false,
+          archived: false,
+          muted: false,
+          unreadCount: 0,
+        };
+        store.data.chatPrefs[prefKey] = {
+          ...existing,
+          archived: false,
+          unreadCount: (existing.unreadCount || 0) + 1,
+        };
+
+        sendToUser(targetUid, {
+          event: 'chat:message',
+          convId: conv.id,
+          message: msg,
+          senderId: me.uid,
+        });
+
+        if (!existing.muted) {
+          pushUserNotification(targetUid, {
+            senderId: me.uid,
+            type: 'message',
+            title: conv.type === 'group' ? `${conv.title}: ${me.displayName}` : me.displayName,
+            body: preview,
+            refId: conv.id,
+          });
+        }
+      }
+
+      // Sync to sender's other devices
+      sendToUser(me.uid, {
+        event: 'chat:message',
+        convId: conv.id,
+        message: msg,
+        senderId: me.uid,
+      });
+
+      store.save();
+      res.status(201).json({ message: msg });
+    },
+  );
+
+  app.patch('/api/conversations/:convId/messages/:msgId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const msgs = store.data.messages[conv.id] || [];
+    const msg = msgs.find((m) => m.id === req.params.msgId);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const now = Date.now();
+    let syncAction = 'update';
+    const syncData: Record<string, unknown> = {};
+
+    if (typeof body.reactionEmoji === 'string') {
+      if (!msg.reactions) msg.reactions = {};
+      if (msg.reactions[me.uid] === body.reactionEmoji) {
+        delete msg.reactions[me.uid];
+      } else {
+        msg.reactions[me.uid] = body.reactionEmoji;
+      }
+      syncAction = 'react';
+      syncData.reactions = msg.reactions;
+    }
+
+    if (typeof body.editText === 'string') {
+      if (msg.senderId !== me.uid && me.role === 'user') {
+        res.status(403).json({ error: 'You can only edit your own messages.' });
+        return;
+      }
+      msg.text = body.editText;
+      msg.e2ee = false;
+      msg.ciphertext = undefined;
+      msg.iv = undefined;
+      msg.editedAt = now;
+      syncAction = 'edit';
+      syncData.text = msg.text;
+    }
+
+    if (body.deleteForAll === true) {
+      if (msg.senderId !== me.uid && me.role === 'user') {
+        res.status(403).json({ error: 'You can only delete your own messages for everyone.' });
+        return;
+      }
+      msg.deletedForAll = true;
+      msg.text = '';
+      msg.ciphertext = undefined;
+      msg.mediaUrl = undefined;
+      syncAction = 'deleteForAll';
+    }
+
+    if (typeof body.pinned === 'boolean') {
+      msg.pinned = body.pinned;
+      conv.pinnedMessageId = body.pinned ? msg.id : undefined;
+      conv.pinnedMessagePreview = body.pinned ? (msg.text || msg.mediaName || 'Pinned message').slice(0, 90) : undefined;
+      syncAction = 'pin';
+      syncData.pinned = msg.pinned;
+    }
+
+    msg.updatedAt = now;
+    conv.updatedAt = now;
+    store.save();
+
+    for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, {
+        event: 'chat:sync',
+        convId: conv.id,
+        action: syncAction,
+        msgId: msg.id,
+        data: syncData,
+        message: msg,
+        byUid: me.uid,
+      });
+    }
+
+    res.json({ message: msg });
+  });
+
+  app.post('/api/conversations/:convId/messages/:msgId/vote', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const msgs = store.data.messages[conv.id] || [];
+    const msg = msgs.find((m) => m.id === req.params.msgId);
+    if (!msg || msg.type !== 'poll' || !msg.poll) {
+      res.status(404).json({ error: 'Poll message not found.' });
+      return;
+    }
+    const optionId = typeof req.body?.optionId === 'string' ? req.body.optionId : '';
+    const targetOption = msg.poll.options.find((o) => o.id === optionId);
+    if (!targetOption) {
+      res.status(400).json({ error: 'Invalid poll option.' });
+      return;
+    }
+    const alreadyVoted = targetOption.voterUids.includes(me.uid);
+    if (!msg.poll.allowMultiple) {
+      for (const opt of msg.poll.options) {
+        opt.voterUids = opt.voterUids.filter((u) => u !== me.uid);
+      }
+      if (!alreadyVoted) targetOption.voterUids.push(me.uid);
+    } else {
+      if (alreadyVoted) {
+        targetOption.voterUids = targetOption.voterUids.filter((u) => u !== me.uid);
+      } else {
+        targetOption.voterUids.push(me.uid);
+      }
+    }
+    msg.updatedAt = Date.now();
+    store.save();
+    for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, {
+        event: 'chat:sync',
+        convId: conv.id,
+        action: 'update',
+        msgId: msg.id,
+        message: msg,
+        byUid: me.uid,
+      });
+    }
+    res.json({ message: msg });
+  });
+
+  // --- Storage Summary & Cleanup ---
+  app.get('/api/storage/summary', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const pointers = buildUserChatPointers(me.uid);
+    let mediaBytes = 0;
+    let docBytes = 0;
+    let stickerBytes = 0;
+    const largeFiles: StorageLargeFileItem[] = [];
+    const perChat: StoragePerChatItem[] = [];
+
+    for (const ptr of pointers) {
+      const msgs = store.data.messages[ptr.convId] || [];
+      let chatBytes = 0;
+      let mediaCount = 0;
+      for (const m of msgs) {
+        if (m.deletedForAll) continue;
+        let size = typeof m.mediaSize === 'number' && m.mediaSize > 0 ? m.mediaSize : 0;
+        if (size === 0 && m.mediaUrl && m.mediaUrl.startsWith('/api/media/')) {
+          const fileId = m.mediaUrl.replace('/api/media/', '');
+          if (/^[a-zA-Z0-9_\-]+\.[a-z0-9]+$/.test(fileId)) {
+            const p = path.resolve(UPLOADS_DIR, fileId);
+            if (p.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(p)) {
+              try {
+                size = fs.statSync(p).size;
+              } catch {
+                size = 0;
+              }
+            }
+          }
+        }
+        if (size === 0 && m.type === 'sticker') size = 12 * 1024;
+        if (size === 0 && m.text) size = Buffer.byteLength(m.text, 'utf8');
+
+        chatBytes += size;
+        if (m.type === 'image' || m.type === 'video' || m.type === 'audio') {
+          mediaBytes += size;
+          mediaCount += 1;
+        } else if (m.type === 'document') {
+          docBytes += size;
+          mediaCount += 1;
+        } else if (m.type === 'sticker') {
+          stickerBytes += size;
+        }
+
+        if (m.mediaUrl && (m.type === 'image' || m.type === 'video' || m.type === 'document' || m.type === 'audio')) {
+          largeFiles.push({
+            msgId: m.id,
+            convId: ptr.convId,
+            chatTitle: ptr.title,
+            mediaUrl: m.mediaUrl,
+            mediaName: m.mediaName || (m.type === 'video' ? 'Video' : m.type === 'image' ? 'Photo' : 'Attachment'),
+            mediaMime: m.mediaMime || '',
+            type: m.type,
+            sizeBytes: size,
+            createdAt: m.createdAt || null,
+          });
+        }
+      }
+      perChat.push({
+        convId: ptr.convId,
+        title: ptr.title,
+        photoURL: ptr.photoURL,
+        peerUid: ptr.peerUid,
+        totalBytes: chatBytes,
+        mediaCount,
+        messageCount: msgs.length,
+      });
+    }
+
+    largeFiles.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    perChat.sort((a, b) => b.totalBytes - a.totalBytes);
+    const totalBytes = mediaBytes + docBytes + stickerBytes;
+    const summary: StorageSummaryResponse = {
+      totalBytes,
+      mediaBytes,
+      docBytes,
+      stickerBytes,
+      largeFiles: largeFiles.slice(0, 40),
+      perChat,
+    };
+    res.json(summary);
+  });
+
+  app.delete('/api/conversations/:convId/media/:msgId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const msgs = store.data.messages[conv.id] || [];
+    const idx = msgs.findIndex((m) => m.id === req.params.msgId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Media message not found.' });
+      return;
+    }
+    const target = msgs[idx];
+    if (target.mediaUrl && target.mediaUrl.startsWith('/api/media/')) {
+      const fileId = target.mediaUrl.replace('/api/media/', '');
+      if (/^[a-zA-Z0-9_\-]+\.[a-z0-9]+$/.test(fileId)) {
+        const resolved = path.resolve(UPLOADS_DIR, fileId);
+        if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+          try {
+            fs.unlinkSync(resolved);
+          } catch {
+            // ignore unlink errors
+          }
+        }
+      }
+    }
+    target.deletedForAll = true;
+    target.mediaUrl = undefined;
+    target.mediaSize = 0;
+    target.text = '';
+    target.updatedAt = Date.now();
+    store.saveImmediate();
+    for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, {
+        event: 'chat:sync',
+        convId: conv.id,
+        action: 'deleteForAll',
+        msgId: target.id,
+        message: target,
+        byUid: me.uid,
+      });
+    }
+    res.json({ ok: true });
+  });
+
+  // --- Status Updates ---
+  app.get('/api/statuses', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const now = Date.now();
+    const myContacts = new Set((store.data.contacts[me.uid] || []).map((c) => c.contactUid));
+    const list = Object.values(store.data.statuses)
+      .filter((s) => {
+        if (s.expiresAt && s.expiresAt <= now) return false;
+        if (s.uid === me.uid) return true;
+        if (Array.isArray(s.excludedUids) && s.excludedUids.includes(me.uid)) return false;
+        const author = store.data.users[s.uid];
+        if (s.closeFriendsOnly || s.visibility === 'close_friends') {
+          return Boolean(author?.closeFriendUids?.includes(me.uid));
+        }
+        if (s.visibility === 'everyone' || s.visibility === 'excluded') return true;
+        return myContacts.has(s.uid);
+      })
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    res.json({ statuses: list });
+  });
+
+  app.post('/api/statuses', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    if (store.data.siteConfig.allowStatusPosting === false && me.role === 'user') {
+      res.status(403).json({ error: 'Status posting is currently paused by the administrator.' });
+      return;
+    }
+    const body = req.body || {};
+    const now = Date.now();
+    const excludedUids = Array.isArray(body.excludedUids)
+      ? body.excludedUids.filter((id: unknown): id is string => typeof id === 'string').slice(0, 200)
+      : undefined;
+    const closeFriendsOnly = Boolean(body.closeFriendsOnly || body.visibility === 'close_friends');
+    const vis: StatusUpdate['visibility'] = closeFriendsOnly
+      ? 'close_friends'
+      : body.visibility === 'contacts'
+        ? 'contacts'
+        : excludedUids && excludedUids.length > 0
+          ? 'excluded'
+          : 'everyone';
+
+    const st: StatusUpdate = {
+      id: crypto.randomUUID(),
+      uid: me.uid,
+      authorName: me.displayName,
+      authorPhoto: me.photoURL || '',
+      type: body.type === 'image' || body.type === 'video' ? body.type : 'text',
+      text: typeof body.text === 'string' ? body.text.slice(0, 500) : undefined,
+      bgColor: typeof body.bgColor === 'string' ? body.bgColor : '#0284C7',
+      mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl : undefined,
+      caption: typeof body.caption === 'string' ? body.caption.slice(0, 200) : undefined,
+      filter: typeof body.filter === 'string' ? body.filter.slice(0, 32) : undefined,
+      musicTrack: typeof body.musicTrack === 'string' ? body.musicTrack.slice(0, 100) : undefined,
+      musicArtist: typeof body.musicArtist === 'string' ? body.musicArtist.slice(0, 100) : undefined,
+      musicArtwork: typeof body.musicArtwork === 'string' ? body.musicArtwork.slice(0, 600) : undefined,
+      musicPreviewUrl: typeof body.musicPreviewUrl === 'string' ? body.musicPreviewUrl.slice(0, 600) : undefined,
+      musicSourceUrl: typeof body.musicSourceUrl === 'string' ? body.musicSourceUrl.slice(0, 600) : undefined,
+      textOverlay:
+        body.textOverlay && typeof body.textOverlay === 'object' && typeof body.textOverlay.text === 'string' && body.textOverlay.text.trim()
+          ? {
+              text: String(body.textOverlay.text).slice(0, 140),
+              color: typeof body.textOverlay.color === 'string' ? body.textOverlay.color.slice(0, 24) : '#FFFFFF',
+              style: body.textOverlay.style === 'serif' || body.textOverlay.style === 'mono' ? body.textOverlay.style : 'sans',
+              xPct: Number.isFinite(Number(body.textOverlay.xPct)) ? Math.max(10, Math.min(90, Number(body.textOverlay.xPct))) : 50,
+              yPct: Number.isFinite(Number(body.textOverlay.yPct)) ? Math.max(10, Math.min(90, Number(body.textOverlay.yPct))) : 50,
+              size: body.textOverlay.size === 'sm' || body.textOverlay.size === 'lg' ? body.textOverlay.size : 'md',
+            }
+          : undefined,
+      stickerOverlay:
+        body.stickerOverlay &&
+        typeof body.stickerOverlay === 'object' &&
+        typeof body.stickerOverlay.imageUrl === 'string'
+          ? {
+              imageUrl: body.stickerOverlay.imageUrl.slice(0, 600),
+              name: typeof body.stickerOverlay.name === 'string' ? body.stickerOverlay.name.slice(0, 32) : 'Sticker',
+            }
+          : undefined,
+      textStyle: body.textStyle === 'serif' || body.textStyle === 'mono' ? body.textStyle : 'sans',
+      excludedUids,
+      closeFriendsOnly,
+      resharedFrom:
+        body.resharedFrom && typeof body.resharedFrom === 'object' && typeof body.resharedFrom.uid === 'string'
+          ? {
+              uid: body.resharedFrom.uid,
+              authorName:
+                typeof body.resharedFrom.authorName === 'string' ? body.resharedFrom.authorName.slice(0, 48) : 'Member',
+            }
+          : undefined,
+      visibility: vis,
+      expiresAt: now + 24 * 60 * 60 * 1000,
+      viewCount: 0,
+      viewers: [],
+      createdAt: now,
+    };
+    store.data.statuses[st.id] = st;
+    recordActivity('status', me.uid, me.displayName, `Posted a ${st.type} status${st.caption || st.text ? `: "${(st.caption || st.text || '').slice(0, 60)}"` : ''}`, st.id);
+    store.save();
+    broadcastAll({ event: 'status:new', status: st });
+    res.status(201).json({ status: st });
+  });
+
+  app.post('/api/statuses/:id/view', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const st = store.data.statuses[req.params.id];
+    if (!st) {
+      res.status(404).json({ error: 'Status not found.' });
+      return;
+    }
+    if (st.uid !== me.uid) {
+      if (!st.viewers) st.viewers = [];
+      const existing = st.viewers.find((v) => v.uid === me.uid);
+      const reaction = typeof req.body?.reaction === 'string' ? req.body.reaction : undefined;
+      if (!existing) {
+        st.viewers.push({
+          uid: me.uid,
+          displayName: me.displayName,
+          photoURL: me.photoURL || '',
+          reaction,
+          viewedAt: Date.now(),
+        });
+        st.viewCount = st.viewers.length;
+      } else if (reaction) {
+        existing.reaction = reaction;
+      }
+      store.save();
+    }
+    res.json({ status: st });
+  });
+
+  app.delete('/api/statuses/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const st = store.data.statuses[req.params.id];
+    if (!st) {
+      res.status(404).json({ error: 'Status not found.' });
+      return;
+    }
+    if (st.uid !== me.uid && me.role === 'user') {
+      res.status(403).json({ error: 'Cannot delete another user status.' });
+      return;
+    }
+    delete store.data.statuses[req.params.id];
+    store.save();
+    res.json({ ok: true });
+  });
+
+  // --- Worldwide Location-Aware Music Search & Spotify/Music Link Resolver ---
+  const FALLBACK_WORLDWIDE_TRACKS: WorldwideMusicTrack[] = [
+    { id: 'w_ng_1', title: 'Essence', artist: 'Wizkid ft. Tems', album: 'Made in Lagos', country: 'NG', releaseYear: 2020, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_2', title: 'Last Last', artist: 'Burna Boy', album: 'Love, Damini', country: 'NG', releaseYear: 2022, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_3', title: 'Calm Down', artist: 'Rema', album: 'Rave & Roses', country: 'NG', releaseYear: 2022, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_4', title: 'Tshwala Bam', artist: 'TitoM & Yuppe', album: 'Single', country: 'ZA', releaseYear: 2024, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_5', title: 'African Queen', artist: '2Baba', album: 'Face 2 Face', country: 'NG', releaseYear: 2004, era: 'classic', provider: 'catalog' },
+    { id: 'w_ng_6', title: 'Fall in Love', artist: 'D\'banj', album: 'The Entertainer', country: 'NG', releaseYear: 2008, era: 'classic', provider: 'catalog' },
+    { id: 'w_us_1', title: 'Espresso', artist: 'Sabrina Carpenter', album: 'Short n\' Sweet', country: 'US', releaseYear: 2024, era: 'latest', provider: 'catalog' },
+    { id: 'w_us_2', title: 'Die With A Smile', artist: 'Lady Gaga & Bruno Mars', album: 'Single', country: 'US', releaseYear: 2024, era: 'latest', provider: 'catalog' },
+    { id: 'w_us_3', title: 'Blinding Lights', artist: 'The Weeknd', album: 'After Hours', country: 'US', releaseYear: 2020, era: 'latest', provider: 'catalog' },
+    { id: 'w_us_4', title: 'Billie Jean', artist: 'Michael Jackson', album: 'Thriller', country: 'US', releaseYear: 1982, era: 'classic', provider: 'catalog' },
+    { id: 'w_us_5', title: 'No Scrubs', artist: 'TLC', album: 'FanMail', country: 'US', releaseYear: 1999, era: 'classic', provider: 'catalog' },
+    { id: 'w_gb_1', title: 'As It Was', artist: 'Harry Styles', album: 'Harry\'s House', country: 'GB', releaseYear: 2022, era: 'latest', provider: 'catalog' },
+    { id: 'w_gb_2', title: 'Someone Like You', artist: 'Adele', album: '21', country: 'GB', releaseYear: 2011, era: 'classic', provider: 'catalog' },
+    { id: 'w_gb_3', title: 'Bohemian Rhapsody', artist: 'Queen', album: 'A Night at the Opera', country: 'GB', releaseYear: 1975, era: 'classic', provider: 'catalog' },
+    { id: 'w_in_1', title: 'Kesariya', artist: 'Arijit Singh', album: 'Brahmastra', country: 'IN', releaseYear: 2022, era: 'latest', provider: 'catalog' },
+    { id: 'w_in_2', title: 'Kal Ho Naa Ho', artist: 'Sonu Nigam', album: 'Kal Ho Naa Ho', country: 'IN', releaseYear: 2003, era: 'classic', provider: 'catalog' },
+    { id: 'w_kr_1', title: 'APT.', artist: 'ROSE & Bruno Mars', album: 'Single', country: 'KR', releaseYear: 2024, era: 'latest', provider: 'catalog' },
+    { id: 'w_kr_2', title: 'Dynamite', artist: 'BTS', album: 'BE', country: 'KR', releaseYear: 2020, era: 'latest', provider: 'catalog' },
+    { id: 'w_jp_1', title: 'Idol', artist: 'YOASOBI', album: 'The Book 3', country: 'JP', releaseYear: 2023, era: 'latest', provider: 'catalog' },
+    { id: 'w_br_1', title: 'Garota de Ipanema', artist: 'Tom Jobim & Vinicius', album: 'Classic Bossa', country: 'BR', releaseYear: 1964, era: 'classic', provider: 'catalog' },
+    { id: 'w_fr_1', title: 'Derniere Danse', artist: 'Indila', album: 'Mini World', country: 'FR', releaseYear: 2014, era: 'classic', provider: 'catalog' },
+  ];
+
+  const COUNTRY_CHART_SEEDS: Record<string, { latest: string; classic: string }> = {
+    NG: { latest: 'afrobeats burna boy wizkid rema', classic: '2baba fela kuti p-square dbanj' },
+    GH: { latest: 'black sherif stonebwoy king promise', classic: 'sarkodie daddy lumba kojo antwi' },
+    ZA: { latest: 'amapiano tyler icu kabza de small', classic: 'miriam makeba brenda fassie' },
+    KE: { latest: 'sauti sol bien nyashinski', classic: 'nameless sauti sol classic' },
+    US: { latest: 'billboard top hits 2024 2025', classic: 'michael jackson whitney houston 90s hits' },
+    GB: { latest: 'uk top hits dua lipa central cee', classic: 'queen adele beatles oasis' },
+    IN: { latest: 'bollywood hits arijit singh anirudh', classic: 'kishore kumar lata mangeshkar sonu nigam' },
+    BR: { latest: 'funk sertanejo anitta', classic: 'legiao urbana tom jobim' },
+    FR: { latest: 'aya nakamura gims', classic: 'charles aznavour indila daft punk' },
+    DE: { latest: 'apache 207 nina chuba', classic: 'nena scorpions' },
+    JP: { latest: 'yoasobi kenshi yonezu ado', classic: 'city pop mariya takeuchi' },
+    KR: { latest: 'kpop newjeans aespa bts', classic: 'bigbang g-dragon iu classic' },
+    CA: { latest: 'the weeknd drake tate mcrae', classic: 'celine dion shania twain' },
+    MX: { latest: 'peso pluma karol g', classic: 'luis miguel juan gabriel' },
+    AU: { latest: 'the kid laroi dom dolla', classic: 'tame impala ac/dc kylie minogue' },
+  };
+
+  async function queryItunesSongs(term: string, country: string, limit = 25): Promise<WorldwideMusicTrack[]> {
+    const cc = /^[A-Z]{2}$/.test(country) ? country : 'US';
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${cc}&media=music&entity=song&limit=${limit}`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      results?: Array<{
+        trackId?: number;
+        trackName?: string;
+        artistName?: string;
+        collectionName?: string;
+        releaseDate?: string;
+        artworkUrl100?: string;
+        previewUrl?: string;
+        trackViewUrl?: string;
+      }>;
+    };
+    const out: WorldwideMusicTrack[] = [];
+    for (const item of data.results || []) {
+      if (!item.trackName || !item.artistName) continue;
+      const year = item.releaseDate ? new Date(item.releaseDate).getUTCFullYear() : undefined;
+      out.push({
+        id: `itunes_${item.trackId || crypto.randomUUID()}`,
+        title: item.trackName,
+        artist: item.artistName,
+        album: item.collectionName,
+        country: cc,
+        releaseYear: Number.isFinite(year) ? year : undefined,
+        era: year && year < 2015 ? 'classic' : 'latest',
+        artworkUrl: item.artworkUrl100 ? item.artworkUrl100.replace('100x100bb', '300x300bb') : undefined,
+        previewUrl: item.previewUrl,
+        sourceUrl: item.trackViewUrl,
+        provider: 'itunes',
+      });
+    }
+    return out;
+  }
+
+  app.get('/api/music/search', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    const rawCountry = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : '';
+    const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : req.currentUser?.countryCode || 'US';
+    const era = req.query.era === 'latest' || req.query.era === 'classic' ? req.query.era : 'all';
+
+    let tracks: WorldwideMusicTrack[] = [];
+    try {
+      if (q) {
+        tracks = await queryItunesSongs(q, country, 36);
+      } else {
+        const seed = COUNTRY_CHART_SEEDS[country] || { latest: 'top hits', classic: 'greatest classic hits' };
+        if (era === 'classic') {
+          tracks = await queryItunesSongs(seed.classic, country, 30);
+        } else if (era === 'latest') {
+          tracks = await queryItunesSongs(seed.latest, country, 30);
+        } else {
+          const [latestList, classicList] = await Promise.all([
+            queryItunesSongs(seed.latest, country, 18),
+            queryItunesSongs(seed.classic, country, 14),
+          ]);
+          const seen = new Set<string>();
+          tracks = [...latestList, ...classicList].filter((t) => {
+            const k = `${t.title.toLowerCase()}__${t.artist.toLowerCase()}`;
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          });
+        }
+      }
+    } catch {
+      tracks = [];
+    }
+
+    if (era !== 'all') {
+      const filtered = tracks.filter((t) => (era === 'classic' ? (t.releaseYear ? t.releaseYear < 2016 : t.era === 'classic') : !t.releaseYear || t.releaseYear >= 2016));
+      if (filtered.length > 0) tracks = filtered;
+    }
+
+    if (tracks.length === 0) {
+      tracks = FALLBACK_WORLDWIDE_TRACKS.filter((t) => {
+        if (era !== 'all' && t.era !== era) return false;
+        if (q) {
+          const ql = q.toLowerCase();
+          return (
+            t.title.toLowerCase().includes(ql) ||
+            t.artist.toLowerCase().includes(ql) ||
+            (t.album || '').toLowerCase().includes(ql)
+          );
+        }
+        return true;
+      }).sort((a, b) => (a.country === country ? -1 : b.country === country ? 1 : 0));
+    }
+
+    res.json({ country, tracks: tracks.slice(0, 40) });
+  });
+
+  app.post('/api/music/resolve-link', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Paste a Spotify, Apple Music, or SoundCloud track link.' });
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Please enter a valid https:// music link.' });
+      return;
+    }
+
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) {
+      res.status(400).json({ error: 'Only standard HTTPS links are supported.' });
+      return;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const ALLOWED_MUSIC_HOSTS = new Set(['open.spotify.com', 'music.apple.com', 'soundcloud.com', 'www.soundcloud.com']);
+    if (!ALLOWED_MUSIC_HOSTS.has(host)) {
+      res.status(400).json({ error: 'Supported links: open.spotify.com, music.apple.com, or soundcloud.com.' });
+      return;
+    }
+
+    try {
+      if (host === 'open.spotify.com') {
+        const oembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(parsed.toString())}`;
+        const resp = await fetch(oembedUrl, { signal: AbortSignal.timeout(4500) });
+        if (!resp.ok) throw new Error('Spotify track details could not be loaded.');
+        const data = (await resp.json()) as { title?: string; thumbnail_url?: string; author_name?: string };
+        const rawTitle = (data.title || 'Spotify Track').trim();
+        let previewUrl: string | undefined;
+        let artist = data.author_name || 'Spotify';
+        let title = rawTitle;
+        if (rawTitle.includes(' - ')) {
+          const parts = rawTitle.split(' - ');
+          title = parts[0].trim();
+          artist = parts.slice(1).join(' - ').trim() || artist;
+        }
+        // Try matching a playable 30s audio preview by title + artist so it plays smoothly in status viewer
+        try {
+          const matched = await queryItunesSongs(`${title} ${artist === 'Spotify' ? '' : artist}`.trim(), 'US', 3);
+          if (matched[0]?.previewUrl) {
+            previewUrl = matched[0].previewUrl;
+            if (artist === 'Spotify' && matched[0].artist) artist = matched[0].artist;
+          }
+        } catch {
+          // optional preview enrichment
+        }
+        const track: WorldwideMusicTrack = {
+          id: `spotify_${crypto.randomUUID().slice(0, 8)}`,
+          title,
+          artist,
+          artworkUrl: data.thumbnail_url,
+          previewUrl,
+          sourceUrl: parsed.toString(),
+          provider: 'spotify',
+        };
+        res.json({ track });
+        return;
+      }
+
+      if (host === 'music.apple.com') {
+        const songId = parsed.searchParams.get('i') || parsed.pathname.split('/').filter(Boolean).pop() || '';
+        if (/^\d+$/.test(songId)) {
+          const lookup = await fetch(`https://itunes.apple.com/lookup?id=${songId}`, { signal: AbortSignal.timeout(4500) });
+          if (lookup.ok) {
+            const payload = (await lookup.json()) as {
+              results?: Array<{ trackName?: string; artistName?: string; collectionName?: string; artworkUrl100?: string; previewUrl?: string }>;
+            };
+            const item = payload.results?.find((r) => r.trackName);
+            if (item?.trackName) {
+              const track: WorldwideMusicTrack = {
+                id: `apple_${songId}`,
+                title: item.trackName,
+                artist: item.artistName || 'Apple Music',
+                album: item.collectionName,
+                artworkUrl: item.artworkUrl100 ? item.artworkUrl100.replace('100x100bb', '300x300bb') : undefined,
+                previewUrl: item.previewUrl,
+                sourceUrl: parsed.toString(),
+                provider: 'apple_music',
+              };
+              res.json({ track });
+              return;
+            }
+          }
+        }
+        res.json({
+          track: {
+            id: `apple_${crypto.randomUUID().slice(0, 8)}`,
+            title: 'Apple Music Track',
+            artist: 'Shared via link',
+            sourceUrl: parsed.toString(),
+            provider: 'apple_music',
+          } satisfies WorldwideMusicTrack,
+        });
+        return;
+      }
+
+      // SoundCloud official oEmbed
+      const scUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(parsed.toString())}`;
+      const resp = await fetch(scUrl, { signal: AbortSignal.timeout(4500) });
+      if (!resp.ok) throw new Error('SoundCloud track could not be loaded.');
+      const data = (await resp.json()) as { title?: string; author_name?: string; thumbnail_url?: string };
+      res.json({
+        track: {
+          id: `sc_${crypto.randomUUID().slice(0, 8)}`,
+          title: (data.title || 'SoundCloud Track').trim(),
+          artist: (data.author_name || 'SoundCloud').trim(),
+          artworkUrl: data.thumbnail_url,
+          sourceUrl: parsed.toString(),
+          provider: 'soundcloud',
+        } satisfies WorldwideMusicTrack,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to resolve music link.' });
+    }
+  });
+
+  // --- Calls ---
+  app.get('/api/calls', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const calls = Object.values(store.data.calls)
+      .filter((c) => c.participantIds.includes(uid))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    res.json({ calls });
+  });
+
+  app.post('/api/calls', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    if (!store.data.siteConfig.allowCalls && me.role === 'user') {
+      res.status(403).json({ error: 'Calling is currently disabled by the administrator.' });
+      return;
+    }
+    const body = req.body || {};
+    const callee = typeof body.calleeId === 'string' ? store.data.users[body.calleeId] : undefined;
+    if (!callee) {
+      res.status(404).json({ error: 'Recipient not found.' });
+      return;
+    }
+    const now = Date.now();
+    const record: CallRecord = {
+      id: typeof body.id === 'string' && body.id ? body.id : crypto.randomUUID(),
+      callerId: me.uid,
+      callerName: me.displayName,
+      callerPhoto: me.photoURL || '',
+      calleeId: callee.uid,
+      calleeName: callee.displayName,
+      calleePhoto: callee.photoURL || '',
+      convId: typeof body.convId === 'string' ? body.convId : '',
+      callType: body.callType === 'video' ? 'video' : 'voice',
+      status: 'ringing',
+      participantIds: [me.uid, callee.uid],
+      durationSec: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.data.calls[record.id] = record;
+    recordActivity('call', me.uid, me.displayName, `Started ${record.callType} call to ${callee.displayName}`, record.id);
+    store.save();
+    res.status(201).json({ call: record });
+  });
+
+  app.patch('/api/calls/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const record = store.data.calls[req.params.id];
+    if (!record || !record.participantIds.includes(me.uid)) {
+      res.status(404).json({ error: 'Call record not found.' });
+      return;
+    }
+    const body = req.body || {};
+    if (typeof body.status === 'string') {
+      record.status = body.status as CallRecord['status'];
+    }
+    if (typeof body.durationSec === 'number') {
+      record.durationSec = Math.max(0, Math.floor(body.durationSec));
+    }
+    record.updatedAt = Date.now();
+    if (record.status === 'missed') {
+      pushUserNotification(record.calleeId, {
+        senderId: record.callerId,
+        type: 'call_missed',
+        title: 'Missed call',
+        body: `Missed ${record.callType} call from ${record.callerName || 'Member'}`,
+        refId: record.id,
+      });
+    }
+    store.save();
+    res.json({ call: record });
+  });
+
+  // --- Notifications & Reports ---
+  app.get('/api/notifications', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ notifications: store.data.notifications[req.currentUser!.uid] || [] });
+  });
+
+  app.patch('/api/notifications/:id/read', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const list = store.data.notifications[req.currentUser!.uid] || [];
+    const item = list.find((n) => n.id === req.params.id);
+    if (item) {
+      item.read = true;
+      store.save();
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/notifications/read-all', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const list = store.data.notifications[req.currentUser!.uid] || [];
+    list.forEach((n) => {
+      n.read = true;
+    });
+    store.save();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/reports', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const body = req.body || {};
+    const now = Date.now();
+    const report: ReportRecord = {
+      id: crypto.randomUUID(),
+      reporterId: me.uid,
+      targetType: body.targetType === 'group' || body.targetType === 'message' ? body.targetType : 'user',
+      targetId: String(body.targetId || ''),
+      targetLabel: typeof body.targetLabel === 'string' ? body.targetLabel.slice(0, 100) : '',
+      reason: String(body.reason || 'Safety concern').slice(0, 120),
+      details: typeof body.details === 'string' ? body.details.slice(0, 800) : '',
+      reportedExcerpt: typeof body.reportedExcerpt === 'string' ? body.reportedExcerpt.slice(0, 240) : '',
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.data.reports[report.id] = report;
+    recordActivity('moderation', me.uid, me.displayName, `Submitted report (${report.targetType}): ${report.reason}`, report.id);
+    store.save();
+    res.status(201).json({ report });
+  });
+
+  // --- Scheduled Calls ---
+  app.get('/api/calls/scheduled', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const list = Object.values(store.data.scheduledCalls)
+      .filter((s) => s.creatorUid === uid || s.peerUid === uid)
+      .sort((a, b) => a.scheduledAt - b.scheduledAt);
+    res.json({ scheduledCalls: list });
+  });
+
+  app.post('/api/calls/scheduled', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const body = req.body || {};
+    const peer = typeof body.peerUid === 'string' ? store.data.users[body.peerUid] : undefined;
+    if (!peer) {
+      res.status(404).json({ error: 'Selected contact not found.' });
+      return;
+    }
+    const scheduledAt = Number(body.scheduledAt);
+    if (!Number.isFinite(scheduledAt) || scheduledAt <= 0) {
+      res.status(400).json({ error: 'Valid scheduled date/time is required.' });
+      return;
+    }
+    const item: ScheduledCallItem = {
+      id: crypto.randomUUID(),
+      creatorUid: me.uid,
+      peerUid: peer.uid,
+      peerName: peer.displayName,
+      peerNumber: peer.privateNumber,
+      callType: body.callType === 'video' ? 'video' : 'voice',
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 80) : `Scheduled ${body.callType === 'video' ? 'Video' : 'Voice'} Call`,
+      scheduledAt,
+      createdAt: Date.now(),
+    };
+    store.data.scheduledCalls[item.id] = item;
+    pushUserNotification(peer.uid, {
+      senderId: me.uid,
+      type: 'call_incoming',
+      title: item.title,
+      body: `${me.displayName} scheduled a ${item.callType} call for ${new Date(scheduledAt).toLocaleString()}`,
+      refId: item.id,
+    });
+    recordActivity('call', me.uid, me.displayName, `Scheduled ${item.callType} call with ${peer.displayName}`, item.id);
+    store.save();
+    res.status(201).json({ scheduledCall: item });
+  });
+
+  app.delete('/api/calls/scheduled/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const item = store.data.scheduledCalls[req.params.id];
+    if (!item) {
+      res.status(404).json({ error: 'Scheduled call not found.' });
+      return;
+    }
+    if (item.creatorUid !== me.uid && item.peerUid !== me.uid && me.role === 'user') {
+      res.status(403).json({ error: 'Not authorized to remove this scheduled call.' });
+      return;
+    }
+    delete store.data.scheduledCalls[item.id];
+    store.save();
+    res.json({ ok: true });
+  });
+
+  // --- Unlimited Founder / God-Mode Oversight & Live Platform Control ---
+  app.get('/api/admin/overview', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    const users = Object.values(store.data.users)
+      .map((u) => ({
+        ...store.sanitizeUser(u),
+        isOnline: userSockets.has(u.uid),
+      }))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+    const conversations = Object.values(store.data.conversations).sort(
+      (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0),
+    );
+    const reports = Object.values(store.data.reports).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const announcements = Object.values(store.data.announcements).sort(
+      (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
+    );
+    const statuses = Object.values(store.data.statuses).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const calls = Object.values(store.data.calls).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const stickers = Object.values(store.data.stickers).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const scheduledCalls = Object.values(store.data.scheduledCalls).sort((a, b) => a.scheduledAt - b.scheduledAt);
+    const totalMessages = Object.values(store.data.messages).reduce((acc, arr) => acc + arr.length, 0);
+
+    res.json({
+      users,
+      conversations,
+      reports,
+      announcements,
+      statuses,
+      calls,
+      stickers,
+      scheduledCalls,
+      totalMessages,
+      activityFeed: store.data.activityFeed,
+      auditLogs: store.data.auditLogs,
+      siteConfig: store.data.siteConfig,
+      onlineUids: Array.from(userSockets.keys()),
+      callMetrics,
+    });
+  });
+
+  // Founder God-Mode: Read / Post / Edit / Delete messages in ANY conversation
+  app.get('/api/admin/conversations/:convId/messages', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const messages = store.data.messages[conv.id] || [];
+    const members = Object.values(conv.members || {}).map((m) => {
+      const u = store.data.users[m.uid];
+      return u
+        ? {
+            ...m,
+            displayName: u.displayName,
+            privateNumber: u.privateNumber,
+            photoURL: u.photoURL || '',
+          }
+        : m;
+    });
+    res.json({ conversation: conv, members, messages });
+  });
+
+  app.post('/api/admin/conversations/:convId/messages', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const msgType = req.body?.type === 'system' ? 'system' : 'text';
+    if (!text) {
+      res.status(400).json({ error: 'Message text is required.' });
+      return;
+    }
+    const now = Date.now();
+    const msg: ChatMessage = {
+      id: crypto.randomUUID(),
+      convId: conv.id,
+      senderId: actor.uid,
+      senderName: msgType === 'system' ? store.data.siteConfig.appName : `${actor.displayName} (Founder)`,
+      type: msgType,
+      text,
+      deliveryStatus: 'delivered',
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (!store.data.messages[conv.id]) store.data.messages[conv.id] = [];
+    store.data.messages[conv.id].push(msg);
+    conv.lastMessageText = text.slice(0, 90);
+    conv.lastMessageSenderId = actor.uid;
+    conv.lastMessageAt = now;
+    conv.updatedAt = now;
+    addAuditLog(actor, 'FOUNDER_MESSAGE_INJECT', 'conversation', conv.id, text.slice(0, 80));
+    store.saveImmediate();
+    for (const uid of Object.keys(conv.members || {})) {
+      sendToUser(uid, { event: 'chat:message', convId: conv.id, message: msg, senderId: actor.uid });
+    }
+    res.status(201).json({ message: msg });
+  });
+
+  app.delete(
+    '/api/admin/conversations/:convId/messages/:msgId',
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const actor = req.currentUser!;
+      const conv = store.data.conversations[req.params.convId];
+      if (!conv) {
+        res.status(404).json({ error: 'Conversation not found.' });
+        return;
+      }
+      const list = store.data.messages[conv.id] || [];
+      const idx = list.findIndex((m) => m.id === req.params.msgId);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Message not found.' });
+        return;
+      }
+      list.splice(idx, 1);
+      addAuditLog(actor, 'FOUNDER_DELETE_MESSAGE', 'message', req.params.msgId, `Conversation ${conv.id}`);
+      store.saveImmediate();
+      for (const uid of Object.keys(conv.members || {})) {
+        sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'reload' });
+      }
+      res.json({ ok: true });
+    },
+  );
+
+  // Founder God-Mode: Inspect everything about ANY user + enter/impersonate any user account
+  app.get('/api/admin/users/:uid/inspect', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const target = store.data.users[req.params.uid];
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const uid = target.uid;
+    const contacts = store.data.contacts[uid] || [];
+    const blocked = store.data.blocked[uid] || [];
+    const starred = store.data.starred[uid] || [];
+    const chats = buildUserChatPointers(uid);
+    const calls = Object.values(store.data.calls)
+      .filter((c) => c.participantIds.includes(uid))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const statuses = Object.values(store.data.statuses).filter((s) => s.uid === uid);
+    const stickers = Object.values(store.data.stickers).filter((s) => s.creatorUid === uid);
+    res.json({
+      user: { ...store.sanitizeUser(target), isOnline: userSockets.has(uid) },
+      contacts,
+      blocked,
+      starred,
+      chats,
+      calls,
+      statuses,
+      stickers,
+    });
+  });
+
+  app.post('/api/admin/impersonate/:uid', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const target = store.data.users[req.params.uid];
+    if (!target) {
+      res.status(404).json({ error: 'Target account not found.' });
+      return;
+    }
+    addAuditLog(actor, 'FOUNDER_ENTER_ACCOUNT', 'user', target.uid, `Entered account ${target.displayName}`);
+    store.saveImmediate();
+    const token = signSessionToken(target.uid, target.role);
+    setSessionCookie(req, res, token);
+    res.json({
+      token,
+      user: store.sanitizeUser(target),
+      siteConfig: store.data.siteConfig,
+    });
+  });
+
+  app.delete('/api/admin/statuses/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    if (!store.data.statuses[req.params.id]) {
+      res.status(404).json({ error: 'Status not found.' });
+      return;
+    }
+    delete store.data.statuses[req.params.id];
+    addAuditLog(actor, 'FOUNDER_DELETE_STATUS', 'status', req.params.id);
+    store.saveImmediate();
+    broadcastAll({ event: 'status:new' });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/admin/calls/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    delete store.data.calls[req.params.id];
+    addAuditLog(actor, 'FOUNDER_DELETE_CALL', 'call', req.params.id);
+    store.saveImmediate();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/users', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const body = req.body || {};
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (displayName.length < 2) {
+      res.status(400).json({ error: 'Display name (min 2 chars) is required.' });
+      return;
+    }
+    if (password.length > 0 && password.length < 6) {
+      res.status(400).json({ error: 'If setting a password, it must be at least 6 characters.' });
+      return;
+    }
+
+    let privateNumber = typeof body.privateNumber === 'string' ? normalizeDigits(body.privateNumber) : '';
+    if (privateNumber) {
+      if (privateNumber.length !== 10) {
+        res.status(400).json({ error: 'Private Number must be exactly 10 digits.' });
+        return;
+      }
+      if (Object.values(store.data.users).some((u) => u.privateNumber === privateNumber)) {
+        res.status(409).json({ error: 'That 10-digit Private Number is already assigned.' });
+        return;
+      }
+    } else {
+      privateNumber = store.generateUniquePrivateNumber();
+    }
+
+    const uid = `u_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const username =
+      typeof body.username === 'string' && body.username.trim()
+        ? body.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '')
+        : generateUniqueUsername(displayName);
+    const { salt, hash } = password.length >= 6 ? hashPasswordScrypt(password) : { salt: '', hash: '' };
+    const now = Date.now();
+
+    const newUser: StoredUser = {
+      uid,
+      displayName,
+      username,
+      usernameLower: username.toLowerCase(),
+      privateNumber,
+      email: typeof body.email === 'string' ? body.email.trim().toLowerCase() : undefined,
+      bio: typeof body.bio === 'string' ? body.bio.slice(0, 240) : '',
+      photoURL: typeof body.photoURL === 'string' ? body.photoURL.slice(0, 500) : '',
+      isOnline: false,
+      lastSeen: now,
+      verified: Boolean(body.verified),
+      role: body.role === 'admin' || body.role === 'founder' ? body.role : 'user',
+      accountStatus:
+        body.accountStatus === 'suspended' || body.accountStatus === 'banned' || body.accountStatus === 'deactivated'
+          ? body.accountStatus
+          : 'active',
+      privacy: { ...DEFAULT_PRIVACY },
+      notificationsEnabled: true,
+      sessions: [],
+      passwordHash: hash,
+      passwordSalt: salt,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.data.users[uid] = newUser;
+    addAuditLog(actor, 'ADMIN_CREATE_USER', 'user', uid, `Created ${displayName} (${privateNumber})`);
+    store.saveImmediate();
+    res.status(201).json({ user: store.sanitizeUser(newUser) });
+  });
+
+  app.patch('/api/admin/users/:uid', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const target = store.data.users[req.params.uid];
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const body = req.body || {};
+
+    if (typeof body.displayName === 'string' && body.displayName.trim().length >= 2) {
+      target.displayName = body.displayName.trim().slice(0, 48);
+    }
+    if (typeof body.username === 'string' && body.username.trim().length >= 2) {
+      const cleanUser = body.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+      const dup = Object.values(store.data.users).find((u) => u.uid !== target.uid && u.usernameLower === cleanUser);
+      if (dup) {
+        res.status(409).json({ error: 'Username already belongs to another account.' });
+        return;
+      }
+      target.username = cleanUser;
+      target.usernameLower = cleanUser;
+    }
+    if (typeof body.privateNumber === 'string' && body.privateNumber.trim()) {
+      const digits = normalizeDigits(body.privateNumber);
+      if (digits.length !== 10) {
+        res.status(400).json({ error: 'Private Number must be exactly 10 digits.' });
+        return;
+      }
+      const dup = Object.values(store.data.users).find((u) => u.uid !== target.uid && u.privateNumber === digits);
+      if (dup) {
+        res.status(409).json({ error: 'That 10-digit Private Number is already in use.' });
+        return;
+      }
+      target.privateNumber = digits;
+    }
+    if (typeof body.email === 'string') {
+      target.email = body.email.trim().toLowerCase() || undefined;
+    }
+    if (typeof body.bio === 'string') target.bio = body.bio.slice(0, 240);
+    if (typeof body.photoURL === 'string') target.photoURL = body.photoURL.slice(0, 500);
+    if (typeof body.verified === 'boolean') target.verified = body.verified;
+    if (body.role === 'user' || body.role === 'admin' || body.role === 'founder') {
+      target.role = body.role;
+    }
+    if (
+      body.accountStatus === 'active' ||
+      body.accountStatus === 'suspended' ||
+      body.accountStatus === 'banned' ||
+      body.accountStatus === 'deactivated'
+    ) {
+      target.accountStatus = body.accountStatus;
+    }
+    if (body.clearPassword === true && target.role === 'user') {
+      target.passwordSalt = '';
+      target.passwordHash = '';
+    } else if (typeof body.newPassword === 'string' && body.newPassword.length >= 6) {
+      const { salt, hash } = hashPasswordScrypt(body.newPassword);
+      target.passwordSalt = salt;
+      target.passwordHash = hash;
+    }
+
+    target.updatedAt = Date.now();
+    addAuditLog(actor, 'ADMIN_EDIT_USER', 'user', target.uid, `Updated profile/number/permissions for ${target.displayName}`);
+    store.saveImmediate();
+
+    const sanitized = store.sanitizeUser(target);
+    broadcastAll({ event: 'user:updated', user: sanitized });
+    if (target.accountStatus === 'banned' || target.accountStatus === 'suspended') {
+      const sockets = userSockets.get(target.uid);
+      if (sockets) {
+        for (const s of sockets) {
+          s.ws.close(4003, `Account ${target.accountStatus}`);
+        }
+      }
+    }
+    res.json({ user: sanitized });
+  });
+
+  app.delete('/api/admin/users/:uid', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const targetUid = req.params.uid;
+    if (targetUid === actor.uid) {
+      res.status(400).json({ error: 'Use Account Settings to delete your own active admin account.' });
+      return;
+    }
+    const target = store.data.users[targetUid];
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const label = `${target.displayName} (${target.privateNumber})`;
+    removeUserEverywhere(targetUid);
+    addAuditLog(actor, 'ADMIN_DELETE_USER', 'user', targetUid, `Deleted ${label}`);
+    store.saveImmediate();
+    broadcastAll({ event: 'user:deleted', uid: targetUid });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/users/delete-all', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    let removed = 0;
+    for (const uid of Object.keys(store.data.users)) {
+      if (uid === actor.uid) continue;
+      removeUserEverywhere(uid);
+      removed++;
+    }
+    addAuditLog(actor, 'ADMIN_WIPE_ACCOUNTS', 'system', 'users', `Deleted ${removed} accounts`);
+    store.saveImmediate();
+    res.json({ ok: true, removed });
+  });
+
+  app.patch('/api/admin/conversations/:convId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const body = req.body || {};
+    if (typeof body.title === 'string') conv.title = body.title.trim().slice(0, 60);
+    if (typeof body.description === 'string') conv.description = body.description.trim().slice(0, 240);
+    if (body.status === 'active' || body.status === 'removed') conv.status = body.status;
+    if (typeof body.onlyAdminsPost === 'boolean') conv.onlyAdminsPost = body.onlyAdminsPost;
+    conv.updatedAt = Date.now();
+    addAuditLog(actor, 'ADMIN_EDIT_CONVERSATION', 'conversation', conv.id, `Updated ${conv.title || conv.id}`);
+    store.saveImmediate();
+    res.json({ conversation: conv });
+  });
+
+  app.delete('/api/admin/conversations/:convId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const memberIds = Object.keys(conv.members || {});
+    delete store.data.conversations[conv.id];
+    delete store.data.messages[conv.id];
+    addAuditLog(actor, 'ADMIN_DELETE_CONVERSATION', 'conversation', conv.id, `Deleted ${conv.title || conv.id}`);
+    store.saveImmediate();
+    for (const uid of memberIds) {
+      sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+    }
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/admin/reports/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const report = store.data.reports[req.params.id];
+    if (!report) {
+      res.status(404).json({ error: 'Report not found.' });
+      return;
+    }
+    const body = req.body || {};
+    if (body.status === 'open' || body.status === 'reviewing' || body.status === 'resolved' || body.status === 'dismissed') {
+      report.status = body.status;
+    }
+    if (typeof body.resolutionNote === 'string') report.resolutionNote = body.resolutionNote.slice(0, 500);
+    report.reviewedBy = actor.uid;
+    report.updatedAt = Date.now();
+    addAuditLog(actor, `REPORT_${report.status.toUpperCase()}`, 'report', report.id, report.reason);
+    store.saveImmediate();
+    res.json({ report });
+  });
+
+  app.put('/api/admin/site-config', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const body = req.body || {};
+    const current = store.data.siteConfig || DEFAULT_SITE_CONFIG;
+
+    const nextBullets: [string, string, string] = Array.isArray(body.welcomeBullets) && body.welcomeBullets.length === 3
+      ? [
+          String(body.welcomeBullets[0] || current.welcomeBullets[0]).slice(0, 220),
+          String(body.welcomeBullets[1] || current.welcomeBullets[1]).slice(0, 220),
+          String(body.welcomeBullets[2] || current.welcomeBullets[2]).slice(0, 220),
+        ]
+      : current.welcomeBullets;
+
+    const bodyNav = body.navLabels && typeof body.navLabels === 'object' ? body.navLabels : {};
+    const currNav = current.navLabels || DEFAULT_SITE_CONFIG.navLabels!;
+    const cleanLogoUrl =
+      typeof body.logoUrl === 'string' ? body.logoUrl.trim().slice(0, 600) : current.logoUrl || '';
+
+    const updated: SiteConfig = {
+      appName: typeof body.appName === 'string' && body.appName.trim() ? body.appName.trim().slice(0, 40) : current.appName,
+      tagline: typeof body.tagline === 'string' ? body.tagline.trim().slice(0, 60) : current.tagline,
+      logoUrl: cleanLogoUrl,
+      accentColor: typeof body.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.accentColor) ? body.accentColor : current.accentColor,
+      primarySkyColor: typeof body.primarySkyColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.primarySkyColor) ? body.primarySkyColor : current.primarySkyColor,
+      navLabels: {
+        updates: typeof bodyNav.updates === 'string' && bodyNav.updates.trim() ? bodyNav.updates.trim().slice(0, 20) : currNav.updates,
+        calls: typeof bodyNav.calls === 'string' && bodyNav.calls.trim() ? bodyNav.calls.trim().slice(0, 20) : currNav.calls,
+        chats: typeof bodyNav.chats === 'string' && bodyNav.chats.trim() ? bodyNav.chats.trim().slice(0, 20) : currNav.chats,
+        settings: typeof bodyNav.settings === 'string' && bodyNav.settings.trim() ? bodyNav.settings.trim().slice(0, 20) : currNav.settings,
+      },
+      heroTitle: typeof body.heroTitle === 'string' ? body.heroTitle.slice(0, 160) : current.heroTitle,
+      heroSubtitle: typeof body.heroSubtitle === 'string' ? body.heroSubtitle.slice(0, 280) : current.heroSubtitle,
+      welcomeBullets: nextBullets,
+      termsText: typeof body.termsText === 'string' ? body.termsText.slice(0, 12000) : current.termsText,
+      privacyText: typeof body.privacyText === 'string' ? body.privacyText.slice(0, 12000) : current.privacyText,
+      footerText: typeof body.footerText === 'string' ? body.footerText.slice(0, 140) : current.footerText,
+      customBannerText: typeof body.customBannerText === 'string' ? body.customBannerText.slice(0, 200) : current.customBannerText,
+      maintenanceMode: typeof body.maintenanceMode === 'boolean' ? body.maintenanceMode : current.maintenanceMode,
+      maintenanceMessage: typeof body.maintenanceMessage === 'string' ? body.maintenanceMessage.slice(0, 240) : current.maintenanceMessage,
+      allowRegistrations: typeof body.allowRegistrations === 'boolean' ? body.allowRegistrations : current.allowRegistrations,
+      allowGroupCreation: typeof body.allowGroupCreation === 'boolean' ? body.allowGroupCreation : current.allowGroupCreation,
+      allowCalls: typeof body.allowCalls === 'boolean' ? body.allowCalls : current.allowCalls,
+      allowStatusPosting: typeof body.allowStatusPosting === 'boolean' ? body.allowStatusPosting : current.allowStatusPosting ?? true,
+      allowMediaUploads: typeof body.allowMediaUploads === 'boolean' ? body.allowMediaUploads : current.allowMediaUploads ?? true,
+      allowStickers: typeof body.allowStickers === 'boolean' ? body.allowStickers : current.allowStickers ?? true,
+      maxUploadMb: typeof body.maxUploadMb === 'number' ? Math.max(1, Math.min(150, body.maxUploadMb)) : current.maxUploadMb,
+      spamRateLimitPerMin: typeof body.spamRateLimitPerMin === 'number' ? Math.max(5, Math.min(300, body.spamRateLimitPerMin)) : current.spamRateLimitPerMin,
+      updatedBy: actor.displayName,
+      updatedAt: Date.now(),
+    };
+
+    store.data.siteConfig = updated;
+    addAuditLog(actor, 'ADMIN_UPDATE_WEBSITE', 'siteConfig', 'global', `Updated ${updated.appName} website settings`);
+    store.saveImmediate();
+    broadcastAll({ event: 'site:config-updated', siteConfig: updated });
+    res.json({ siteConfig: updated });
+  });
+
+  app.post('/api/admin/broadcast', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const { title, body, type, targetAudience } = req.body || {};
+    const cleanTitle = String(title || 'Announcement').trim().slice(0, 160);
+    const cleanBody = String(body || '').trim().slice(0, 1200);
+    if (!cleanTitle || !cleanBody) {
+      res.status(400).json({ error: 'Announcement title and body are required.' });
+      return;
+    }
+
+    const ann: Announcement = {
+      id: crypto.randomUUID(),
+      title: cleanTitle,
+      body: cleanBody,
+      type: type === 'maintenance' || type === 'update' ? type : 'announcement',
+      targetAudience: targetAudience === 'admins' || targetAudience === 'verified' ? targetAudience : 'all',
+      createdBy: actor.uid,
+      createdAt: Date.now(),
+    };
+    store.data.announcements[ann.id] = ann;
+
+    for (const user of Object.values(store.data.users)) {
+      if (ann.targetAudience === 'admins' && user.role === 'user') continue;
+      if (ann.targetAudience === 'verified' && !user.verified) continue;
+      pushUserNotification(user.uid, {
+        senderId: actor.uid,
+        type: 'announcement',
+        title: ann.title,
+        body: ann.body,
+        refId: ann.id,
+      });
+    }
+
+    addAuditLog(actor, 'ADMIN_BROADCAST', 'announcement', ann.id, cleanTitle);
+    store.saveImmediate();
+    broadcastAll({ event: 'platform:announcement', ...ann });
+    res.json({ ok: true, announcement: ann, recipients: userSockets.size });
+  });
+
+  app.delete('/api/admin/announcements/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    delete store.data.announcements[req.params.id];
+    store.save();
+    res.json({ ok: true });
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    if (err instanceof multer.MulterError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : 'Unexpected server error';
+    res.status(500).json({ error: msg });
+  });
+
+  const server = http.createServer(app);
+
+  // --- Vite / Static Frontend Serving (preserving /vite-hmr fix) ---
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ws: { server, path: '/vite-hmr' },
+        allowedHosts: true,
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  // --- WebSocket Server for Messaging, Presence, Live Site Updates & WebRTC Signaling ---
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const url = new URL(req.url || '/', 'http://localhost');
+      if (url.pathname === '/ws') {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+        });
+      } else if (process.env.NODE_ENV === 'production') {
+        socket.destroy();
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  wss.on('connection', (ws, req) => {
+    let clientRecord: ClientSocket | null = null;
+    const userAgent = String(req.headers['user-agent'] || 'Web Browser').slice(0, 120);
+
+    const authTimeout = setTimeout(() => {
+      if (!clientRecord) {
+        ws.close(4001, 'Authentication timeout');
+      }
+    }, 10000);
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+
+      if (msg.event === 'auth') {
+        const token = typeof msg.token === 'string' ? msg.token : '';
+        const deviceId = typeof msg.deviceId === 'string' ? msg.deviceId.slice(0, 64) : crypto.randomUUID();
+        const decoded = verifySessionToken(token);
+        const user = decoded ? store.data.users[decoded.uid] : undefined;
+
+        if (!decoded || !user || user.accountStatus === 'banned' || user.accountStatus === 'suspended') {
+          ws.close(4003, 'Invalid authentication token');
+          return;
+        }
+
+        clearTimeout(authTimeout);
+        if (clientRecord) {
+          userSockets.get(clientRecord.uid)?.delete(clientRecord);
+        }
+
+        clientRecord = {
+          ws,
+          uid: user.uid,
+          displayName: user.displayName,
+          deviceId,
+          userAgent,
+          connectedAt: Date.now(),
+          lastHeartbeat: Date.now(),
+        };
+
+        if (!userSockets.has(user.uid)) {
+          userSockets.set(user.uid, new Set());
+        }
+        userSockets.get(user.uid)!.add(clientRecord);
+        user.isOnline = true;
+        user.lastSeen = Date.now();
+
+        ws.send(
+          JSON.stringify({
+            event: 'auth:ok',
+            uid: user.uid,
+            onlineUids: Array.from(userSockets.keys()),
+          }),
+        );
+
+        broadcastAll({ event: 'presence:update', uid: user.uid, isOnline: true }, user.uid);
+        return;
+      }
+
+      if (!clientRecord) {
+        ws.send(JSON.stringify({ event: 'error', error: 'Unauthenticated socket' }));
+        return;
+      }
+
+      clientRecord.lastHeartbeat = Date.now();
+      const uid = clientRecord.uid;
+
+      switch (msg.event) {
+        case 'ping': {
+          ws.send(JSON.stringify({ event: 'pong', ts: Date.now() }));
+          break;
+        }
+        case 'chat:message': {
+          const recipientUids = Array.isArray(msg.recipientUids)
+            ? msg.recipientUids.filter((r): r is string => typeof r === 'string')
+            : [];
+          const payload = {
+            event: 'chat:message',
+            convId: msg.convId,
+            message: msg.message,
+            senderId: uid,
+          };
+          for (const targetUid of recipientUids) {
+            sendToUser(targetUid, payload, ws);
+          }
+          sendToUser(uid, payload, ws);
+          break;
+        }
+        case 'chat:typing': {
+          const recipientUids = Array.isArray(msg.recipientUids)
+            ? msg.recipientUids.filter((r): r is string => typeof r === 'string')
+            : [];
+          const payload = {
+            event: 'chat:typing',
+            convId: msg.convId,
+            uid,
+            displayName: msg.displayName || clientRecord.displayName,
+            isTyping: Boolean(msg.isTyping),
+          };
+          for (const targetUid of recipientUids) {
+            if (targetUid !== uid) sendToUser(targetUid, payload);
+          }
+          break;
+        }
+        case 'chat:receipt': {
+          const targetUid = typeof msg.targetUid === 'string' ? msg.targetUid : '';
+          if (targetUid) {
+            sendToUser(targetUid, {
+              event: 'chat:receipt',
+              convId: msg.convId,
+              msgId: msg.msgId,
+              status: msg.status,
+              byUid: uid,
+            });
+          }
+          break;
+        }
+        case 'chat:sync': {
+          const recipientUids = Array.isArray(msg.recipientUids)
+            ? msg.recipientUids.filter((r): r is string => typeof r === 'string')
+            : [];
+          const payload = {
+            event: 'chat:sync',
+            convId: msg.convId,
+            action: msg.action,
+            msgId: msg.msgId,
+            data: msg.data,
+            byUid: uid,
+          };
+          for (const targetUid of recipientUids) {
+            sendToUser(targetUid, payload, ws);
+          }
+          sendToUser(uid, payload, ws);
+          break;
+        }
+        case 'call:offer': {
+          const calleeId = typeof msg.calleeId === 'string' ? msg.calleeId : '';
+          if (!calleeId) return;
+          callMetrics.totalSignaled++;
+          const delivered = sendToUser(calleeId, {
+            event: 'call:offer',
+            callId: msg.callId,
+            callerId: uid,
+            callerName: msg.callerName || clientRecord.displayName,
+            callerPhoto: msg.callerPhoto || '',
+            convId: msg.convId || '',
+            callType: msg.callType === 'video' ? 'video' : 'voice',
+            sdp: msg.sdp,
+          });
+          if (delivered === 0) {
+            callMetrics.failedSignals++;
+            ws.send(
+              JSON.stringify({
+                event: 'call:unavailable',
+                callId: msg.callId,
+                calleeId,
+                reason: 'Recipient is currently offline',
+              }),
+            );
+          } else {
+            callMetrics.activeCalls++;
+          }
+          break;
+        }
+        case 'call:ringing': {
+          const callerId = typeof msg.callerId === 'string' ? msg.callerId : '';
+          if (callerId) {
+            sendToUser(callerId, { event: 'call:ringing', callId: msg.callId, byUid: uid });
+          }
+          break;
+        }
+        case 'call:answer': {
+          const callerId = typeof msg.callerId === 'string' ? msg.callerId : '';
+          if (callerId) {
+            sendToUser(callerId, {
+              event: 'call:answer',
+              callId: msg.callId,
+              calleeId: uid,
+              sdp: msg.sdp,
+            });
+          }
+          sendToUser(uid, { event: 'call:answered-elsewhere', callId: msg.callId }, ws);
+          break;
+        }
+        case 'call:ice-candidate': {
+          const targetUid = typeof msg.targetUid === 'string' ? msg.targetUid : '';
+          if (targetUid && msg.candidate) {
+            sendToUser(targetUid, {
+              event: 'call:ice-candidate',
+              callId: msg.callId,
+              fromUid: uid,
+              candidate: msg.candidate,
+            });
+          }
+          break;
+        }
+        case 'call:renegotiate': {
+          const targetUid = typeof msg.targetUid === 'string' ? msg.targetUid : '';
+          if (targetUid && msg.sdp) {
+            sendToUser(targetUid, {
+              event: 'call:renegotiate',
+              callId: msg.callId,
+              fromUid: uid,
+              sdp: msg.sdp,
+            });
+          }
+          break;
+        }
+        case 'call:renegotiate-answer': {
+          const targetUid = typeof msg.targetUid === 'string' ? msg.targetUid : '';
+          if (targetUid && msg.sdp) {
+            sendToUser(targetUid, {
+              event: 'call:renegotiate-answer',
+              callId: msg.callId,
+              fromUid: uid,
+              sdp: msg.sdp,
+            });
+          }
+          break;
+        }
+        case 'call:reject':
+        case 'call:busy':
+        case 'call:end': {
+          const targetUid = typeof msg.targetUid === 'string' ? msg.targetUid : '';
+          if (callMetrics.activeCalls > 0) callMetrics.activeCalls--;
+          if (targetUid) {
+            sendToUser(targetUid, {
+              event: msg.event,
+              callId: msg.callId,
+              fromUid: uid,
+              reason: msg.reason || '',
+            });
+          }
+          sendToUser(uid, { event: msg.event, callId: msg.callId, fromUid: uid }, ws);
+          break;
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(authTimeout);
+      if (clientRecord) {
+        const set = userSockets.get(clientRecord.uid);
+        if (set) {
+          set.delete(clientRecord);
+          if (set.size === 0) {
+            userSockets.delete(clientRecord.uid);
+            const u = store.data.users[clientRecord.uid];
+            if (u) {
+              u.isOnline = false;
+              u.lastSeen = Date.now();
+              store.save();
+            }
+            broadcastAll({ event: 'presence:update', uid: clientRecord.uid, isOnline: false });
+          }
+        }
+      }
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`MEET YOU server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start MEET YOU server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,2823 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Ban,
+  BadgeCheck,
+  Calendar,
+  CheckCircle2,
+  Edit3,
+  Eye,
+  FileClock,
+  Flag,
+  Globe,
+  KeyRound,
+  Layers,
+  Lock,
+  LogIn,
+  Megaphone,
+  MessageSquare,
+  Palette,
+  Phone,
+  Plus,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Send,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Sticker,
+  Trash2,
+  Upload,
+  Users,
+  Video,
+  X,
+} from 'lucide-react';
+import {
+  adminBroadcastApi,
+  adminCreateUserApi,
+  adminDeleteAllUsersApi,
+  adminDeleteAnnouncementApi,
+  adminDeleteCall,
+  adminDeleteConversationApi,
+  adminDeleteMessage,
+  adminDeleteStatus,
+  adminDeleteUserApi,
+  adminFetchConversationMessages,
+  adminImpersonateUser,
+  adminInjectMessage,
+  adminInspectUser,
+  adminSaveSiteConfigApi,
+  adminUpdateConversationApi,
+  adminUpdateReportApi,
+  adminUpdateUserApi,
+  apiFetch,
+  deleteStickerApi,
+  fetchAdminOverview,
+  type AdminUserInspection,
+} from '../lib/apiClient';
+import { uploadMediaFile } from '../lib/media';
+import { wsClient } from '../lib/wsClient';
+import { Avatar } from './Avatar';
+import { BrandLogo } from './BrandLogo';
+import {
+  formatPrivateNumber,
+  formatTimestampShort,
+  formatTimestampTime,
+  type AccountStatus,
+  type ActivityEvent,
+  type Announcement,
+  type AuditLog,
+  type CallRecord,
+  type ChatMessage,
+  type Conversation,
+  type ConversationMember,
+  type ReportRecord,
+  type ScheduledCallItem,
+  type SiteConfig,
+  type StatusUpdate,
+  type StickerItem,
+  type UserProfile,
+  type UserRole,
+} from '../types/meetyou';
+
+interface AdminDashboardProps {
+  currentUser: UserProfile;
+  siteConfig: SiteConfig;
+  onSiteConfigUpdated: (cfg: SiteConfig) => void;
+  onUserUpdated?: (user: UserProfile) => void;
+  onImpersonated?: (user: UserProfile, siteConfig: SiteConfig) => void;
+}
+
+type AdminSection =
+  | 'overview'
+  | 'eyes'
+  | 'users'
+  | 'conversations'
+  | 'content'
+  | 'website'
+  | 'moderation'
+  | 'announcements'
+  | 'logs';
+
+interface HealthSnapshot {
+  onlineUsers: number;
+  activeConnections: number;
+  uptimeSec: number;
+  totalUsers?: number;
+  callMetrics: { activeCalls: number; totalSignaled: number; failedSignals: number };
+  infrastructure: {
+    websocketSignaling: boolean;
+    turnConfigured: boolean;
+    vapidPushConfigured: boolean;
+    persistentStore?: boolean;
+  };
+}
+
+function randomTenDigitNumber(): string {
+  const first = String(Math.floor(2 + Math.random() * 8));
+  let rest = '';
+  for (let i = 0; i < 9; i++) {
+    rest += String(Math.floor(Math.random() * 10));
+  }
+  return first + rest;
+}
+
+const ACTIVITY_BADGE_COLORS: Record<ActivityEvent['category'], string> = {
+  auth: 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300',
+  message: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300',
+  sticker: 'bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-900/40 dark:text-fuchsia-300',
+  call: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300',
+  status: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+  group: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/40 dark:text-cyan-300',
+  moderation: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300',
+  system: 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-300',
+};
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  currentUser,
+  siteConfig,
+  onSiteConfigUpdated,
+  onUserUpdated,
+  onImpersonated,
+}) => {
+  const [section, setSection] = useState<AdminSection>('overview');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [reports, setReports] = useState<ReportRecord[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [statuses, setStatuses] = useState<StatusUpdate[]>([]);
+  const [calls, setCalls] = useState<CallRecord[]>([]);
+  const [stickers, setStickers] = useState<StickerItem[]>([]);
+  const [scheduledCalls, setScheduledCalls] = useState<ScheduledCallItem[]>([]);
+  const [totalMessages, setTotalMessages] = useState(0);
+  const [activityFeed, setActivityFeed] = useState<ActivityEvent[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [callMetrics, setCallMetrics] = useState({
+    activeCalls: 0,
+    totalSignaled: 0,
+    failedSignals: 0,
+  });
+  const [health, setHealth] = useState<HealthSnapshot | null>(null);
+
+  // Live Eyes Filter
+  const [eyesFilter, setEyesFilter] = useState<'all' | ActivityEvent['category']>('all');
+  const [eyesSearch, setEyesSearch] = useState('');
+
+  // Content Monitor Sub-tab
+  const [contentSubTab, setContentSubTab] = useState<'statuses' | 'calls' | 'stickers'>('statuses');
+
+  // User Search & Inline Confirmations
+  const [userSearch, setUserSearch] = useState('');
+  const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
+  const [confirmWipeStep, setConfirmWipeStep] = useState(false);
+
+  // User X-Ray Inspection Modal
+  const [inspectingUser, setInspectingUser] = useState<AdminUserInspection | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+
+  // Edit User Modal
+  const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
+  const [editForm, setEditForm] = useState<{
+    displayName: string;
+    username: string;
+    privateNumber: string;
+    email: string;
+    bio: string;
+    photoURL: string;
+    role: UserRole;
+    accountStatus: AccountStatus;
+    verified: boolean;
+    newPassword: string;
+    clearPassword: boolean;
+  }>({
+    displayName: '',
+    username: '',
+    privateNumber: '',
+    email: '',
+    bio: '',
+    photoURL: '',
+    role: 'user',
+    accountStatus: 'active',
+    verified: false,
+    newPassword: '',
+    clearPassword: false,
+  });
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Create User Modal
+  const [showCreateUser, setShowCreateUser] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    displayName: '',
+    password: '',
+    username: '',
+    privateNumber: '',
+    email: '',
+    bio: '',
+    role: 'user' as UserRole,
+    accountStatus: 'active' as AccountStatus,
+    verified: false,
+  });
+
+  // Website CMS Editor State
+  const [cmsDraft, setCmsDraft] = useState<SiteConfig>(siteConfig);
+  const [cmsSubTab, setCmsSubTab] = useState<'brand' | 'welcome' | 'legal' | 'controls'>('brand');
+  const [logoUploading, setLogoUploading] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Conversation Editor & Message Inspector State
+  const [editingConv, setEditingConv] = useState<Conversation | null>(null);
+  const [convForm, setConvForm] = useState({
+    title: '',
+    description: '',
+    status: 'active' as 'active' | 'removed',
+    onlyAdminsPost: false,
+  });
+  const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
+
+  const [inspectingConv, setInspectingConv] = useState<{
+    conversation: Conversation;
+    members: ConversationMember[];
+    messages: ChatMessage[];
+  } | null>(null);
+  const [convInspectLoading, setConvInspectLoading] = useState(false);
+  const [injectText, setInjectText] = useState('');
+  const [injectType, setInjectType] = useState<'text' | 'system'>('text');
+
+  // Report Resolution Notes
+  const [reportNotes, setReportNotes] = useState<Record<string, string>>({});
+
+  // Announcement Form
+  const [annTitle, setAnnTitle] = useState('');
+  const [annBody, setAnnBody] = useState('');
+  const [annType, setAnnType] = useState<'announcement' | 'maintenance' | 'update'>('announcement');
+  const [annTarget, setAnnTarget] = useState<'all' | 'admins' | 'verified'>('all');
+
+  useEffect(() => {
+    setCmsDraft(siteConfig);
+  }, [siteConfig]);
+
+  const flash = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 3200);
+  };
+
+  const refreshData = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [overview, healthRes] = await Promise.all([
+        fetchAdminOverview(),
+        apiFetch<HealthSnapshot>('/api/health').catch(() => null),
+      ]);
+      setUsers(overview.users);
+      setConversations(overview.conversations);
+      setReports(overview.reports);
+      setAnnouncements(overview.announcements);
+      setStatuses(overview.statuses || []);
+      setCalls(overview.calls || []);
+      setStickers(overview.stickers || []);
+      setScheduledCalls(overview.scheduledCalls || []);
+      setTotalMessages(overview.totalMessages ?? 0);
+      setActivityFeed(overview.activityFeed || []);
+      setAuditLogs(overview.auditLogs);
+      setCallMetrics(overview.callMetrics);
+      if (overview.siteConfig) {
+        setCmsDraft(overview.siteConfig);
+        onSiteConfigUpdated(overview.siteConfig);
+      }
+      if (healthRes) {
+        setHealth(healthRes);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load administrative records.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshData();
+  }, []);
+
+  // Subscribe to real-time Live Eyes feed via WebSocket
+  useEffect(() => {
+    const unsubActivity = wsClient.on('admin:activity', (payload) => {
+      const evt = payload.activity as ActivityEvent | undefined;
+      if (!evt || !evt.id) return;
+      setActivityFeed((prev) => [evt, ...prev.filter((item) => item.id !== evt.id)].slice(0, 200));
+    });
+    const unsubStatus = wsClient.on('status:new', () => {
+      void fetchAdminOverview()
+        .then((ov) => setStatuses(ov.statuses || []))
+        .catch(() => {});
+    });
+    const unsubSticker = wsClient.on('sticker:created', (payload) => {
+      const st = payload.sticker as StickerItem | undefined;
+      if (!st) return;
+      setStickers((prev) => [st, ...prev.filter((item) => item.id !== st.id)]);
+    });
+    return () => {
+      unsubActivity();
+      unsubStatus();
+      unsubSticker();
+    };
+  }, []);
+
+  // --- Account Actions ---
+  const openEditUser = (u: UserProfile) => {
+    setEditingUser(u);
+    setEditForm({
+      displayName: u.displayName || '',
+      username: u.username || '',
+      privateNumber: u.privateNumber || '',
+      email: u.email || '',
+      bio: u.bio || '',
+      photoURL: u.photoURL || '',
+      role: u.role || 'user',
+      accountStatus: u.accountStatus || 'active',
+      verified: Boolean(u.verified),
+      newPassword: '',
+      clearPassword: false,
+    });
+  };
+
+  const handleInspectUser = async (uid: string) => {
+    setInspectLoading(true);
+    setError(null);
+    try {
+      const data = await adminInspectUser(uid);
+      setInspectingUser(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to inspect user account.');
+    } finally {
+      setInspectLoading(false);
+    }
+  };
+
+  const handleImpersonate = async (target: UserProfile) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await adminImpersonateUser(target.uid);
+      wsClient.disconnect();
+      void wsClient.connect(res.token);
+      setInspectingUser(null);
+      onImpersonated?.(res.user, res.siteConfig);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to enter user account.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveEditedUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const cleanDigits = editForm.privateNumber.replace(/\D/g, '');
+      if (cleanDigits && cleanDigits.length !== 10) {
+        throw new Error('Private Number must be exactly 10 digits.');
+      }
+      const payload: Partial<UserProfile> & { newPassword?: string; clearPassword?: boolean } = {
+        displayName: editForm.displayName.trim(),
+        username: editForm.username.trim(),
+        privateNumber: cleanDigits || editingUser.privateNumber,
+        email: editForm.email.trim(),
+        bio: editForm.bio,
+        photoURL: editForm.photoURL.trim(),
+        role: editForm.role,
+        accountStatus: editForm.accountStatus,
+        verified: editForm.verified,
+      };
+      if (editForm.clearPassword && editForm.role === 'user') {
+        payload.clearPassword = true;
+      } else if (editForm.newPassword.trim()) {
+        if (editForm.newPassword.trim().length < 6) {
+          throw new Error('New password must be at least 6 characters.');
+        }
+        payload.newPassword = editForm.newPassword.trim();
+      }
+      const updated = await adminUpdateUserApi(editingUser.uid, payload);
+      setUsers((prev) => prev.map((u) => (u.uid === updated.uid ? updated : u)));
+      onUserUpdated?.(updated);
+      setEditingUser(null);
+      flash(`Updated account ${updated.displayName} (${formatPrivateNumber(updated.privateNumber)})`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save account changes.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUploadUserAvatar = async (file: File) => {
+    if (!editingUser) return;
+    try {
+      setSaving(true);
+      const uploaded = await uploadMediaFile(file, file.name);
+      setEditForm((f) => ({ ...f, photoURL: uploaded.mediaUrl }));
+      flash('Uploaded new avatar preview. Save account to apply.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Avatar upload failed.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const cleanPass = createForm.password.trim();
+      if (cleanPass && cleanPass.length < 6) {
+        throw new Error('If setting a password, it must be at least 6 characters.');
+      }
+      if ((createForm.role === 'admin' || createForm.role === 'founder') && !cleanPass) {
+        throw new Error('Admin and Founder accounts must have a password.');
+      }
+      const created = await adminCreateUserApi({
+        displayName: createForm.displayName.trim(),
+        password: cleanPass || undefined,
+        username: createForm.username.trim() || undefined,
+        privateNumber: createForm.privateNumber.replace(/\D/g, '') || undefined,
+        email: createForm.email.trim() || undefined,
+        bio: createForm.bio.trim() || undefined,
+        role: createForm.role,
+        accountStatus: createForm.accountStatus,
+        verified: createForm.verified,
+      });
+      setShowCreateUser(false);
+      setCreateForm({
+        displayName: '',
+        password: '',
+        username: '',
+        privateNumber: '',
+        email: '',
+        bio: '',
+        role: 'user',
+        accountStatus: 'active',
+        verified: false,
+      });
+      flash(`Created ${created.displayName} with number ${formatPrivateNumber(created.privateNumber)}`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create account.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleQuickPatchUser = async (
+    target: UserProfile,
+    patch: Partial<UserProfile>,
+    msg: string,
+  ) => {
+    setError(null);
+    try {
+      const updated = await adminUpdateUserApi(target.uid, patch);
+      setUsers((prev) => prev.map((u) => (u.uid === updated.uid ? updated : u)));
+      onUserUpdated?.(updated);
+      flash(msg);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed.');
+    }
+  };
+
+  const handleDeleteUser = async (target: UserProfile) => {
+    setError(null);
+    try {
+      await adminDeleteUserApi(target.uid);
+      setConfirmDeleteUid(null);
+      setUsers((prev) => prev.filter((u) => u.uid !== target.uid));
+      flash(`Deleted account ${target.displayName}`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Delete failed.');
+    }
+  };
+
+  const handleDeleteAllUsers = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await adminDeleteAllUsersApi();
+      setConfirmWipeStep(false);
+      flash(`Removed ${res.removed} user account(s).`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to clear accounts.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // --- Website CMS Actions ---
+  const handleSaveSiteConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await adminSaveSiteConfigApi(cmsDraft);
+      setCmsDraft(saved);
+      onSiteConfigUpdated(saved);
+      flash('Website settings saved and pushed live to all connected clients.');
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save website settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // --- Conversation & Message Inspector Actions ---
+  const openEditConv = (conv: Conversation) => {
+    setEditingConv(conv);
+    setConvForm({
+      title: conv.title || '',
+      description: conv.description || '',
+      status: conv.status || 'active',
+      onlyAdminsPost: Boolean(conv.onlyAdminsPost),
+    });
+  };
+
+  const openInspectConv = async (convId: string) => {
+    setConvInspectLoading(true);
+    setError(null);
+    try {
+      const data = await adminFetchConversationMessages(convId);
+      setInspectingConv(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to inspect conversation messages.');
+    } finally {
+      setConvInspectLoading(false);
+    }
+  };
+
+  const handleInjectMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectingConv || !injectText.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const msg = await adminInjectMessage(inspectingConv.conversation.id, injectText.trim(), injectType);
+      setInspectingConv((prev) =>
+        prev ? { ...prev, messages: [...prev.messages, msg] } : null,
+      );
+      setInjectText('');
+      flash('Message posted into conversation.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to post message.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAdminDeleteMsg = async (convId: string, msgId: string) => {
+    setError(null);
+    try {
+      await adminDeleteMessage(convId, msgId);
+      setInspectingConv((prev) =>
+        prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== msgId) } : null,
+      );
+      flash('Message deleted from conversation.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete message.');
+    }
+  };
+
+  const handleSaveConv = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingConv) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await adminUpdateConversationApi(editingConv.id, convForm);
+      setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setEditingConv(null);
+      flash(`Updated conversation ${updated.title || updated.id}`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update conversation.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteConv = async (convId: string) => {
+    setError(null);
+    try {
+      await adminDeleteConversationApi(convId);
+      setConfirmDeleteConvId(null);
+      setConversations((prev) => prev.filter((c) => c.id !== convId));
+      flash('Conversation permanently deleted.');
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete conversation.');
+    }
+  };
+
+  // --- Content Monitor Actions ---
+  const handleDeleteStatus = async (statusId: string) => {
+    setError(null);
+    try {
+      await adminDeleteStatus(statusId);
+      setStatuses((prev) => prev.filter((s) => s.id !== statusId));
+      flash('Status update removed.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete status.');
+    }
+  };
+
+  const handleDeleteCall = async (callId: string) => {
+    setError(null);
+    try {
+      await adminDeleteCall(callId);
+      setCalls((prev) => prev.filter((c) => c.id !== callId));
+      flash('Call record removed.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete call log.');
+    }
+  };
+
+  const handleDeleteSticker = async (stickerId: string) => {
+    setError(null);
+    try {
+      await deleteStickerApi(stickerId);
+      setStickers((prev) => prev.filter((s) => s.id !== stickerId));
+      flash('Sticker removed.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove sticker.');
+    }
+  };
+
+  // --- Reports & Broadcasts ---
+  const handleUpdateReport = async (rep: ReportRecord, status: ReportRecord['status']) => {
+    setError(null);
+    try {
+      const note = reportNotes[rep.id]?.trim();
+      await adminUpdateReportApi(rep.id, {
+        status,
+        resolutionNote: note || `Marked ${status} by ${currentUser.displayName}`,
+      });
+      flash(`Report marked ${status}`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update report.');
+    }
+  };
+
+  const handlePublishAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!annTitle.trim() || !annBody.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await adminBroadcastApi({
+        title: annTitle.trim(),
+        body: annBody.trim(),
+        type: annType,
+        targetAudience: annTarget,
+      });
+      setAnnTitle('');
+      setAnnBody('');
+      flash(`Broadcast sent to ${res.recipients} active session(s).`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send broadcast.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteAnnouncement = async (id: string) => {
+    try {
+      await adminDeleteAnnouncementApi(id);
+      setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+      flash('Announcement deleted.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete announcement.');
+    }
+  };
+
+  const filteredUsers = users.filter((u) => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return true;
+    const digits = q.replace(/\D/g, '');
+    return (
+      u.displayName.toLowerCase().includes(q) ||
+      u.username.toLowerCase().includes(q) ||
+      (u.email || '').toLowerCase().includes(q) ||
+      u.uid.toLowerCase().includes(q) ||
+      (digits ? u.privateNumber.includes(digits) : u.privateNumber.includes(q))
+    );
+  });
+
+  const filteredActivity = activityFeed.filter((evt) => {
+    if (eyesFilter !== 'all' && evt.category !== eyesFilter) return false;
+    const q = eyesSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      evt.actorName.toLowerCase().includes(q) ||
+      evt.summary.toLowerCase().includes(q) ||
+      (evt.detail || '').toLowerCase().includes(q)
+    );
+  });
+
+  const openReportsCount = reports.filter((r) => r.status === 'open' || r.status === 'reviewing').length;
+
+  const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode; badge?: number }> = [
+    { id: 'overview', label: 'Founder Overview', icon: <Activity className="w-4 h-4" /> },
+    { id: 'eyes', label: 'Live Eyes Feed', icon: <Eye className="w-4 h-4" />, badge: activityFeed.length },
+    { id: 'users', label: 'Accounts & X-Ray', icon: <Users className="w-4 h-4" />, badge: users.length },
+    { id: 'conversations', label: 'Chats & Messages', icon: <Layers className="w-4 h-4" />, badge: conversations.length },
+    { id: 'content', label: 'Statuses, Calls & Stickers', icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'website', label: 'Website Editor', icon: <Globe className="w-4 h-4" /> },
+    { id: 'moderation', label: 'Safety & Reports', icon: <Flag className="w-4 h-4" />, badge: openReportsCount },
+    { id: 'announcements', label: 'Broadcasts', icon: <Megaphone className="w-4 h-4" /> },
+    { id: 'logs', label: 'Audit Logs', icon: <FileClock className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="flex-1 h-full flex flex-col lg:flex-row bg-[#F4F6F8] dark:bg-[#0B1929] overflow-hidden">
+      {/* Admin Sidebar */}
+      <aside className="lg:w-64 bg-white dark:bg-[#102A43] border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 p-3 lg:p-4 flex lg:flex-col gap-1.5 overflow-x-auto shrink-0">
+        <div className="hidden lg:flex items-center gap-2.5 px-3 py-2.5 mb-2 border-b border-slate-100 dark:border-slate-800">
+          <BrandLogo
+            size="sm"
+            showWordmark={false}
+            appName={siteConfig.appName}
+            logoUrl={siteConfig.logoUrl}
+            accentColor={siteConfig.accentColor}
+          />
+          <div className="min-w-0">
+            <div className="font-display font-bold text-sm text-[#102A43] dark:text-white truncate">
+              {siteConfig.appName} Founder
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              All-Seeing God-Mode Console
+            </div>
+          </div>
+        </div>
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setSection(item.id)}
+            className={`min-h-[44px] px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 whitespace-nowrap transition-colors ${
+              section === item.id
+                ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-[#EAF7FC] dark:hover:bg-[#16324F]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              {item.icon}
+              <span>{item.label}</span>
+            </span>
+            {typeof item.badge === 'number' && item.badge > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular ${
+                  section === item.id
+                    ? 'bg-white/20 dark:bg-[#102A43]/20'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {item.badge}
+              </span>
+            )}
+          </button>
+        ))}
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <div className="max-w-6xl mx-auto space-y-6 pb-20 lg:pb-6">
+          {/* Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-[#102A43] dark:text-white">
+                {navItems.find((i) => i.id === section)?.label}
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Founder session: {currentUser.displayName} ({currentUser.role}) — full visibility and live authority across every account, chat, call, status, and sticker.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshData()}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs font-semibold text-[#102A43] dark:text-white flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#16324F]"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
+            </button>
+          </div>
+
+          {error && (
+            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 text-xs flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+              <button type="button" onClick={() => setError(null)} className="p-1">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {notice && (
+            <div className="p-3.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] border border-sky-200 dark:border-sky-800 text-[#102A43] dark:text-[#87CEEB] text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
+
+          {/* OVERVIEW */}
+          {section === 'overview' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {[
+                  { label: 'Total Accounts', val: users.length },
+                  { label: 'Online Right Now', val: health?.onlineUsers ?? users.filter((u) => u.isOnline).length },
+                  { label: 'Chats & Groups', val: conversations.length },
+                  { label: 'Total Messages', val: totalMessages },
+                  { label: 'Active Statuses (24h)', val: statuses.length },
+                  { label: 'Calls Logged', val: calls.length },
+                  { label: 'Stickers Library', val: stickers.length },
+                  { label: 'Open Reports', val: openReportsCount },
+                ].map((k) => (
+                  <div
+                    key={k.label}
+                    className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-4"
+                  >
+                    <div className="text-xs text-slate-500 dark:text-slate-400">{k.label}</div>
+                    <div className="font-display font-bold text-2xl text-[#102A43] dark:text-white font-mono-tabular mt-1">
+                      {k.val}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Live Eyes Quick Stream Preview */}
+              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Radio className="w-4 h-4 text-emerald-500 animate-pulse" />
+                    <h2 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                      Real-Time Eyes Across Platform
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('eyes')}
+                    className="text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline"
+                  >
+                    Open Full Live Feed →
+                  </button>
+                </div>
+                {activityFeed.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Waiting for live events — every sign-up, login, message, sticker, status, group, and call appears here instantaneously.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {activityFeed.slice(0, 6).map((evt) => (
+                      <div key={evt.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                              ACTIVITY_BADGE_COLORS[evt.category] || ACTIVITY_BADGE_COLORS.system
+                            }`}
+                          >
+                            {evt.category}
+                          </span>
+                          <span className="font-semibold text-[#102A43] dark:text-white shrink-0">
+                            {evt.actorName}
+                          </span>
+                          <span className="text-slate-600 dark:text-slate-300 truncate">{evt.summary}</span>
+                        </div>
+                        <span className="text-[11px] font-mono-tabular text-slate-400 shrink-0">
+                          {formatTimestampTime(evt.createdAt)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+                <h2 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                  Platform Infrastructure Status
+                </h2>
+                <div className="grid sm:grid-cols-3 gap-3 text-xs">
+                  <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929]">
+                    <div className="font-semibold text-[#102A43] dark:text-white">Messaging &amp; Signaling</div>
+                    <div className="text-emerald-600 dark:text-emerald-400 mt-1">
+                      {health?.infrastructure.websocketSignaling ? 'WebSocket Active' : 'Initializing'}
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929]">
+                    <div className="font-semibold text-[#102A43] dark:text-white">WebRTC Voice / Video</div>
+                    <div className={health?.infrastructure.turnConfigured ? 'text-emerald-600 mt-1' : 'text-sky-600 dark:text-sky-400 mt-1'}>
+                      {health?.infrastructure.turnConfigured ? 'TURN Relay Active' : 'STUN Direct P2P Active'} ({callMetrics.totalSignaled} signals)
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929]">
+                    <div className="font-semibold text-[#102A43] dark:text-white">Persistent Storage</div>
+                    <div className="text-emerald-600 dark:text-emerald-400 mt-1">
+                      Server Disk Store Active ({health?.activeConnections ?? 0} sockets)
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-3 gap-4">
+                <button
+                  type="button"
+                  onClick={() => setSection('users')}
+                  className="text-left p-5 rounded-2xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 hover:border-[#0284C7] transition-colors"
+                >
+                  <div className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                    Accounts, X-Ray &amp; Enter Account
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Inspect any user&apos;s contacts/chats/calls, edit numbers, toggle passwords, or enter any account directly.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('conversations')}
+                  className="text-left p-5 rounded-2xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 hover:border-[#0284C7] transition-colors"
+                >
+                  <div className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                    Inspect Every Chat &amp; Group
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Read messages inside any DM or group, post as Founder or System, or remove individual messages.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('website')}
+                  className="text-left p-5 rounded-2xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 hover:border-[#0284C7] transition-colors"
+                >
+                  <div className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                    Live Website Editor
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Customize app name, theme colors, welcome copy, legal policies, and global feature toggles live.
+                  </p>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* LIVE EYES REAL-TIME STREAM */}
+          {section === 'eyes' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: 'All Events' },
+                      { id: 'auth', label: 'Auth' },
+                      { id: 'message', label: 'Messages' },
+                      { id: 'sticker', label: 'Stickers' },
+                      { id: 'call', label: 'Calls' },
+                      { id: 'status', label: 'Statuses' },
+                      { id: 'group', label: 'Groups' },
+                      { id: 'moderation', label: 'Moderation' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setEyesFilter(f.id)}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                        eyesFilter === f.id
+                          ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
+                          : 'bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="min-w-[220px] flex items-center gap-2 px-3.5 min-h-[38px] rounded-xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800">
+                  <Search className="w-3.5 h-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={eyesSearch}
+                    onChange={(e) => setEyesSearch(e.target.value)}
+                    placeholder="Filter actor or event..."
+                    className="bg-transparent text-xs text-[#102A43] dark:text-white focus:outline-none w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredActivity.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No matching live activity events yet.
+                  </div>
+                ) : (
+                  filteredActivity.map((evt) => (
+                    <div key={evt.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase shrink-0 mt-0.5 ${
+                            ACTIVITY_BADGE_COLORS[evt.category] || ACTIVITY_BADGE_COLORS.system
+                          }`}
+                        >
+                          {evt.category}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#102A43] dark:text-white">
+                            {evt.actorName}{' '}
+                            <span className="font-normal text-slate-600 dark:text-slate-300">
+                              — {evt.summary}
+                            </span>
+                          </div>
+                          {evt.detail && (
+                            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate max-w-xl">
+                              {evt.detail}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {evt.category === 'message' && evt.targetId && (
+                          <button
+                            type="button"
+                            onClick={() => void openInspectConv(evt.targetId!)}
+                            className="px-2.5 py-1 rounded-lg bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[11px] font-semibold"
+                          >
+                            View Chat
+                          </button>
+                        )}
+                        <span className="text-[11px] font-mono-tabular text-slate-400">
+                          {formatTimestampShort(evt.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ACCOUNTS (UNLIMITED EDITOR + X-RAY + IMPERSONATE) */}
+          {section === 'users' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex-1 min-w-[240px] flex items-center gap-3 px-4 min-h-[44px] rounded-xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800">
+                  <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Search by name, 10-digit number, username, email, or UID..."
+                    className="flex-1 bg-transparent text-sm text-[#102A43] dark:text-white focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateUser(true)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-2"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Create Account</span>
+                </button>
+              </div>
+
+              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredUsers.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No matching accounts found.
+                  </div>
+                ) : (
+                  filteredUsers.map((u) => (
+                    <div key={u.uid} className="p-4 flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Avatar src={u.photoURL} name={u.displayName} size="md" online={u.isOnline} />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-sm text-[#102A43] dark:text-white truncate">
+                              {u.displayName}
+                            </span>
+                            {u.verified && <BadgeCheck className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />}
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                u.hasPassword
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              }`}
+                            >
+                              {u.hasPassword ? 'Password set' : 'Passwordless'}
+                            </span>
+                            {u.uid === currentUser.uid && (
+                              <span className="text-[10px] font-semibold text-[#0284C7] dark:text-[#87CEEB]">
+                                (You)
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-600 dark:text-slate-300 font-mono-tabular mt-0.5">
+                            {formatPrivateNumber(u.privateNumber)}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            @{u.username} · {u.role} · <span className="capitalize">{u.accountStatus}</span>
+                            {u.email ? ` · ${u.email}` : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleInspectUser(u.uid)}
+                          disabled={inspectLoading}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0B1929] text-[#102A43] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-200 dark:hover:bg-[#16324F]"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Inspect</span>
+                        </button>
+
+                        {u.uid !== currentUser.uid && (
+                          <button
+                            type="button"
+                            onClick={() => void handleImpersonate(u)}
+                            disabled={saving}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <LogIn className="w-3.5 h-3.5" />
+                            <span>Enter Account</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => openEditUser(u)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleQuickPatchUser(
+                              u,
+                              { verified: !u.verified },
+                              `${u.verified ? 'Removed badge from' : 'Verified'} ${u.displayName}`,
+                            )
+                          }
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-[#102A43] dark:text-slate-200"
+                        >
+                          {u.verified ? 'Unverify' : 'Verify'}
+                        </button>
+
+                        {u.uid !== currentUser.uid && (
+                          <>
+                            {u.accountStatus !== 'active' ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    u,
+                                    { accountStatus: 'active' },
+                                    `Restored ${u.displayName} to active`,
+                                  )
+                                }
+                                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Restore</span>
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleQuickPatchUser(
+                                      u,
+                                      { accountStatus: 'suspended' },
+                                      `Suspended ${u.displayName}`,
+                                    )
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 text-xs font-semibold"
+                                >
+                                  Suspend
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleQuickPatchUser(
+                                      u,
+                                      { accountStatus: 'banned' },
+                                      `Banned ${u.displayName}`,
+                                    )
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold flex items-center gap-1"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>Ban</span>
+                                </button>
+                              </>
+                            )}
+
+                            {confirmDeleteUid === u.uid ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteUser(u)}
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-semibold"
+                                >
+                                  Confirm Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUid(null)}
+                                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUid(u.uid)}
+                                title="Delete Account"
+                                className="min-h-[38px] px-2.5 py-1.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-semibold"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Delete All Non-Active-Admin Accounts */}
+              <div className="bg-white dark:bg-[#102A43] border border-red-200 dark:border-red-900/50 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <div className="font-display font-bold text-sm text-red-600 dark:text-red-400">
+                    Delete All Other Accounts
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Permanently removes every user account, message, and contact except your current admin session.
+                  </p>
+                </div>
+                {confirmWipeStep ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleDeleteAllUsers()}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+                    >
+                      {saving ? 'Deleting...' : 'Confirm Permanent Wipe'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmWipeStep(false)}
+                      className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmWipeStep(true)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold flex items-center gap-2"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Delete All Accounts</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* CONVERSATIONS & MESSAGE INSPECTOR */}
+          {section === 'conversations' && (
+            <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+              {conversations.length === 0 ? (
+                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No chats or groups created yet.
+                </div>
+              ) : (
+                conversations.map((c) => (
+                  <div key={c.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate">
+                        {c.title || (c.type === 'direct' ? 'Direct Conversation' : c.id)}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        Type: {c.type} · Status: {c.status} · Members: {c.memberCount ?? 0}
+                        {c.onlyAdminsPost ? ' · Admin-only posting' : ''}
+                      </div>
+                      {c.lastMessageText && (
+                        <div className="text-xs text-slate-400 truncate mt-0.5 max-w-md">
+                          Latest: {c.lastMessageText}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void openInspectConv(c.id)}
+                        disabled={convInspectLoading}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Inspect Messages</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditConv(c)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold"
+                      >
+                        Edit
+                      </button>
+                      {confirmDeleteConvId === c.id ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteConv(c.id)}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-semibold"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteConvId(null)}
+                            className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteConvId(c.id)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold"
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* STATUSES, CALLS & STICKERS MONITOR */}
+          {section === 'content' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 'statuses' as const, label: `Statuses (${statuses.length})`, icon: <Eye className="w-3.5 h-3.5" /> },
+                  { id: 'calls' as const, label: `Calls (${calls.length + scheduledCalls.length})`, icon: <Phone className="w-3.5 h-3.5" /> },
+                  { id: 'stickers' as const, label: `Stickers (${stickers.length})`, icon: <Sticker className="w-3.5 h-3.5" /> },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setContentSubTab(tab.id)}
+                    className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                      contentSubTab === tab.id
+                        ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] border-transparent'
+                        : 'bg-white dark:bg-[#102A43] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {contentSubTab === 'statuses' && (
+                <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+                  {statuses.length === 0 ? (
+                    <div className="p-10 text-center text-xs text-slate-500">No active 24h status updates.</div>
+                  ) : (
+                    statuses.map((st) => (
+                      <div key={st.id} className="p-4 flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {st.type === 'image' && st.mediaUrl ? (
+                            <img src={st.mediaUrl} alt="" className="w-12 h-16 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700" />
+                          ) : (
+                            <div
+                              className="w-12 h-16 rounded-xl flex items-center justify-center text-[10px] font-bold text-white p-1 text-center shrink-0"
+                              style={{ backgroundColor: st.bgColor || '#0284C7' }}
+                            >
+                              {st.type.toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-sm text-[#102A43] dark:text-white">
+                              {st.authorName}{' '}
+                              <span className="text-xs font-normal text-slate-400">({st.visibility})</span>
+                            </div>
+                            <div className="text-xs text-slate-600 dark:text-slate-300 truncate max-w-lg mt-0.5">
+                              {st.text || st.caption || 'Media story'}
+                            </div>
+                            <div className="text-[11px] font-mono-tabular text-slate-400 mt-0.5">
+                              Views: {st.viewCount ?? st.viewers?.length ?? 0} · Posted {formatTimestampShort(st.createdAt)}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteStatus(st.id)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {contentSubTab === 'calls' && (
+                <div className="space-y-4">
+                  {scheduledCalls.length > 0 && (
+                    <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                      <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs font-bold text-[#102A43] dark:text-white">
+                        <Calendar className="w-4 h-4 text-[#0284C7]" />
+                        <span>Upcoming Scheduled Calls ({scheduledCalls.length})</span>
+                      </div>
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {scheduledCalls.map((sc) => (
+                          <div key={sc.id} className="p-4 flex items-center justify-between gap-3 text-xs">
+                            <div>
+                              <div className="font-semibold text-sm text-[#102A43] dark:text-white">{sc.title}</div>
+                              <div className="text-slate-500 dark:text-slate-400">
+                                {sc.callType.toUpperCase()} with {sc.peerName} · {formatTimestampShort(sc.scheduledAt)}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+                    {calls.length === 0 ? (
+                      <div className="p-10 text-center text-xs text-slate-500">No voice or video calls logged yet.</div>
+                    ) : (
+                      calls.map((c) => (
+                        <div key={c.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] flex items-center justify-center text-[#0284C7] dark:text-[#87CEEB] shrink-0">
+                              {c.callType === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-[#102A43] dark:text-white">
+                                {c.callerName || c.callerId} → {c.calleeName || c.calleeId}
+                              </div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400">
+                                {c.callType.toUpperCase()} · <span className="capitalize">{c.status}</span>
+                                {c.durationSec ? ` · ${c.durationSec}s` : ''} · {formatTimestampShort(c.createdAt)}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCall(c.id)}
+                            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold"
+                          >
+                            Delete Log
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {contentSubTab === 'stickers' && (
+                <div className="grid sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                  {stickers.map((st) => (
+                    <div
+                      key={st.id}
+                      className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col items-center text-center gap-2"
+                    >
+                      <img src={st.imageUrl} alt={st.name} className="w-24 h-24 object-contain" />
+                      <div className="min-w-0 w-full">
+                        <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate">{st.name}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {st.packName} · by {st.creatorName}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteSticker(st.id)}
+                        className="w-full min-h-[34px] rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold"
+                      >
+                        Delete Sticker
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* WEBSITE EDITOR (LIVE CMS) */}
+          {section === 'website' && (
+            <form onSubmit={handleSaveSiteConfig} className="space-y-5">
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 'brand' as const, label: 'Branding & Colors', icon: <Palette className="w-3.5 h-3.5" /> },
+                  { id: 'welcome' as const, label: 'Welcome & Banner Copy', icon: <Globe className="w-3.5 h-3.5" /> },
+                  { id: 'legal' as const, label: 'Terms & Privacy', icon: <Lock className="w-3.5 h-3.5" /> },
+                  { id: 'controls' as const, label: 'Platform Controls', icon: <Sliders className="w-3.5 h-3.5" /> },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setCmsSubTab(tab.id)}
+                    className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                      cmsSubTab === tab.id
+                        ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] border-transparent'
+                        : 'bg-white dark:bg-[#102A43] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+                {cmsSubTab === 'brand' && (
+                  <div className="space-y-5">
+                    {/* App Logo Upload & Live Preview */}
+                    <div className="p-4 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <BrandLogo
+                            size="lg"
+                            appName={cmsDraft.appName}
+                            logoUrl={cmsDraft.logoUrl}
+                            accentColor={cmsDraft.accentColor}
+                          />
+                          <div>
+                            <div className="text-xs font-bold text-[#102A43] dark:text-white">
+                              Custom App Logo
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Replaces the default emblem across welcome, login, sidebar, and splash screens.
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            ref={logoInputRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              setLogoUploading(true);
+                              setError(null);
+                              try {
+                                const uploaded = await uploadMediaFile(file, file.name);
+                                setCmsDraft((prev) => ({ ...prev, logoUrl: uploaded.mediaUrl }));
+                                flash('Logo uploaded — click "Save & Publish Website" to apply live.');
+                              } catch (err) {
+                                setError(err instanceof Error ? err.message : 'Unable to upload logo.');
+                              } finally {
+                                setLogoUploading(false);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={logoUploading}
+                            onClick={() => logoInputRef.current?.click()}
+                            className="min-h-[38px] px-3.5 py-2 rounded-xl bg-[#0284C7] text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-[#0369A1] disabled:opacity-60"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{logoUploading ? 'Uploading...' : 'Upload Logo'}</span>
+                          </button>
+                          {cmsDraft.logoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setCmsDraft({ ...cmsDraft, logoUrl: '' })}
+                              className="min-h-[38px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-[#102A43]"
+                            >
+                              Reset Default
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          Or paste a Logo Image URL
+                        </label>
+                        <input
+                          type="text"
+                          value={cmsDraft.logoUrl || ''}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, logoUrl: e.target.value })}
+                          placeholder="https://... or /uploads/..."
+                          className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs font-mono-tabular text-[#102A43] dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                          Website / App Name
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={cmsDraft.appName}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, appName: e.target.value })}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                          Welcome Tagline (above Register button)
+                        </label>
+                        <input
+                          type="text"
+                          value={cmsDraft.tagline}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, tagline: e.target.value })}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                          Primary Accent Color
+                        </label>
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="color"
+                            value={cmsDraft.accentColor}
+                            onChange={(e) => setCmsDraft({ ...cmsDraft, accentColor: e.target.value })}
+                            className="w-12 h-11 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer bg-transparent"
+                          />
+                          <input
+                            type="text"
+                            value={cmsDraft.accentColor}
+                            onChange={(e) => setCmsDraft({ ...cmsDraft, accentColor: e.target.value })}
+                            className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm font-mono-tabular"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                          Sky Brand Tint Color
+                        </label>
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="color"
+                            value={cmsDraft.primarySkyColor}
+                            onChange={(e) => setCmsDraft({ ...cmsDraft, primarySkyColor: e.target.value })}
+                            className="w-12 h-11 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer bg-transparent"
+                          />
+                          <input
+                            type="text"
+                            value={cmsDraft.primarySkyColor}
+                            onChange={(e) => setCmsDraft({ ...cmsDraft, primarySkyColor: e.target.value })}
+                            className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm font-mono-tabular"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Editable Navigation Tab Labels */}
+                    <div className="space-y-2">
+                      <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200">
+                        Navigation Tab Labels
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        {(
+                          [
+                            { key: 'updates', fallback: 'Updates' },
+                            { key: 'calls', fallback: 'Calls' },
+                            { key: 'chats', fallback: 'Chats' },
+                            { key: 'settings', fallback: 'Settings' },
+                          ] as const
+                        ).map((item) => (
+                          <div key={item.key}>
+                            <span className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+                              {item.fallback} tab
+                            </span>
+                            <input
+                              type="text"
+                              maxLength={18}
+                              value={cmsDraft.navLabels?.[item.key] ?? item.fallback}
+                              onChange={(e) =>
+                                setCmsDraft({
+                                  ...cmsDraft,
+                                  navLabels: {
+                                    updates: cmsDraft.navLabels?.updates ?? 'Updates',
+                                    calls: cmsDraft.navLabels?.calls ?? 'Calls',
+                                    chats: cmsDraft.navLabels?.chats ?? 'Chats',
+                                    settings: cmsDraft.navLabels?.settings ?? 'Settings',
+                                    [item.key]: e.target.value,
+                                  },
+                                })
+                              }
+                              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-medium text-[#102A43] dark:text-white"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                        Footer Text
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.footerText}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, footerText: e.target.value })}
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {cmsSubTab === 'welcome' && (
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                        Live Top Site Banner (leave empty to hide)
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.customBannerText}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, customBannerText: e.target.value })}
+                        placeholder="Optional announcement bar shown across the website..."
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                      />
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                          Registration Heading
+                        </label>
+                        <input
+                          type="text"
+                          value={cmsDraft.heroTitle}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, heroTitle: e.target.value })}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                          Registration Subtitle
+                        </label>
+                        <input
+                          type="text"
+                          value={cmsDraft.heroSubtitle}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, heroSubtitle: e.target.value })}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="text-xs font-semibold text-[#102A43] dark:text-slate-200">
+                        Welcome Screen Privacy Points (3 bullets)
+                      </div>
+                      {[0, 1, 2].map((idx) => (
+                        <input
+                          key={idx}
+                          type="text"
+                          value={cmsDraft.welcomeBullets[idx] || ''}
+                          onChange={(e) => {
+                            const next: [string, string, string] = [...cmsDraft.welcomeBullets] as [
+                              string,
+                              string,
+                              string,
+                            ];
+                            next[idx] = e.target.value;
+                            setCmsDraft({ ...cmsDraft, welcomeBullets: next });
+                          }}
+                          placeholder={`Privacy bullet ${idx + 1}`}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {cmsSubTab === 'legal' && (
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                        Terms of Use
+                      </label>
+                      <textarea
+                        rows={5}
+                        value={cmsDraft.termsText}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, termsText: e.target.value })}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                        Privacy Policy
+                      </label>
+                      <textarea
+                        rows={5}
+                        value={cmsDraft.privacyText}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, privacyText: e.target.value })}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {cmsSubTab === 'controls' && (
+                  <div className="space-y-4">
+                    <div className="grid sm:grid-cols-2 gap-3 text-xs">
+                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] cursor-pointer">
+                        <span className="font-semibold text-[#102A43] dark:text-white">Maintenance Mode</span>
+                        <input
+                          type="checkbox"
+                          checked={cmsDraft.maintenanceMode}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, maintenanceMode: e.target.checked })}
+                          className="w-4 h-4 accent-[#0284C7]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] cursor-pointer">
+                        <span className="font-semibold text-[#102A43] dark:text-white">Allow New Registrations</span>
+                        <input
+                          type="checkbox"
+                          checked={cmsDraft.allowRegistrations}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, allowRegistrations: e.target.checked })}
+                          className="w-4 h-4 accent-[#0284C7]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] cursor-pointer">
+                        <span className="font-semibold text-[#102A43] dark:text-white">Allow Group Creation</span>
+                        <input
+                          type="checkbox"
+                          checked={cmsDraft.allowGroupCreation}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, allowGroupCreation: e.target.checked })}
+                          className="w-4 h-4 accent-[#0284C7]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] cursor-pointer">
+                        <span className="font-semibold text-[#102A43] dark:text-white">Allow Voice &amp; Video Calls</span>
+                        <input
+                          type="checkbox"
+                          checked={cmsDraft.allowCalls}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, allowCalls: e.target.checked })}
+                          className="w-4 h-4 accent-[#0284C7]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] cursor-pointer">
+                        <span className="font-semibold text-[#102A43] dark:text-white">Allow Status Updates</span>
+                        <input
+                          type="checkbox"
+                          checked={cmsDraft.allowStatusPosting !== false}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, allowStatusPosting: e.target.checked })}
+                          className="w-4 h-4 accent-[#0284C7]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] cursor-pointer">
+                        <span className="font-semibold text-[#102A43] dark:text-white">Allow Media &amp; File Uploads</span>
+                        <input
+                          type="checkbox"
+                          checked={cmsDraft.allowMediaUploads !== false}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, allowMediaUploads: e.target.checked })}
+                          className="w-4 h-4 accent-[#0284C7]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] cursor-pointer">
+                        <span className="font-semibold text-[#102A43] dark:text-white">Allow Stickers &amp; Custom Packs</span>
+                        <input
+                          type="checkbox"
+                          checked={cmsDraft.allowStickers !== false}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, allowStickers: e.target.checked })}
+                          className="w-4 h-4 accent-[#0284C7]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold mb-1.5">Max Upload Size (MB)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={cmsDraft.maxUploadMb}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, maxUploadMb: Number(e.target.value) })}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm font-mono-tabular"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold mb-1.5">Message Rate Limit / Min</label>
+                        <input
+                          type="number"
+                          min={5}
+                          max={300}
+                          value={cmsDraft.spamRateLimitPerMin}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, spamRateLimitPerMin: Number(e.target.value) })}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm font-mono-tabular"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold mb-1.5">Maintenance Notice Message</label>
+                      <input
+                        type="text"
+                        value={cmsDraft.maintenanceMessage}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, maintenanceMessage: e.target.value })}
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setCmsDraft(siteConfig)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                  >
+                    Reset Changes
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{saving ? 'Saving...' : 'Save & Publish Website'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {/* MODERATION & REPORTS */}
+          {section === 'moderation' && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-2xl bg-[#EAF7FC] dark:bg-[#16324F] text-xs text-[#102A43] dark:text-[#87CEEB] flex items-center gap-2.5">
+                <Lock className="w-4 h-4 shrink-0" />
+                <span>
+                  Moderation reviews user-submitted reports and excerpts across chats, groups, and profiles.
+                </span>
+              </div>
+
+              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+                {reports.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No abuse reports submitted.
+                  </div>
+                ) : (
+                  reports.map((r) => (
+                    <div key={r.id} className="p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-sm font-semibold text-[#102A43] dark:text-white">
+                          [{r.targetType.toUpperCase()}] {r.targetLabel || r.targetId} — {r.reason}
+                        </div>
+                        <span className="text-xs font-mono-tabular uppercase text-[#0284C7] dark:text-[#87CEEB]">
+                          {r.status}
+                        </span>
+                      </div>
+                      {r.details && <p className="text-xs text-slate-600 dark:text-slate-300">{r.details}</p>}
+                      {r.reportedExcerpt && (
+                        <div className="p-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs text-slate-600 dark:text-slate-300">
+                          Excerpt: &ldquo;{r.reportedExcerpt}&rdquo;
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        value={reportNotes[r.id] ?? r.resolutionNote ?? ''}
+                        onChange={(e) => setReportNotes((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                        placeholder="Optional resolution note..."
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleUpdateReport(r, 'reviewing')}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                        >
+                          Mark Reviewing
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleUpdateReport(r, 'resolved')}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold"
+                        >
+                          Resolve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleUpdateReport(r, 'dismissed')}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* BROADCASTS & ANNOUNCEMENTS */}
+          {section === 'announcements' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={handlePublishAnnouncement}
+                className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4"
+              >
+                <h2 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                  Broadcast Platform Announcement
+                </h2>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={annTitle}
+                    onChange={(e) => setAnnTitle(e.target.value)}
+                    placeholder="Announcement title"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={annType}
+                      onChange={(e) => setAnnType(e.target.value as Announcement['type'])}
+                      className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                    >
+                      <option value="announcement">Announcement</option>
+                      <option value="maintenance">Maintenance</option>
+                      <option value="update">Platform Update</option>
+                    </select>
+                    <select
+                      value={annTarget}
+                      onChange={(e) => setAnnTarget(e.target.value as Announcement['targetAudience'])}
+                      className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                    >
+                      <option value="all">All Users</option>
+                      <option value="verified">Verified Users</option>
+                      <option value="admins">Admins Only</option>
+                    </select>
+                  </div>
+                </div>
+                <textarea
+                  rows={3}
+                  required
+                  value={annBody}
+                  onChange={(e) => setAnnBody(e.target.value)}
+                  placeholder="Write announcement or notice..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold"
+                >
+                  {saving ? 'Broadcasting...' : 'Publish & Broadcast Live'}
+                </button>
+              </form>
+
+              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+                {announcements.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">No announcements published yet.</div>
+                ) : (
+                  announcements.map((a) => (
+                    <div key={a.id} className="p-4 flex items-start justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-sm text-[#102A43] dark:text-white">{a.title}</div>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">{a.body}</p>
+                        <div className="text-[11px] font-mono-tabular text-slate-400 mt-1">
+                          {a.type} · {a.targetAudience} · {formatTimestampShort(a.createdAt)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteAnnouncement(a.id)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 font-semibold shrink-0"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* AUDIT LOGS */}
+          {section === 'logs' && (
+            <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center gap-2 font-display font-bold text-sm text-[#102A43] dark:text-white">
+                <FileClock className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB]" />
+                <span>Administrative Audit Logs ({auditLogs.length})</span>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[600px] overflow-y-auto">
+                {auditLogs.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500">No audit entries recorded yet.</div>
+                ) : (
+                  auditLogs.map((log) => (
+                    <div key={log.id} className="py-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono-tabular font-semibold text-[#0284C7] dark:text-[#87CEEB]">
+                          {log.action}
+                        </span>
+                        <span className="text-slate-600 dark:text-slate-300 ml-2">
+                          {log.targetType}:{log.targetId}
+                          {log.details ? ` — ${log.details}` : ''}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-mono-tabular text-slate-400">
+                        {log.actorEmail || log.actorUid} ({log.actorRole}) · {formatTimestampShort(log.createdAt) || 'Just now'}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* USER X-RAY MODAL */}
+      {inspectingUser && (
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Avatar src={inspectingUser.user.photoURL} name={inspectingUser.user.displayName} size="lg" online={inspectingUser.user.isOnline} />
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-display font-bold text-lg text-[#102A43] dark:text-white">
+                      {inspectingUser.user.displayName}
+                    </h3>
+                    {inspectingUser.user.verified && <BadgeCheck className="w-4 h-4 text-[#0284C7]" />}
+                  </div>
+                  <div className="text-xs font-mono-tabular text-[#0284C7] dark:text-[#87CEEB]">
+                    {formatPrivateNumber(inspectingUser.user.privateNumber)} · @{inspectingUser.user.username}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Role: {inspectingUser.user.role} · Status: {inspectingUser.user.accountStatus} ·{' '}
+                    {inspectingUser.user.hasPassword ? 'Password Protected' : 'Passwordless'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {inspectingUser.user.uid !== currentUser.uid && (
+                  <button
+                    type="button"
+                    onClick={() => void handleImpersonate(inspectingUser.user)}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Enter Account</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setInspectingUser(null)}
+                  className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+              {[
+                { label: 'Chats', count: inspectingUser.chats.length },
+                { label: 'Contacts', count: inspectingUser.contacts.length },
+                { label: 'Calls', count: inspectingUser.calls.length },
+                { label: 'Stickers', count: inspectingUser.stickers.length },
+              ].map((stat) => (
+                <div key={stat.label} className="p-3 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929]">
+                  <div className="font-mono-tabular font-bold text-lg text-[#102A43] dark:text-white">{stat.count}</div>
+                  <div className="text-[11px] text-slate-500">{stat.label}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1929] space-y-2">
+                <div className="text-xs font-bold text-[#102A43] dark:text-white">
+                  Active Chats ({inspectingUser.chats.length})
+                </div>
+                {inspectingUser.chats.length === 0 ? (
+                  <p className="text-xs text-slate-400">No conversations.</p>
+                ) : (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {inspectingUser.chats.map((ch) => (
+                      <div key={ch.convId} className="flex items-center justify-between gap-2 text-xs py-1">
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate text-[#102A43] dark:text-white">{ch.title}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{ch.lastMessageText || 'No messages'}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectingUser(null);
+                            void openInspectConv(ch.convId);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[11px] font-semibold shrink-0"
+                        >
+                          Read
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1929] space-y-2">
+                <div className="text-xs font-bold text-[#102A43] dark:text-white">
+                  Saved Contacts ({inspectingUser.contacts.length}) &amp; Blocked ({inspectingUser.blocked.length})
+                </div>
+                {inspectingUser.contacts.length === 0 && inspectingUser.blocked.length === 0 ? (
+                  <p className="text-xs text-slate-400">None saved.</p>
+                ) : (
+                  <div className="space-y-1 max-h-48 overflow-y-auto text-xs">
+                    {inspectingUser.contacts.map((ct) => (
+                      <div key={ct.contactUid} className="flex justify-between py-0.5">
+                        <span className="font-medium text-[#102A43] dark:text-white">{ct.displayName}</span>
+                        <span className="font-mono-tabular text-slate-400">{formatPrivateNumber(ct.privateNumber)}</span>
+                      </div>
+                    ))}
+                    {inspectingUser.blocked.map((b) => (
+                      <div key={b.blockedUid} className="flex justify-between py-0.5 text-red-500">
+                        <span>Blocked: {b.blockedName || b.blockedUid}</span>
+                        <span>{b.reason || 'Blocked'}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {inspectingUser.starred.length > 0 && (
+              <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1929] space-y-1.5">
+                <div className="text-xs font-bold text-[#102A43] dark:text-white">
+                  Starred Messages ({inspectingUser.starred.length})
+                </div>
+                <div className="space-y-1 max-h-32 overflow-y-auto text-xs">
+                  {inspectingUser.starred.map((s) => (
+                    <div key={s.msgId} className="text-slate-600 dark:text-slate-300">
+                      <span className="font-semibold">{s.senderName}:</span> {s.previewText}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* CONVERSATION MESSAGE INSPECTOR MODAL */}
+      {inspectingConv && (
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl h-[85vh] flex flex-col bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white truncate">
+                  {inspectingConv.conversation.title ||
+                    inspectingConv.members.map((m) => m.displayName).join(' & ') ||
+                    inspectingConv.conversation.id}
+                </h3>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {inspectingConv.conversation.type.toUpperCase()} · {inspectingConv.messages.length} message(s) ·{' '}
+                  {inspectingConv.members.map((m) => `${m.displayName} (${m.privateNumber || ''})`).join(', ')}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingConv(null)}
+                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#F8FAFC] dark:bg-[#0B1929]">
+              {inspectingConv.messages.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400">
+                  No messages stored in this conversation yet.
+                </div>
+              ) : (
+                inspectingConv.messages.map((m) => (
+                  <div
+                    key={m.id}
+                    className="p-3 rounded-xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="font-bold text-[#0284C7] dark:text-[#87CEEB]">
+                          {m.senderName || m.senderId}
+                        </span>
+                        <span className="text-[10px] font-mono-tabular uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                          {m.type}
+                        </span>
+                        <span className="text-[10px] font-mono-tabular text-slate-400">
+                          {formatTimestampShort(m.createdAt)}
+                        </span>
+                      </div>
+
+                      {m.deletedForAll ? (
+                        <p className="text-xs italic text-slate-400 mt-1">Deleted message</p>
+                      ) : m.type === 'sticker' && m.mediaUrl ? (
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <img src={m.mediaUrl} alt={m.stickerName || 'Sticker'} className="w-16 h-16 object-contain" />
+                          <span className="text-xs text-slate-500">{m.stickerName}</span>
+                        </div>
+                      ) : m.type === 'image' && m.mediaUrl ? (
+                        <div className="mt-1.5 space-y-1">
+                          <img src={m.mediaUrl} alt="" className="max-h-36 rounded-lg object-cover" />
+                          {m.text && <p className="text-xs text-[#102A43] dark:text-slate-200">{m.text}</p>}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-[#102A43] dark:text-slate-200 mt-1 break-words">
+                          {m.text || (m.e2ee ? '[End-to-End Encrypted Ciphertext Payload]' : m.mediaName || 'Attachment')}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleAdminDeleteMsg(inspectingConv.conversation.id, m.id)}
+                      title="Delete message permanently"
+                      className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <form
+              onSubmit={handleInjectMessage}
+              className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102A43] flex flex-wrap items-center gap-2 shrink-0"
+            >
+              <select
+                value={injectType}
+                onChange={(e) => setInjectType(e.target.value as 'text' | 'system')}
+                className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-semibold"
+              >
+                <option value="text">Post as Founder</option>
+                <option value="system">System Notice</option>
+              </select>
+              <input
+                type="text"
+                value={injectText}
+                onChange={(e) => setInjectText(e.target.value)}
+                placeholder="Write a message directly into this conversation..."
+                className="flex-1 min-w-[180px] min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={saving || !injectText.trim()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Send</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT ACCOUNT MODAL */}
+      {editingUser && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-lg text-[#102A43] dark:text-white">
+                Edit Account: {editingUser.displayName}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="w-10 h-10 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditedUser} className="space-y-4">
+              <div className="flex items-center gap-4">
+                <Avatar src={editForm.photoURL} name={editForm.displayName || 'User'} size="lg" />
+                <div className="flex-1 space-y-2">
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleUploadUserAvatar(f);
+                    }}
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Photo</span>
+                    </button>
+                    {editForm.photoURL && (
+                      <button
+                        type="button"
+                        onClick={() => setEditForm({ ...editForm, photoURL: '' })}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs text-red-600"
+                      >
+                        Clear Photo
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="url"
+                    value={editForm.photoURL}
+                    onChange={(e) => setEditForm({ ...editForm, photoURL: e.target.value })}
+                    placeholder="Or paste image URL..."
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.displayName}
+                    onChange={(e) => setEditForm({ ...editForm, displayName: e.target.value })}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Username</label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.username}
+                    onChange={(e) => setEditForm({ ...editForm, username: e.target.value })}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">10-Digit Private Number</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      maxLength={10}
+                      value={editForm.privateNumber}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, privateNumber: e.target.value.replace(/\D/g, '').slice(0, 10) })
+                      }
+                      className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm font-mono-tabular"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setEditForm({ ...editForm, privateNumber: randomTenDigitNumber() })}
+                      className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                    >
+                      Random
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Admin / Recovery Email</label>
+                  <input
+                    type="email"
+                    value={editForm.email}
+                    onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                    placeholder="Optional email..."
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">Biography</label>
+                <input
+                  type="text"
+                  value={editForm.bio}
+                  onChange={(e) => setEditForm({ ...editForm, bio: e.target.value })}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                />
+              </div>
+
+              <div className="grid sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Role</label>
+                  <select
+                    value={editForm.role}
+                    onChange={(e) => setEditForm({ ...editForm, role: e.target.value as UserRole })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                  >
+                    <option value="user">User</option>
+                    <option value="admin">Admin</option>
+                    <option value="founder">Founder</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Account Status</label>
+                  <select
+                    value={editForm.accountStatus}
+                    onChange={(e) => setEditForm({ ...editForm, accountStatus: e.target.value as AccountStatus })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                  >
+                    <option value="active">Active</option>
+                    <option value="suspended">Suspended</option>
+                    <option value="banned">Banned</option>
+                    <option value="deactivated">Deactivated</option>
+                  </select>
+                </div>
+                <label className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs font-semibold mt-5 cursor-pointer">
+                  <span>Verified Badge</span>
+                  <input
+                    type="checkbox"
+                    checked={editForm.verified}
+                    onChange={(e) => setEditForm({ ...editForm, verified: e.target.checked })}
+                    className="w-4 h-4 accent-[#0284C7]"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold">Reset Password (optional)</label>
+                <input
+                  type="password"
+                  disabled={editForm.clearPassword}
+                  value={editForm.newPassword}
+                  onChange={(e) => setEditForm({ ...editForm, newPassword: e.target.value })}
+                  placeholder="Leave blank to keep existing password (min 6 chars if setting)"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm disabled:opacity-50"
+                />
+                {editForm.role === 'user' && (
+                  <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={editForm.clearPassword}
+                      onChange={(e) => setEditForm({ ...editForm, clearPassword: e.target.checked })}
+                      className="w-4 h-4 accent-[#0284C7]"
+                    />
+                    <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Clear password (make account passwordless)</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold"
+                >
+                  {saving ? 'Saving...' : 'Save Account Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE ACCOUNT MODAL */}
+      {showCreateUser && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-lg text-[#102A43] dark:text-white">
+                Create New Account
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateUser(false)}
+                className="w-10 h-10 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateUser} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={createForm.displayName}
+                  onChange={(e) => setCreateForm({ ...createForm, displayName: e.target.value })}
+                  placeholder="Account name"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  Password {createForm.role === 'user' ? '(Optional — leave blank to skip)' : '(Required for Admin/Founder)'}
+                </label>
+                <input
+                  type="password"
+                  required={createForm.role !== 'user'}
+                  value={createForm.password}
+                  onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
+                  placeholder={createForm.role === 'user' ? 'Leave blank for passwordless or min 6 chars' : 'Minimum 6 characters'}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                />
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">10-Digit Private Number (optional)</label>
+                  <input
+                    type="text"
+                    maxLength={10}
+                    value={createForm.privateNumber}
+                    onChange={(e) =>
+                      setCreateForm({ ...createForm, privateNumber: e.target.value.replace(/\D/g, '').slice(0, 10) })
+                    }
+                    placeholder="Auto-generated if empty"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Email (optional / for admins)</label>
+                  <input
+                    type="email"
+                    value={createForm.email}
+                    onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })}
+                    placeholder="Optional email"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Role</label>
+                  <select
+                    value={createForm.role}
+                    onChange={(e) => setCreateForm({ ...createForm, role: e.target.value as UserRole })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                  >
+                    <option value="user">User</option>
+                    <option value="admin">Admin</option>
+                    <option value="founder">Founder</option>
+                  </select>
+                </div>
+                <label className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs font-semibold mt-5 cursor-pointer">
+                  <span>Verified Badge</span>
+                  <input
+                    type="checkbox"
+                    checked={createForm.verified}
+                    onChange={(e) => setCreateForm({ ...createForm, verified: e.target.checked })}
+                    className="w-4 h-4 accent-[#0284C7]"
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateUser(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold"
+                >
+                  {saving ? 'Creating...' : 'Create Account'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT CONVERSATION MODAL */}
+      {editingConv && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">
+                Edit Conversation
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingConv(null)}
+                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveConv} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Title</label>
+                <input
+                  type="text"
+                  value={convForm.title}
+                  onChange={(e) => setConvForm({ ...convForm, title: e.target.value })}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Description</label>
+                <textarea
+                  rows={2}
+                  value={convForm.description}
+                  onChange={(e) => setConvForm({ ...convForm, description: e.target.value })}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Status</label>
+                  <select
+                    value={convForm.status}
+                    onChange={(e) => setConvForm({ ...convForm, status: e.target.value as 'active' | 'removed' })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                  >
+                    <option value="active">Active</option>
+                    <option value="removed">Removed</option>
+                  </select>
+                </div>
+                <label className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs font-semibold mt-5 cursor-pointer">
+                  <span>Admins Only</span>
+                  <input
+                    type="checkbox"
+                    checked={convForm.onlyAdminsPost}
+                    onChange={(e) => setConvForm({ ...convForm, onlyAdminsPost: e.target.checked })}
+                    className="w-4 h-4 accent-[#0284C7]"
+                  />
+                </label>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingConv(null)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold"
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

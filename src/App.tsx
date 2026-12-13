@@ -1,0 +1,2278 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  Ban,
+  Bell,
+  BellOff,
+  Camera,
+  Check,
+  CheckCheck,
+  ChevronLeft,
+  CircleDot,
+  Contact2,
+  Flag,
+  Heart,
+  Info,
+  KeyRound,
+  ListPlus,
+  Lock,
+  Megaphone,
+  MessageSquare,
+  Moon,
+  MoreHorizontal,
+  Phone,
+  Pin,
+  Plus,
+  Search,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Sticker,
+  Sun,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  blockUserApi,
+  chatLockPinApi,
+  clearChatApi,
+  createOrOpenDirectChatApi,
+  deleteChatApi,
+  fetchBlockedUsers,
+  fetchContacts,
+  fetchFavouritesApi,
+  fetchNotificationsApi,
+  fetchSiteConfig,
+  fetchUserChats,
+  logoutAccount,
+  lookupUserByNumberApi,
+  markNotificationReadApi,
+  restoreSession,
+  toggleFavouriteApi,
+  unblockUserApi,
+  updateChatPrefsApi,
+  updateMyProfile,
+} from './lib/apiClient';
+import { saveChatAppearance } from './lib/appearance';
+import { ensureIdentityKeypair } from './lib/crypto';
+import {
+  registerNotificationServiceWorker,
+  showNativeNotification,
+  toneEngine,
+} from './lib/notifications';
+import { wsClient } from './lib/wsClient';
+import { AdminDashboard } from './components/AdminDashboard';
+import { AuthScreen } from './components/AuthScreen';
+import { Avatar } from './components/Avatar';
+import { BrandLogo } from './components/BrandLogo';
+import { CallOverlay, createCallId, type ActiveCallSession } from './components/CallOverlay';
+import { CallsHistoryView } from './components/CallsHistoryView';
+import { ChatPanel } from './components/ChatPanel';
+import { ContactsView } from './components/ContactsView';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { NewChatModal } from './components/NewChatModal';
+import { ReportModal } from './components/ReportModal';
+import { SettingsView } from './components/SettingsView';
+import { UpdatesView } from './components/UpdatesView';
+import {
+  formatPrivateNumber,
+  formatTimestampTime,
+  type Announcement,
+  type BlockedUser,
+  type ContactItem,
+  type CustomChatList,
+  type NotificationItem,
+  type SiteConfig,
+  type UserChatPointer,
+  type UserProfile,
+} from './types/meetyou';
+
+type MainNav = 'updates' | 'calls' | 'chats' | 'settings' | 'contacts' | 'admin';
+
+const FALLBACK_SITE_CONFIG: SiteConfig = {
+  appName: 'MEET YOU',
+  tagline: 'Be Private',
+  logoUrl: '',
+  accentColor: '#0284C7',
+  primarySkyColor: '#87CEEB',
+  navLabels: {
+    updates: 'Updates',
+    calls: 'Calls',
+    chats: 'Chats',
+    settings: 'Settings',
+  },
+  heroTitle: 'Private messaging engineered for clarity.',
+  heroSubtitle: 'Connect with your free 10-digit Private Number—no mobile number or email required.',
+  welcomeBullets: [
+    "Get your free 10-digit Private Number. MEET YOU doesn't take your mobile number or email.",
+    'Your Contacts, Text Messages, Images, Videos, and Files stay private and encrypted.',
+    'Your Chats & HD Calls are fully End-to-End encrypted.',
+  ],
+  termsText: 'MEET YOU Terms of Use (Effective 2026)',
+  privacyText: 'MEET YOU Privacy Policy (Zero-Phone / Zero-Email Architecture)',
+  footerText: 'MEET YOU Private Communication Platform',
+  customBannerText: '',
+  maintenanceMode: false,
+  maintenanceMessage: 'MEET YOU is undergoing scheduled maintenance.',
+  allowRegistrations: true,
+  allowGroupCreation: true,
+  allowCalls: true,
+  allowStatusPosting: true,
+  allowMediaUploads: true,
+  allowStickers: true,
+  maxUploadMb: 100,
+  spamRateLimitPerMin: 60,
+};
+
+function MeetYouApp() {
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('meetyou_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  const [booting, setBooting] = useState(true);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [siteConfig, setSiteConfig] = useState<SiteConfig>(FALLBACK_SITE_CONFIG);
+
+  const [nav, setNav] = useState<MainNav>('chats');
+  const [selectedConvId, setSelectedConvId] = useState<string>('');
+  const [chatFilter, setChatFilter] = useState<string>('all');
+  const [sidebarSearch, setSidebarSearch] = useState('');
+  const [showChatsMenu, setShowChatsMenu] = useState(false);
+
+  const [chats, setChats] = useState<UserChatPointer[]>([]);
+  const [contacts, setContacts] = useState<ContactItem[]>([]);
+  const [favourites, setFavourites] = useState<string[]>([]);
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUser[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [onlineUids, setOnlineUids] = useState<Set<string>>(new Set());
+
+  // IMG_7008 & IMG_7009 Interactive states
+  const [swipedConvId, setSwipedConvId] = useState<string>('');
+  const [actionSheetChat, setActionSheetChat] = useState<UserChatPointer | null>(null);
+  const [showCreateListModal, setShowCreateListModal] = useState(false);
+  const [newListName, setNewListName] = useState('');
+  const [listPickerChat, setListPickerChat] = useState<UserChatPointer | null>(null);
+  const [confirmClearChat, setConfirmClearChat] = useState<UserChatPointer | null>(null);
+  const [confirmDeleteChat, setConfirmDeleteChat] = useState<UserChatPointer | null>(null);
+  const [reportChatUser, setReportChatUser] = useState<{ uid: string; name: string } | null>(null);
+  const [openInfoConvId, setOpenInfoConvId] = useState<string>('');
+  const [openStatusComposerFlag, setOpenStatusComposerFlag] = useState(false);
+  const [openStorageInSettings, setOpenStorageInSettings] = useState(false);
+  const [openAppearanceInSettings, setOpenAppearanceInSettings] = useState(false);
+  const [lockedVaultUnlocked, setLockedVaultUnlocked] = useState(false);
+  const [showVaultSubMenu, setShowVaultSubMenu] = useState(false);
+  const [lockModal, setLockModal] = useState<{
+    mode: 'create' | 'verify_vault' | 'unlock_chat' | 'change';
+    convId?: string;
+    title?: string;
+    pendingAction?: 'lock_chat' | 'open_vault';
+  } | null>(null);
+  const [lockCurrentPin, setLockCurrentPin] = useState('');
+  const [lockPinInput, setLockPinInput] = useState('');
+  const [lockPinConfirm, setLockPinConfirm] = useState('');
+  const [lockPinError, setLockPinError] = useState<string | null>(null);
+  const [lockSubmitting, setLockSubmitting] = useState(false);
+
+  const touchRowRef = useRef<{
+    convId: string;
+    startX: number;
+    startY: number;
+    timer: number | null;
+    longPressed: boolean;
+  }>({ convId: '', startX: 0, startY: 0, timer: null, longPressed: false });
+
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [openKeypadOnCalls, setOpenKeypadOnCalls] = useState(false);
+  const [showNotifDrawer, setShowNotifDrawer] = useState(false);
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const [liveBanner, setLiveBanner] = useState<{ title: string; body: string } | null>(null);
+  const [pendingInvite, setPendingInvite] = useState<{ number: string; refName?: string } | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawNum = (params.get('invite') || '').replace(/\D/g, '');
+      const refName = (params.get('ref') || '').trim().slice(0, 48);
+      if (rawNum.length === 10) {
+        const parsed = { number: rawNum, refName: refName || undefined };
+        sessionStorage.setItem('meetyou_pending_invite', JSON.stringify(parsed));
+        return parsed;
+      }
+      const saved = sessionStorage.getItem('meetyou_pending_invite');
+      return saved ? (JSON.parse(saved) as { number: string; refName?: string }) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [connectingInvite, setConnectingInvite] = useState(false);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) root.classList.add('dark');
+    else root.classList.remove('dark');
+    try {
+      localStorage.setItem('meetyou_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [darkMode]);
+
+  useEffect(() => {
+    document.title = `${siteConfig.appName} — ${siteConfig.tagline}`;
+  }, [siteConfig.appName, siteConfig.tagline]);
+
+  useEffect(() => {
+    void registerNotificationServiceWorker();
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('invite')) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const cfg = await fetchSiteConfig().catch(() => null);
+        if (cfg && active) setSiteConfig(cfg);
+
+        const restored = await restoreSession();
+        if (restored && active) {
+          setSiteConfig(restored.siteConfig);
+          let syncedUser = restored.user;
+          try {
+            const identity = await ensureIdentityKeypair(restored.user.uid);
+            if (syncedUser.e2eePublicKey !== identity.publicKeyString) {
+              syncedUser = await updateMyProfile({ e2eePublicKey: identity.publicKeyString });
+            }
+          } catch {
+            // ignore
+          }
+          setProfile(syncedUser);
+          if (syncedUser.themePreference === 'dark' || syncedUser.themePreference === 'light') {
+            setDarkMode(syncedUser.themePreference === 'dark');
+          }
+          if (syncedUser.chatAppearance) {
+            saveChatAppearance(syncedUser.chatAppearance, syncedUser.uid);
+          }
+          void wsClient.connect(restored.token);
+        }
+      } finally {
+        if (active) setBooting(false);
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const refreshWorkspaceData = useCallback(async () => {
+    if (!profile) return;
+    try {
+      const [c, ct, favs, blk, notifs] = await Promise.all([
+        fetchUserChats(),
+        fetchContacts(),
+        fetchFavouritesApi().catch(() => []),
+        fetchBlockedUsers(),
+        fetchNotificationsApi(),
+      ]);
+      setChats(c);
+      setContacts(ct);
+      setFavourites(favs);
+      setBlockedUsers(blk);
+      setNotifications(notifs);
+    } catch {
+      // ignore transient errors
+    }
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    if (!profile) return;
+    void refreshWorkspaceData();
+  }, [profile?.uid, refreshWorkspaceData]);
+
+  useEffect(() => {
+    if (!profile) return;
+
+    const unsubAuthOk = wsClient.on('auth:ok', (data) => {
+      const uids = Array.isArray(data.onlineUids) ? (data.onlineUids as string[]) : [];
+      setOnlineUids(new Set(uids));
+    });
+
+    const unsubPresence = wsClient.on('presence:update', (data) => {
+      const uid = String(data.uid || '');
+      if (!uid) return;
+      setOnlineUids((prev) => {
+        const next = new Set(prev);
+        if (data.isOnline) next.add(uid);
+        else next.delete(uid);
+        return next;
+      });
+    });
+
+    const unsubMsg = wsClient.on('chat:message', (data) => {
+      const senderId = String(data.senderId || '');
+      const convId = String(data.convId || '');
+      void refreshWorkspaceData();
+      if (senderId !== profile.uid && convId !== selectedConvId) {
+        toneEngine.playMessageChime();
+        const msg = data.message as { senderName?: string; text?: string } | undefined;
+        void showNativeNotification(
+          msg?.senderName || 'New Message',
+          msg?.text || 'Sent you an encrypted message',
+          `msg-${convId}`,
+        );
+      }
+    });
+
+    const unsubChatsRefresh = wsClient.on('chats:refresh', () => {
+      void refreshWorkspaceData();
+    });
+
+    const unsubReceipt = wsClient.on('chat:receipt', () => {
+      void refreshWorkspaceData();
+    });
+
+    const unsubUserUpdated = wsClient.on('user:updated', (data) => {
+      const updated = data.user as UserProfile | undefined;
+      if (updated && updated.uid === profile.uid) {
+        setProfile(updated);
+        if (updated.themePreference === 'dark' || updated.themePreference === 'light') {
+          setDarkMode(updated.themePreference === 'dark');
+        }
+        if (updated.chatAppearance) {
+          saveChatAppearance(updated.chatAppearance, updated.uid);
+        }
+      }
+      void refreshWorkspaceData();
+    });
+
+    const unsubSiteConfig = wsClient.on('site:config-updated', (data) => {
+      const cfg = data.siteConfig as SiteConfig | undefined;
+      if (cfg) setSiteConfig(cfg);
+    });
+
+    const unsubNotif = wsClient.on('notification:new', (data) => {
+      const item = data.notification as NotificationItem | undefined;
+      if (item) {
+        setNotifications((prev) => [item, ...prev.filter((n) => n.id !== item.id)]);
+      }
+    });
+
+    const unsubCallOffer = wsClient.on('call:offer', (data) => {
+      setActiveCall((curr) => {
+        if (curr) {
+          wsClient.send({
+            event: 'call:busy',
+            callId: data.callId,
+            targetUid: data.callerId,
+          });
+          return curr;
+        }
+        return {
+          callId: String(data.callId),
+          direction: 'incoming',
+          callType: data.callType === 'video' ? 'video' : 'voice',
+          peerUid: String(data.callerId),
+          peerName: String(data.callerName || 'Member'),
+          peerPhoto: String(data.callerPhoto || ''),
+          convId: String(data.convId || ''),
+          remoteOfferSdp: data.sdp as RTCSessionDescriptionInit,
+        };
+      });
+    });
+
+    const unsubAnn = wsClient.on('platform:announcement', (data) => {
+      const ann: Announcement = {
+        id: String(data.id || crypto.randomUUID()),
+        title: String(data.title || 'Announcement'),
+        body: String(data.body || ''),
+        type: (data.type as Announcement['type']) || 'announcement',
+        targetAudience: (data.targetAudience as Announcement['targetAudience']) || 'all',
+        createdBy: String(data.createdBy || 'admin'),
+        createdAt: Number(data.createdAt || Date.now()),
+      };
+      setAnnouncements((prev) => [ann, ...prev.filter((a) => a.id !== ann.id)]);
+      setLiveBanner({ title: ann.title, body: ann.body });
+    });
+
+    return () => {
+      unsubAuthOk();
+      unsubPresence();
+      unsubMsg();
+      unsubChatsRefresh();
+      unsubReceipt();
+      unsubUserUpdated();
+      unsubSiteConfig();
+      unsubNotif();
+      unsubCallOffer();
+      unsubAnn();
+    };
+  }, [profile?.uid, selectedConvId, refreshWorkspaceData]);
+
+  const blockedUids = useMemo(() => new Set(blockedUsers.map((b) => b.blockedUid)), [blockedUsers]);
+  const favSet = useMemo(() => new Set(favourites), [favourites]);
+  const directChats = useMemo(() => chats.filter((c) => c.type !== 'group'), [chats]);
+  const lockedChats = useMemo(() => directChats.filter((c) => Boolean(c.locked)), [directChats]);
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+  const unreadChatsCount = directChats.reduce(
+    (acc, c) => acc + ((c.unreadCount || 0) > 0 && !c.archived && !c.locked ? 1 : 0),
+    0,
+  );
+  const archivedCount = directChats.filter((c) => c.archived && !c.locked).length;
+  const lockedCount = lockedChats.length;
+
+  const isFounder = profile?.role === 'founder';
+  const hasAdminAccess = isFounder || profile?.role === 'admin';
+
+  const customLists = useMemo(() => profile?.customLists || [], [profile?.customLists]);
+
+  const filteredChats = useMemo(() => {
+    const q = sidebarSearch.trim().toLowerCase();
+    const digits = q.replace(/\D/g, '');
+    const activeCustomList = customLists.find((l) => l.id === chatFilter);
+    const listSet = activeCustomList ? new Set(activeCustomList.convIds) : null;
+
+    return directChats
+      .filter((c) => {
+        if (chatFilter === 'locked') return Boolean(c.locked);
+        if (c.locked) return false;
+        if (chatFilter === 'archived') return Boolean(c.archived);
+        if (c.archived) return false;
+        if (chatFilter === 'unread') return (c.unreadCount || 0) > 0;
+        if (chatFilter === 'favourites') return Boolean(c.peerUid && favSet.has(c.peerUid));
+        if (listSet) return listSet.has(c.convId);
+        return true;
+      })
+      .filter((c) => {
+        if (!q) return true;
+        if (c.title.toLowerCase().includes(q)) return true;
+        if (digits && c.peerNumber?.includes(digits)) return true;
+        return false;
+      });
+  }, [directChats, chatFilter, favSet, customLists, sidebarSearch]);
+
+  const handleToggleDarkMode = () => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      if (profile) {
+        void updateMyProfile({ themePreference: next ? 'dark' : 'light' })
+          .then(setProfile)
+          .catch(() => {});
+      }
+      return next;
+    });
+  };
+
+  const resetLockModalFields = () => {
+    setLockCurrentPin('');
+    setLockPinInput('');
+    setLockPinConfirm('');
+    setLockPinError(null);
+    setLockSubmitting(false);
+  };
+
+  const handleOpenLockedVault = () => {
+    setShowChatsMenu(false);
+    if (!profile?.hasChatLockPin) {
+      resetLockModalFields();
+      setLockModal({ mode: 'create', pendingAction: 'open_vault' });
+      return;
+    }
+    if (lockedVaultUnlocked) {
+      setChatFilter('locked');
+      return;
+    }
+    resetLockModalFields();
+    setLockModal({ mode: 'verify_vault', pendingAction: 'open_vault' });
+  };
+
+  const handleRequestToggleLockChat = async (convId: string, currentlyLocked: boolean, title: string) => {
+    if (!profile) return;
+    if (!currentlyLocked) {
+      if (!profile.hasChatLockPin) {
+        resetLockModalFields();
+        setLockModal({ mode: 'create', convId, title, pendingAction: 'lock_chat' });
+        return;
+      }
+      try {
+        await updateChatPrefsApi(convId, { locked: true });
+        if (selectedConvId === convId && chatFilter !== 'locked') {
+          setSelectedConvId('');
+        }
+        await refreshWorkspaceData();
+        setLiveBanner({
+          title: 'Chat Locked',
+          body: `${title} moved to your private Locked chats page.`,
+        });
+      } catch (err) {
+        setLiveBanner({
+          title: 'Lock Failed',
+          body: err instanceof Error ? err.message : 'Unable to lock chat.',
+        });
+      }
+      return;
+    }
+
+    resetLockModalFields();
+    setLockModal({ mode: 'unlock_chat', convId, title });
+  };
+
+  const openChatWithLockCheck = (chat: UserChatPointer, openInfo = false) => {
+    if (chat.locked && !lockedVaultUnlocked) {
+      resetLockModalFields();
+      setLockModal({ mode: 'verify_vault', convId: chat.convId, title: chat.title, pendingAction: 'open_vault' });
+      return;
+    }
+    setSwipedConvId('');
+    setSelectedConvId(chat.convId);
+    if (openInfo) setOpenInfoConvId(chat.convId);
+  };
+
+  const handleSubmitChatLockModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !lockModal) return;
+    const pin = lockPinInput.replace(/\D/g, '');
+    if (!/^\d{4}$/.test(pin)) {
+      setLockPinError('Passcode must be exactly 4 digits.');
+      return;
+    }
+
+    if (lockModal.mode === 'create' || lockModal.mode === 'change') {
+      if (pin !== lockPinConfirm.replace(/\D/g, '')) {
+        setLockPinError('The two 4-digit passcodes do not match.');
+        return;
+      }
+    }
+
+    setLockSubmitting(true);
+    setLockPinError(null);
+    try {
+      if (lockModal.mode === 'create') {
+        const res = await chatLockPinApi({ action: 'setup', pin });
+        setProfile(res.user);
+        setLockedVaultUnlocked(true);
+        if (lockModal.pendingAction === 'lock_chat' && lockModal.convId) {
+          await updateChatPrefsApi(lockModal.convId, { locked: true });
+          if (selectedConvId === lockModal.convId) setSelectedConvId('');
+          await refreshWorkspaceData();
+          setLiveBanner({
+            title: 'Passcode Created & Chat Locked',
+            body: `${lockModal.title || 'Chat'} is now hidden in Locked chats.`,
+          });
+        } else {
+          setChatFilter('locked');
+        }
+        setLockModal(null);
+        return;
+      }
+
+      if (lockModal.mode === 'change') {
+        const currentPin = lockCurrentPin.replace(/\D/g, '');
+        if (!/^\d{4}$/.test(currentPin)) {
+          setLockPinError('Enter your current 4-digit passcode.');
+          setLockSubmitting(false);
+          return;
+        }
+        const res = await chatLockPinApi({ action: 'change', pin, currentPin });
+        setProfile(res.user);
+        setLockModal(null);
+        setLiveBanner({ title: 'Passcode Updated', body: 'Your 4-digit Locked chats passcode has been updated.' });
+        return;
+      }
+
+      if (lockModal.mode === 'verify_vault') {
+        await chatLockPinApi({ action: 'verify', pin });
+        setLockedVaultUnlocked(true);
+        const convId = lockModal.convId;
+        setLockModal(null);
+        setChatFilter('locked');
+        if (convId) setSelectedConvId(convId);
+        return;
+      }
+
+      if (lockModal.mode === 'unlock_chat' && lockModal.convId) {
+        await chatLockPinApi({ action: 'verify', pin });
+        await updateChatPrefsApi(lockModal.convId, { locked: false });
+        await refreshWorkspaceData();
+        setLockModal(null);
+        setLiveBanner({
+          title: 'Chat Unlocked',
+          body: `${lockModal.title || 'Chat'} returned to your main Chats list.`,
+        });
+      }
+    } catch (err) {
+      setLockPinError(err instanceof Error ? err.message : 'Passcode check failed.');
+    } finally {
+      setLockSubmitting(false);
+    }
+  };
+
+  const handleCreateCustomList = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const clean = newListName.trim().slice(0, 32);
+    if (!clean) return;
+    const nextList: CustomChatList = {
+      id: `lst_${Date.now().toString(36)}`,
+      name: clean,
+      convIds: [],
+    };
+    try {
+      const updated = await updateMyProfile({ customLists: [...(profile.customLists || []), nextList] });
+      setProfile(updated);
+      setChatFilter(nextList.id);
+      setNewListName('');
+      setShowCreateListModal(false);
+    } catch (err) {
+      setLiveBanner({
+        title: 'Unable to Create List',
+        body: err instanceof Error ? err.message : 'Please try again.',
+      });
+    }
+  };
+
+  const handleToggleChatInList = async (listId: string, convId: string) => {
+    if (!profile) return;
+    const nextLists = (profile.customLists || []).map((lst) => {
+      if (lst.id !== listId) return lst;
+      const exists = lst.convIds.includes(convId);
+      return {
+        ...lst,
+        convIds: exists ? lst.convIds.filter((id) => id !== convId) : [...lst.convIds, convId],
+      };
+    });
+    try {
+      const updated = await updateMyProfile({ customLists: nextLists });
+      setProfile(updated);
+    } catch (err) {
+      setLiveBanner({
+        title: 'Unable to Update List',
+        body: err instanceof Error ? err.message : 'Please try again.',
+      });
+    }
+  };
+
+  if (booting) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#0B1929]">
+        <BrandLogo
+          size="lg"
+          appName={siteConfig.appName}
+          logoUrl={siteConfig.logoUrl}
+          accentColor={siteConfig.accentColor}
+        />
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <AuthScreen
+        darkMode={darkMode}
+        onToggleDarkMode={handleToggleDarkMode}
+        siteConfig={siteConfig}
+        pendingInvite={pendingInvite}
+        onAuthenticated={(user, cfg, openAdmin) => {
+          setSiteConfig(cfg);
+          setProfile(user);
+          if (user.themePreference === 'dark' || user.themePreference === 'light') {
+            setDarkMode(user.themePreference === 'dark');
+          }
+          if (user.chatAppearance) {
+            saveChatAppearance(user.chatAppearance, user.uid);
+          }
+          if (openAdmin && (user.role === 'founder' || user.role === 'admin')) {
+            setNav('admin');
+          } else {
+            setNav('chats');
+          }
+        }}
+      />
+    );
+  }
+
+  if (profile.accountStatus === 'suspended' || profile.accountStatus === 'banned') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F6F8] dark:bg-[#0B1929] p-6">
+        <div className="max-w-md w-full bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-4">
+          <AlertTriangle className="w-10 h-10 text-red-500 mx-auto" />
+          <h1 className="font-display text-xl font-bold text-[#102A43] dark:text-white">
+            Account {profile.accountStatus === 'banned' ? 'Banned' : 'Suspended'}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            Access to {siteConfig.appName} messaging and calling has been restricted by administration.
+          </p>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await logoutAccount();
+              } catch {
+                // Ensure local session clears even if offline
+              } finally {
+                wsClient.disconnect();
+                setProfile(null);
+              }
+            }}
+            className="px-5 py-2.5 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-sm font-semibold"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const startCall = (
+    peer: { uid: string; name: string; photo?: string },
+    callType: 'voice' | 'video',
+    convId?: string,
+  ) => {
+    if (siteConfig.allowCalls === false && !hasAdminAccess) {
+      setLiveBanner({
+        title: 'Calls Temporarily Disabled',
+        body: 'Voice and video calling is currently paused by platform administration.',
+      });
+      return;
+    }
+    setActiveCall({
+      callId: createCallId(),
+      direction: 'outgoing',
+      callType,
+      peerUid: peer.uid,
+      peerName: peer.name,
+      peerPhoto: peer.photo,
+      convId,
+    });
+  };
+
+  const navLabels = siteConfig.navLabels || {
+    updates: 'Updates',
+    calls: 'Calls',
+    chats: 'Chats',
+    settings: 'Settings',
+  };
+
+  // Bottom tabs: Updates, Calls, Chats, Settings (IMG_7017 highlight style)
+  const mobileTabs: Array<{ id: MainNav; label: string; badge?: number; icon: React.ReactNode }> = [
+    { id: 'updates', label: navLabels.updates || 'Updates', icon: <CircleDot className="w-5 h-5" /> },
+    { id: 'calls', label: navLabels.calls || 'Calls', icon: <Phone className="w-5 h-5" /> },
+    { id: 'chats', label: navLabels.chats || 'Chats', badge: unreadChatsCount, icon: <MessageSquare className="w-5 h-5" /> },
+    { id: 'settings', label: navLabels.settings || 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
+  ];
+
+  const desktopRailItems: Array<{ id: MainNav; label: string; icon: React.ReactNode }> = [
+    { id: 'chats', label: navLabels.chats || 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
+    { id: 'updates', label: navLabels.updates || 'Updates', icon: <CircleDot className="w-5 h-5" /> },
+    { id: 'calls', label: navLabels.calls || 'Calls', icon: <Phone className="w-5 h-5" /> },
+    { id: 'contacts', label: 'Contacts', icon: <Contact2 className="w-5 h-5" /> },
+    { id: 'settings', label: navLabels.settings || 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
+  ];
+
+  const showMobileChatPane = nav === 'chats' && Boolean(selectedConvId);
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-white dark:bg-[#0B141A] overflow-hidden">
+      {siteConfig.maintenanceMode && !hasAdminAccess && (
+        <div className="px-4 py-2 bg-amber-500 text-[#102A43] text-xs font-semibold text-center shrink-0">
+          {siteConfig.maintenanceMessage || `${siteConfig.appName} is currently in scheduled maintenance mode.`}
+        </div>
+      )}
+      {siteConfig.customBannerText && (
+        <div
+          style={{ backgroundColor: siteConfig.accentColor }}
+          className="px-4 py-1.5 text-white text-xs font-medium text-center shrink-0"
+        >
+          {siteConfig.customBannerText}
+        </div>
+      )}
+      {liveBanner && (
+        <div className="px-4 py-2 bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Megaphone className="w-4 h-4 shrink-0" />
+            <span className="font-semibold truncate">{liveBanner.title}:</span>
+            <span className="truncate">{liveBanner.body}</span>
+          </div>
+          <button type="button" onClick={() => setLiveBanner(null)}>
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+      {pendingInvite && pendingInvite.number !== profile.privateNumber && (
+        <div className="px-4 py-2 bg-[#EAF7FC] dark:bg-[#16324F] border-b border-[#87CEEB]/30 text-[#102A43] dark:text-white text-xs flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
+            <span className="truncate">
+              Invite from <strong>{pendingInvite.refName || 'a friend'}</strong> (
+              <span className="font-mono-tabular">{formatPrivateNumber(pendingInvite.number)}</span>)
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={connectingInvite}
+              onClick={async () => {
+                setConnectingInvite(true);
+                try {
+                  const inviter = await lookupUserByNumberApi(pendingInvite.number);
+                  if (!inviter) {
+                    setLiveBanner({
+                      title: 'Invite Unavailable',
+                      body: `No active account found for ${formatPrivateNumber(pendingInvite.number)}.`,
+                    });
+                  } else {
+                    const cid = await createOrOpenDirectChatApi(inviter.uid);
+                    await refreshWorkspaceData();
+                    setSelectedConvId(cid);
+                    setNav('chats');
+                  }
+                  setPendingInvite(null);
+                  try {
+                    sessionStorage.removeItem('meetyou_pending_invite');
+                  } catch {
+                    // ignore
+                  }
+                } catch (err) {
+                  setLiveBanner({
+                    title: 'Unable to Connect',
+                    body: err instanceof Error ? err.message : 'Please try entering the number in New Chat.',
+                  });
+                } finally {
+                  setConnectingInvite(false);
+                }
+              }}
+              className="px-3 py-1 rounded-full bg-[#0284C7] text-white text-[11px] font-semibold disabled:opacity-60"
+            >
+              {connectingInvite ? 'Opening...' : 'Open Chat'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPendingInvite(null);
+                try {
+                  sessionStorage.removeItem('meetyou_pending_invite');
+                } catch {
+                  // ignore
+                }
+              }}
+              aria-label="Dismiss invite"
+              className="p-1 text-slate-500 hover:text-slate-700 dark:text-slate-300"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Desktop Primary Icon Rail */}
+        <nav
+          aria-label="Primary navigation"
+          className="hidden md:flex flex-col items-center justify-between w-[72px] py-4 bg-[#EAF7FC] dark:bg-[#102A43] border-r border-slate-200 dark:border-slate-800 shrink-0"
+        >
+          <div className="flex flex-col items-center gap-4">
+            <BrandLogo
+              size="sm"
+              showWordmark={false}
+              appName={siteConfig.appName}
+              logoUrl={siteConfig.logoUrl}
+              accentColor={siteConfig.accentColor}
+            />
+            <div className="flex flex-col items-center gap-1.5">
+              {desktopRailItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setNav(item.id)}
+                  title={item.label}
+                  className={`w-12 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                    nav === item.id
+                      ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
+                      : 'text-[#102A43]/75 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-[#16324F]'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="text-[9px] font-semibold leading-none">{item.label}</span>
+                </button>
+              ))}
+              {hasAdminAccess && (
+                <button
+                  type="button"
+                  onClick={() => setNav('admin')}
+                  title={isFounder ? 'Founder God Console' : 'Admin Console'}
+                  className={`w-12 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                    nav === 'admin'
+                      ? 'bg-[#0284C7] text-white'
+                      : 'text-[#0284C7] dark:text-[#87CEEB] hover:bg-white/70 dark:hover:bg-[#16324F]'
+                  }`}
+                >
+                  <ShieldCheck className="w-5 h-5" />
+                  <span className="text-[9px] font-semibold leading-none">God Mode</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowNotifDrawer((v) => !v)}
+              title="Notifications"
+              className="relative w-11 h-11 rounded-xl hover:bg-white/70 dark:hover:bg-[#16324F] text-[#102A43] dark:text-slate-200 flex items-center justify-center"
+            >
+              <Bell className="w-5 h-5" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#0284C7] text-white text-[10px] font-bold flex items-center justify-center">
+                  {unreadNotifCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleDarkMode}
+              title="Toggle theme"
+              className="w-11 h-11 rounded-xl hover:bg-white/70 dark:hover:bg-[#16324F] text-[#102A43] dark:text-slate-200 flex items-center justify-center"
+            >
+              {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </button>
+            <button type="button" onClick={() => setNav('settings')} title={profile.displayName}>
+              <Avatar src={profile.photoURL} name={profile.displayName} size="sm" online />
+            </button>
+          </div>
+        </nav>
+
+        {/* CHATS LIST + PANE (matching IMG_6991) */}
+        {nav === 'chats' && (
+          <>
+            <aside
+              className={`${
+                showMobileChatPane ? 'hidden md:flex' : 'flex'
+              } w-full md:w-[350px] lg:w-[380px] flex-col bg-white dark:bg-[#0B141A] border-r border-slate-200 dark:border-slate-800 shrink-0 h-full`}
+            >
+              {chatFilter === 'archived' || chatFilter === 'locked' ? (
+                /* Dedicated Vault / Archived Subpage Header matching IMG_7019 */
+                <div className="shrink-0 border-b border-slate-200 dark:border-slate-800/80">
+                  <div className="px-4 py-3 flex items-center justify-between gap-2 relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowVaultSubMenu(false);
+                        setChatFilter('all');
+                      }}
+                      aria-label="Back to Chats"
+                      className="w-9 h-9 -ml-1 rounded-full flex items-center justify-center text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#1C2A33]"
+                    >
+                      <ChevronLeft className="w-6 h-6" />
+                    </button>
+                    <h2 className="font-display text-base font-bold text-[#102A43] dark:text-white flex items-center gap-1.5">
+                      {chatFilter === 'locked' && <Lock className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB]" />}
+                      <span>{chatFilter === 'locked' ? 'Locked chats' : 'Archived'}</span>
+                    </h2>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setShowVaultSubMenu((v) => !v)}
+                        aria-label="Folder options"
+                        className="w-9 h-9 rounded-full bg-[#F4F6F8] dark:bg-[#1C2A33] flex items-center justify-center text-[#102A43] dark:text-white"
+                      >
+                        <MoreHorizontal className="w-4.5 h-4.5" />
+                      </button>
+                      {showVaultSubMenu && (
+                        <div className="absolute right-0 top-11 z-30 w-52 bg-white dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-lg p-1.5 space-y-1">
+                          {chatFilter === 'locked' ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowVaultSubMenu(false);
+                                  resetLockModalFields();
+                                  setLockModal({ mode: 'change' });
+                                }}
+                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43]"
+                              >
+                                <KeyRound className="w-4 h-4 text-[#0284C7]" /> Change 4-digit passcode
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowVaultSubMenu(false);
+                                  setLockedVaultUnlocked(false);
+                                  setSelectedConvId('');
+                                  setChatFilter('all');
+                                }}
+                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-amber-600 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-[#102A43]"
+                              >
+                                <Lock className="w-4 h-4" /> Lock & exit folder
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowVaultSubMenu(false);
+                                setChatFilter('all');
+                              }}
+                              className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43]"
+                            >
+                              <ChevronLeft className="w-4 h-4 text-[#0284C7]" /> Back to Active Chats
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="px-6 pb-3 text-center text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {chatFilter === 'locked'
+                      ? 'These chats are hidden from your main list and require your 4-digit passcode.'
+                      : 'These chats stay archived when new messages are received.'}
+                  </div>
+                </div>
+              ) : (
+                /* Top utility bar matching IMG_6991 */
+                <div className="px-4 pt-3 pb-2 space-y-2.5 shrink-0 relative">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setShowChatsMenu((v) => !v)}
+                        aria-label="Chats menu"
+                        className="w-9 h-9 rounded-full bg-[#F4F6F8] dark:bg-[#1C2A33] flex items-center justify-center text-[#102A43] dark:text-white"
+                      >
+                        <MoreHorizontal className="w-4.5 h-4.5" />
+                      </button>
+                      {showChatsMenu && (
+                        <div className="absolute left-0 top-11 z-30 w-52 bg-white dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-lg p-1.5 space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatsMenu(false);
+                              setNav('contacts');
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43]"
+                          >
+                            <Contact2 className="w-4 h-4 text-[#0284C7]" /> Contacts Directory
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleOpenLockedVault}
+                            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43]"
+                          >
+                            <span className="flex items-center gap-2">
+                              <Lock className="w-4 h-4 text-[#0284C7]" /> Locked chats
+                            </span>
+                            {lockedCount > 0 && (
+                              <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded-full bg-[#EAF7FC] dark:bg-[#0C5E7B]/40 text-[#0284C7] dark:text-[#87CEEB]">
+                                {lockedCount}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatsMenu(false);
+                              setChatFilter('archived');
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43]"
+                          >
+                            <span className="flex items-center gap-2">
+                              <Archive className="w-4 h-4 text-[#0284C7]" /> Archived Chats
+                            </span>
+                            {archivedCount > 0 && (
+                              <span className="text-[10px] font-mono-tabular text-slate-400">{archivedCount}</span>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {hasAdminAccess && (
+                        <button
+                          type="button"
+                          onClick={() => setNav('admin')}
+                          title="Founder God Console"
+                          className="md:hidden w-9 h-9 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] flex items-center justify-center"
+                        >
+                          <ShieldCheck className="w-4.5 h-4.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowNotifDrawer((v) => !v)}
+                        title="Notifications"
+                        className="md:hidden relative w-9 h-9 rounded-full bg-[#F4F6F8] dark:bg-[#1C2A33] flex items-center justify-center text-[#102A43] dark:text-white"
+                      >
+                        <Bell className="w-4.5 h-4.5" />
+                        {unreadNotifCount > 0 && (
+                          <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0284C7] text-white text-[10px] font-bold flex items-center justify-center">
+                            {unreadNotifCount}
+                          </span>
+                        )}
+                      </button>
+                      {siteConfig.allowStatusPosting !== false && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenStatusComposerFlag(true);
+                            setNav('updates');
+                          }}
+                          title="Create Status"
+                          className="w-9 h-9 rounded-full bg-[#F4F6F8] dark:bg-[#1C2A33] flex items-center justify-center text-[#102A43] dark:text-white"
+                        >
+                          <Camera className="w-4.5 h-4.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowNewModal(true)}
+                        title="New Chat"
+                        className="w-9 h-9 rounded-full bg-[#0284C7] text-white flex items-center justify-center hover:opacity-95"
+                      >
+                        <Plus className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Large Bold Chats Title */}
+                  <h1 className="font-display text-3xl font-extrabold tracking-tight text-[#102A43] dark:text-white">
+                    Chats
+                  </h1>
+
+                  {/* Search Bar */}
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={sidebarSearch}
+                      onChange={(e) => setSidebarSearch(e.target.value)}
+                      placeholder="Search chats or 10-digit numbers"
+                      className="w-full min-h-[40px] pl-10 pr-3 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#1C2A33] text-sm text-[#102A43] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#87CEEB]"
+                    />
+                  </div>
+
+                  {/* Filter Bar matching IMG_7009 without Groups: All | Unread | Favourites | Custom Lists | + */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'unread', label: 'Unread' },
+                        { id: 'favourites', label: 'Favourites' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setChatFilter(f.id)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
+                          chatFilter === f.id
+                            ? 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/40 text-[#0284C7] dark:text-[#87CEEB]'
+                            : 'bg-[#F4F6F8] dark:bg-[#1C2A33] text-slate-500 dark:text-slate-300'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                    {customLists.map((lst) => (
+                      <button
+                        key={lst.id}
+                        type="button"
+                        onClick={() => setChatFilter(lst.id)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
+                          chatFilter === lst.id
+                            ? 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/40 text-[#0284C7] dark:text-[#87CEEB]'
+                            : 'bg-[#F4F6F8] dark:bg-[#1C2A33] text-slate-500 dark:text-slate-300'
+                        }`}
+                      >
+                        {lst.name}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateListModal(true)}
+                      title="Create list"
+                      className="w-7 h-7 rounded-full bg-[#F4F6F8] dark:bg-[#1C2A33] text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0 hover:bg-[#EAF7FC] hover:text-[#0284C7]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Chat Rows */}
+              <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60 pb-20 md:pb-4">
+                {/* Locked Chats Folder Row (opens separate 4-digit passcode vault page) */}
+                {chatFilter !== 'locked' && chatFilter !== 'archived' && lockedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenLockedVault}
+                    className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F4F6F8] dark:hover:bg-[#1C2A33]/60"
+                  >
+                    <div className="flex items-center gap-4">
+                      <Lock className="w-4.5 h-4.5 text-[#0284C7] dark:text-[#87CEEB]" />
+                      <span className="text-sm font-semibold text-[#102A43] dark:text-slate-200">
+                        Locked chats
+                      </span>
+                    </div>
+                    <span className="text-xs font-mono-tabular font-semibold text-[#0284C7] dark:text-[#87CEEB]">
+                      {lockedCount}
+                    </span>
+                  </button>
+                )}
+
+                {/* Archived Row matching IMG_6991 */}
+                {chatFilter !== 'locked' && chatFilter !== 'archived' && archivedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setChatFilter('archived')}
+                    className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F4F6F8] dark:hover:bg-[#1C2A33]/60"
+                  >
+                    <div className="flex items-center gap-4">
+                      <Archive className="w-4.5 h-4.5 text-slate-400" />
+                      <span className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                        Archived
+                      </span>
+                    </div>
+                    <span className="text-xs font-mono-tabular text-[#0284C7] dark:text-[#87CEEB]">
+                      {archivedCount}
+                    </span>
+                  </button>
+                )}
+
+                {filteredChats.length === 0 ? (
+                  <div className="p-8 text-center space-y-3">
+                    {chatFilter === 'locked' ? (
+                      <>
+                        <Lock className="w-9 h-9 mx-auto text-[#87CEEB]" />
+                        <div className="text-sm font-semibold text-[#102A43] dark:text-white">No locked chats yet</div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Tap and hold any chat or open Contact info → Lock chat to hide it here behind your 4-digit passcode.
+                        </p>
+                      </>
+                    ) : chatFilter === 'archived' ? (
+                      <>
+                        <Archive className="w-9 h-9 mx-auto text-[#87CEEB]" />
+                        <div className="text-sm font-semibold text-[#102A43] dark:text-white">No archived chats</div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Swipe left on any conversation to archive it.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <MessageSquare className="w-9 h-9 mx-auto text-[#87CEEB]" />
+                        <div className="text-sm font-semibold text-[#102A43] dark:text-white">No conversations yet</div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Your 10-digit number is{' '}
+                          <span className="font-mono-tabular font-semibold text-[#0284C7] dark:text-[#87CEEB]">
+                            {formatPrivateNumber(profile.privateNumber)}
+                          </span>
+                          . Enter someone&apos;s 10-digit number to start chatting.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setShowNewModal(true)}
+                          className="px-4 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold"
+                        >
+                          Start a New Chat
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  filteredChats.map((c) => {
+                    const active = selectedConvId === c.convId;
+                    const isSwiped = swipedConvId === c.convId;
+                    const peerOnline = c.peerUid ? onlineUids.has(c.peerUid) : undefined;
+                    const isLastOwn = c.lastMessageSenderId === profile.uid;
+                    const isStickerSnippet = (c.lastMessageText || '').startsWith('Sticker');
+                    return (
+                      <div key={c.convId} className="relative overflow-hidden">
+                        {/* Revealed Swipe-Left Action Strip matching IMG_7009 (More, Delete, Archive) */}
+                        <div className="absolute inset-y-0 right-0 flex items-stretch z-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSwipedConvId('');
+                              setActionSheetChat(c);
+                            }}
+                            className="w-[68px] bg-slate-600 dark:bg-[#2F3B43] text-white flex flex-col items-center justify-center gap-1 text-[11px] font-semibold"
+                          >
+                            <MoreHorizontal className="w-4.5 h-4.5" />
+                            <span>More</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSwipedConvId('');
+                              setConfirmDeleteChat(c);
+                            }}
+                            className="w-[68px] bg-red-500 text-white flex flex-col items-center justify-center gap-1 text-[11px] font-semibold"
+                          >
+                            <Trash2 className="w-4.5 h-4.5" />
+                            <span>Delete</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSwipedConvId('');
+                              void updateChatPrefsApi(c.convId, { archived: !c.archived })
+                                .then(refreshWorkspaceData)
+                                .catch((err) =>
+                                  setLiveBanner({
+                                    title: 'Action Failed',
+                                    body: err instanceof Error ? err.message : 'Unable to update archive status.',
+                                  }),
+                                );
+                            }}
+                            className="w-[72px] bg-[#0284C7] text-white flex flex-col items-center justify-center gap-1 text-[11px] font-semibold"
+                          >
+                            <Archive className="w-4.5 h-4.5" />
+                            <span>{c.archived ? 'Unarchive' : 'Archive'}</span>
+                          </button>
+                        </div>
+
+                        {/* Foreground Sliding Chat Row */}
+                        <div
+                          onTouchStart={(e) => {
+                            const t = e.touches[0];
+                            if (touchRowRef.current.timer) clearTimeout(touchRowRef.current.timer);
+                            const timer = window.setTimeout(() => {
+                              touchRowRef.current.longPressed = true;
+                              setActionSheetChat(c);
+                            }, 500);
+                            touchRowRef.current = {
+                              convId: c.convId,
+                              startX: t.clientX,
+                              startY: t.clientY,
+                              timer,
+                              longPressed: false,
+                            };
+                          }}
+                          onTouchMove={(e) => {
+                            const t = e.touches[0];
+                            const dx = t.clientX - touchRowRef.current.startX;
+                            const dy = t.clientY - touchRowRef.current.startY;
+                            if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+                              if (touchRowRef.current.timer) {
+                                clearTimeout(touchRowRef.current.timer);
+                                touchRowRef.current.timer = null;
+                              }
+                            }
+                            if (dx < -40 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+                              setSwipedConvId(c.convId);
+                            } else if (dx > 28 && isSwiped) {
+                              setSwipedConvId('');
+                            }
+                          }}
+                          onTouchEnd={() => {
+                            if (touchRowRef.current.timer) {
+                              clearTimeout(touchRowRef.current.timer);
+                              touchRowRef.current.timer = null;
+                            }
+                          }}
+                          onTouchCancel={() => {
+                            if (touchRowRef.current.timer) {
+                              clearTimeout(touchRowRef.current.timer);
+                              touchRowRef.current.timer = null;
+                            }
+                            touchRowRef.current.longPressed = false;
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setActionSheetChat(c);
+                          }}
+                          onClick={() => {
+                            if (touchRowRef.current.longPressed) {
+                              touchRowRef.current.longPressed = false;
+                              return;
+                            }
+                            if (isSwiped) {
+                              setSwipedConvId('');
+                              return;
+                            }
+                            openChatWithLockCheck(c);
+                          }}
+                          style={{ transform: isSwiped ? 'translateX(-208px)' : 'translateX(0px)' }}
+                          className={`relative z-10 group flex items-center justify-between gap-3 px-4 py-3 cursor-pointer transition-transform duration-200 ${
+                            active
+                              ? 'bg-[#EAF7FC] dark:bg-[#1C2A33]'
+                              : 'bg-white dark:bg-[#0B141A] hover:bg-[#F4F6F8] dark:hover:bg-[#161F27]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <Avatar src={c.photoURL} name={c.title} size="md" online={peerOnline} />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-display font-bold text-sm text-[#102A43] dark:text-white truncate flex items-center gap-1.5">
+                                  {c.locked && <Lock className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />}
+                                  <span className="truncate">{c.title}</span>
+                                </span>
+                                <span
+                                  className={`text-[11px] font-mono-tabular shrink-0 ${
+                                    (c.unreadCount || 0) > 0
+                                      ? 'text-[#0284C7] dark:text-[#87CEEB] font-semibold'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {formatTimestampTime(c.lastMessageAt)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 mt-0.5">
+                                <span className="text-xs text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
+                                  {isLastOwn &&
+                                    (c.lastMessageStatus === 'read' ? (
+                                      <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
+                                    ) : (
+                                      <Check className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                    ))}
+                                  {isStickerSnippet && <Sticker className="w-3.5 h-3.5 shrink-0" />}
+                                  <span className="truncate">
+                                    {c.locked && !lockedVaultUnlocked
+                                      ? 'Locked chat — tap to unlock'
+                                      : c.lastMessageText || formatPrivateNumber(c.peerNumber) || 'No messages yet'}
+                                  </span>
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {c.muted && <BellOff className="w-3 h-3 text-slate-400" />}
+                                  {c.pinned && <Pin className="w-3 h-3 text-[#0284C7] dark:text-[#87CEEB]" />}
+                                  {(c.unreadCount || 0) > 0 && (
+                                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-[10px] font-bold flex items-center justify-center font-mono-tabular">
+                                      {c.unreadCount}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div
+                            className="flex items-center gap-1 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              title="More actions"
+                              onClick={() => setActionSheetChat(c)}
+                              className="p-1.5 rounded-lg opacity-70 group-hover:opacity-100 hover:bg-slate-200/70 dark:hover:bg-[#0B1929] text-slate-500"
+                            >
+                              <MoreHorizontal className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </aside>
+
+            <main className={`${showMobileChatPane ? 'flex' : 'hidden md:flex'} flex-1 h-full min-w-0`}>
+              {selectedConvId ? (
+                <ChatPanel
+                  currentUser={profile}
+                  convId={selectedConvId}
+                  chats={directChats}
+                  contacts={contacts}
+                  blockedUids={blockedUids}
+                  onlineUids={onlineUids}
+                  openInfoInitially={openInfoConvId === selectedConvId}
+                  onConsumedOpenInfo={() => setOpenInfoConvId('')}
+                  onOpenStorageSheet={() => {
+                    setOpenStorageInSettings(true);
+                    setNav('settings');
+                  }}
+                  onOpenAppearanceSheet={() => {
+                    setOpenAppearanceInSettings(true);
+                    setNav('settings');
+                  }}
+                  allowMediaUploads={siteConfig.allowMediaUploads !== false}
+                  allowStickers={siteConfig.allowStickers !== false}
+                  onToggleLockChat={handleRequestToggleLockChat}
+                  onBackMobile={() => setSelectedConvId('')}
+                  onStartCall={startCall}
+                  onSelectConversation={(id) => setSelectedConvId(id)}
+                  onDataChanged={() => void refreshWorkspaceData()}
+                />
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#F4F6F8] dark:bg-[#0B141A]">
+                  <div className="max-w-md space-y-4">
+                    <BrandLogo
+                      size="lg"
+                      className="justify-center"
+                      appName={siteConfig.appName}
+                      logoUrl={siteConfig.logoUrl}
+                      accentColor={siteConfig.accentColor}
+                    />
+                    <h2 className="font-display text-2xl font-bold text-[#102A43] dark:text-white">
+                      {siteConfig.heroTitle || 'Select a conversation to begin'}
+                    </h2>
+                    <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {siteConfig.heroSubtitle}
+                    </p>
+                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 text-xs">
+                      <span className="text-slate-500">Your Private Number:</span>
+                      <span className="font-mono-tabular font-bold text-[#0284C7] dark:text-[#87CEEB]">
+                        {formatPrivateNumber(profile.privateNumber)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-center pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowNewModal(true)}
+                        className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold"
+                      >
+                        Start New Chat
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </main>
+          </>
+        )}
+
+        {nav === 'updates' && (
+          <UpdatesView
+            currentUser={profile}
+            contacts={contacts}
+            announcements={announcements}
+            allowStatusPosting={siteConfig.allowStatusPosting !== false}
+            initialOpenComposer={openStatusComposerFlag}
+            onConsumedInitialComposer={() => setOpenStatusComposerFlag(false)}
+            onProfileUpdated={setProfile}
+            onOpenChat={(convId) => {
+              setSelectedConvId(convId);
+              setNav('chats');
+              void refreshWorkspaceData();
+            }}
+          />
+        )}
+
+        {nav === 'calls' && (
+          <CallsHistoryView
+            currentUser={profile}
+            contacts={contacts}
+            favourites={favourites}
+            initialShowKeypad={openKeypadOnCalls}
+            onConsumeInitialKeypad={() => setOpenKeypadOnCalls(false)}
+            onStartCall={startCall}
+            onDataChanged={() => void refreshWorkspaceData()}
+          />
+        )}
+
+        {nav === 'contacts' && (
+          <ContactsView
+            currentUser={profile}
+            contacts={contacts}
+            favourites={favourites}
+            onlineUids={onlineUids}
+            onOpenChat={(convId) => {
+              setSelectedConvId(convId);
+              setNav('chats');
+            }}
+            onStartCall={startCall}
+            onOpenKeypad={() => {
+              setOpenKeypadOnCalls(true);
+              setNav('calls');
+            }}
+            onDataChanged={() => void refreshWorkspaceData()}
+          />
+        )}
+
+        {nav === 'settings' && (
+          <SettingsView
+            currentUser={profile}
+            siteConfig={siteConfig}
+            contacts={contacts}
+            favourites={favourites}
+            darkMode={darkMode}
+            initialOpenStorage={openStorageInSettings}
+            onConsumedInitialStorage={() => setOpenStorageInSettings(false)}
+            initialOpenAppearance={openAppearanceInSettings}
+            onConsumedInitialAppearance={() => setOpenAppearanceInSettings(false)}
+            onToggleDarkMode={handleToggleDarkMode}
+            onProfileUpdated={setProfile}
+            onOpenContacts={() => setNav('contacts')}
+            onOpenCalls={() => setNav('calls')}
+            onOpenAdmin={hasAdminAccess ? () => setNav('admin') : undefined}
+            onOpenChat={(convId) => {
+              setSelectedConvId(convId);
+              setNav('chats');
+            }}
+            onLoggedOut={() => {
+              setProfile(null);
+              setSelectedConvId('');
+              setChats([]);
+            }}
+          />
+        )}
+
+        {nav === 'admin' && hasAdminAccess && (
+          <AdminDashboard
+            currentUser={profile}
+            siteConfig={siteConfig}
+            onSiteConfigUpdated={setSiteConfig}
+            onUserUpdated={(updated) => {
+              if (updated.uid === profile.uid) setProfile(updated);
+              void refreshWorkspaceData();
+            }}
+            onImpersonated={(impersonatedUser, cfg) => {
+              setSiteConfig(cfg);
+              setProfile(impersonatedUser);
+              setSelectedConvId('');
+              setNav('chats');
+            }}
+          />
+        )}
+      </div>
+
+      {/* Mobile Bottom Tab Bar (Updates, Calls, Chats, Settings — IMG_7017 pill highlight) */}
+      {!showMobileChatPane && (
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden h-17 bg-white/95 dark:bg-[#111B21]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center shrink-0 px-2"
+        >
+          {mobileTabs.map((item) => {
+            const isActive = nav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setNav(item.id)}
+                className={`min-h-[48px] relative flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  isActive ? 'text-[#0284C7] dark:text-[#87CEEB]' : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <div
+                  className={`relative flex items-center justify-center transition-all ${
+                    item.id === 'settings'
+                      ? `w-8 h-8 rounded-full border ${
+                          isActive
+                            ? 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/45 border-[#0284C7]/40 dark:border-[#87CEEB]/50'
+                            : 'border-transparent'
+                        }`
+                      : `px-4 py-1 rounded-full ${
+                          isActive ? 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/45' : ''
+                        }`
+                  }`}
+                >
+                  {item.icon}
+                  {item.badge && item.badge > 0 ? (
+                    <span className="absolute -top-0.5 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-[9px] font-bold flex items-center justify-center font-mono-tabular">
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </div>
+                <span className={`text-[10.5px] ${isActive ? 'font-bold' : 'font-semibold'}`}>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Notifications Drawer */}
+      {showNotifDrawer && (
+        <div className="fixed inset-0 z-40 bg-black/30 flex justify-end" onClick={() => setShowNotifDrawer(false)}>
+          <div
+            className="w-80 bg-white dark:bg-[#102A43] h-full border-l border-slate-200 dark:border-slate-800 flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="h-16 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <span className="font-display font-bold text-sm text-[#102A43] dark:text-white">Notifications</span>
+              <button type="button" onClick={() => setShowNotifDrawer(false)}>
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {notifications.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">All caught up.</div>
+              ) : (
+                notifications.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => {
+                      if (n.id) {
+                        void markNotificationReadApi(n.id)
+                          .then(refreshWorkspaceData)
+                          .catch(() => {});
+                      }
+                      if (n.type === 'message' && n.refId) {
+                        setSelectedConvId(n.refId);
+                        setNav('chats');
+                        setShowNotifDrawer(false);
+                      }
+                    }}
+                    className={`w-full text-left p-4 hover:bg-[#F4F6F8] dark:hover:bg-[#16324F] ${
+                      !n.read ? 'bg-[#EAF7FC]/60 dark:bg-[#16324F]/60' : ''
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[#102A43] dark:text-white">{n.title}</div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">{n.body}</div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* IMG_7008 Chat More / Long-Press Action Sheet */}
+      {actionSheetChat && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
+          onClick={() => setActionSheetChat(null)}
+        >
+          <div
+            className="w-full max-w-md bg-[#F4F6F8] dark:bg-[#1C242A] border border-slate-200 dark:border-white/10 rounded-3xl p-4 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-1">
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar src={actionSheetChat.photoURL} name={actionSheetChat.title} size="md" />
+                <div className="min-w-0">
+                  <div className="font-display font-bold text-base text-[#102A43] dark:text-white truncate">
+                    {actionSheetChat.title}
+                  </div>
+                  {actionSheetChat.peerNumber && (
+                    <div className="text-xs font-mono-tabular text-[#0284C7] dark:text-[#87CEEB]">
+                      {formatPrivateNumber(actionSheetChat.peerNumber)}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionSheetChat(null)}
+                className="w-8 h-8 rounded-full bg-slate-200/70 dark:bg-white/10 flex items-center justify-center text-slate-600 dark:text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-white dark:bg-[#232D35] rounded-2xl divide-y divide-slate-100 dark:divide-white/10 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetChat;
+                  setActionSheetChat(null);
+                  void updateChatPrefsApi(target.convId, { muted: !target.muted })
+                    .then(refreshWorkspaceData)
+                    .catch((err) =>
+                      setLiveBanner({
+                        title: 'Action Failed',
+                        body: err instanceof Error ? err.message : 'Unable to update mute setting.',
+                      }),
+                    );
+                }}
+                className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+              >
+                <span>{actionSheetChat.muted ? 'Unmute' : 'Mute'}</span>
+                <BellOff className="w-4.5 h-4.5 opacity-80" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetChat;
+                  setActionSheetChat(null);
+                  openChatWithLockCheck(target, true);
+                }}
+                className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+              >
+                <span>Contact info</span>
+                <Info className="w-4.5 h-4.5 opacity-80" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetChat;
+                  setActionSheetChat(null);
+                  void handleRequestToggleLockChat(target.convId, Boolean(target.locked), target.title);
+                }}
+                className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+              >
+                <span>{actionSheetChat.locked ? 'Unlock chat' : 'Lock chat'}</span>
+                <Lock className="w-4.5 h-4.5 opacity-80" />
+              </button>
+
+              {actionSheetChat.peerUid && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetUid = actionSheetChat.peerUid!;
+                    setActionSheetChat(null);
+                    void toggleFavouriteApi(targetUid)
+                      .then(refreshWorkspaceData)
+                      .catch((err) =>
+                        setLiveBanner({
+                          title: 'Action Failed',
+                          body: err instanceof Error ? err.message : 'Unable to update favourites.',
+                        }),
+                      );
+                  }}
+                  className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+                >
+                  <span>
+                    {favSet.has(actionSheetChat.peerUid) ? 'Remove from Favourites' : 'Add to Favourites'}
+                  </span>
+                  <Heart
+                    className={`w-4.5 h-4.5 ${
+                      favSet.has(actionSheetChat.peerUid) ? 'text-rose-500 fill-current' : 'opacity-80'
+                    }`}
+                  />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetChat;
+                  setActionSheetChat(null);
+                  setListPickerChat(target);
+                }}
+                className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+              >
+                <span>Add to list</span>
+                <ListPlus className="w-4.5 h-4.5 opacity-80" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetChat;
+                  setActionSheetChat(null);
+                  setConfirmClearChat(target);
+                }}
+                className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+              >
+                <span>Clear chat</span>
+                <XCircle className="w-4.5 h-4.5 opacity-80" />
+              </button>
+            </div>
+
+            <div className="bg-white dark:bg-[#232D35] rounded-2xl divide-y divide-slate-100 dark:divide-white/10 overflow-hidden">
+              {actionSheetChat.peerUid && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = actionSheetChat;
+                      setActionSheetChat(null);
+                      setReportChatUser({ uid: target.peerUid!, name: target.title });
+                    }}
+                    className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+                  >
+                    <span>Report to {siteConfig.appName}</span>
+                    <Flag className="w-4.5 h-4.5 opacity-80" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = actionSheetChat;
+                      const isBlk = blockedUids.has(target.peerUid!);
+                      setActionSheetChat(null);
+                      void (isBlk
+                        ? unblockUserApi(target.peerUid!)
+                        : blockUserApi(target.peerUid!, target.title)
+                      )
+                        .then(refreshWorkspaceData)
+                        .catch((err) =>
+                          setLiveBanner({
+                            title: 'Action Failed',
+                            body: err instanceof Error ? err.message : 'Unable to update block status.',
+                          }),
+                        );
+                    }}
+                    className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+                  >
+                    <span>
+                      {blockedUids.has(actionSheetChat.peerUid) ? 'Unblock' : 'Block'} {actionSheetChat.title}
+                    </span>
+                    <Ban className="w-4.5 h-4.5 opacity-80" />
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetChat;
+                  setActionSheetChat(null);
+                  setConfirmDeleteChat(target);
+                }}
+                className="w-full px-4 py-3 flex items-center justify-between text-sm font-semibold text-red-500 hover:bg-red-500/10"
+              >
+                <span>Delete chat</span>
+                <Trash2 className="w-4.5 h-4.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create Custom Chat List Modal */}
+      {showCreateListModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowCreateListModal(false)}
+        >
+          <form
+            onSubmit={handleCreateCustomList}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">New Chat List</h3>
+              <button type="button" onClick={() => setShowCreateListModal(false)}>
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              autoFocus
+              maxLength={32}
+              value={newListName}
+              onChange={(e) => setNewListName(e.target.value)}
+              placeholder="e.g. Family, Work, VIP"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-700 text-sm"
+            />
+            <button
+              type="submit"
+              className="w-full min-h-[42px] rounded-xl bg-[#0284C7] text-white text-xs font-semibold"
+            >
+              Create List
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Add Chat To Custom List Modal */}
+      {listPickerChat && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setListPickerChat(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">
+                Add {listPickerChat.title} to list
+              </h3>
+              <button type="button" onClick={() => setListPickerChat(null)}>
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
+            {customLists.length === 0 ? (
+              <div className="text-xs text-slate-500 py-3">
+                No custom lists yet. Create one below to organize chats.
+              </div>
+            ) : (
+              <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                {customLists.map((lst) => {
+                  const inList = lst.convIds.includes(listPickerChat.convId);
+                  return (
+                    <button
+                      key={lst.id}
+                      type="button"
+                      onClick={() => void handleToggleChatInList(lst.id, listPickerChat.convId)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] flex items-center justify-between text-xs font-semibold"
+                    >
+                      <span>{lst.name}</span>
+                      <span
+                        className={`w-5 h-5 rounded-full flex items-center justify-center ${
+                          inList ? 'bg-[#0284C7] text-white' : 'border border-slate-400'
+                        }`}
+                      >
+                        {inList && <Check className="w-3 h-3" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setListPickerChat(null);
+                setShowCreateListModal(true);
+              }}
+              className="w-full min-h-[40px] rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold"
+            >
+              + Create New List
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Clear Chat Confirmation Modal */}
+      {confirmClearChat && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setConfirmClearChat(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-5 space-y-4"
+          >
+            <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">
+              Clear chat with {confirmClearChat.title}?
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-300">
+              This removes all messages in this conversation while keeping the chat row in your list.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClearChat(null)}
+                className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmClearChat;
+                  setConfirmClearChat(null);
+                  void clearChatApi(target.convId)
+                    .then(refreshWorkspaceData)
+                    .catch((err) =>
+                      setLiveBanner({
+                        title: 'Clear Chat Failed',
+                        body: err instanceof Error ? err.message : 'Unable to clear chat.',
+                      }),
+                    );
+                }}
+                className="flex-1 min-h-[40px] rounded-xl bg-amber-500 text-white text-xs font-semibold"
+              >
+                Clear Chat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Chat Confirmation Modal */}
+      {confirmDeleteChat && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setConfirmDeleteChat(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-5 space-y-4"
+          >
+            <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">
+              Delete chat with {confirmDeleteChat.title}?
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-300">
+              This removes the chat from your Chats list. You can reopen it anytime using their 10-digit Private Number.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteChat(null)}
+                className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmDeleteChat;
+                  setConfirmDeleteChat(null);
+                  if (selectedConvId === target.convId) setSelectedConvId('');
+                  void deleteChatApi(target.convId)
+                    .then(refreshWorkspaceData)
+                    .catch((err) =>
+                      setLiveBanner({
+                        title: 'Delete Chat Failed',
+                        body: err instanceof Error ? err.message : 'Unable to delete chat.',
+                      }),
+                    );
+                }}
+                className="flex-1 min-h-[40px] rounded-xl bg-red-500 text-white text-xs font-semibold"
+              >
+                Delete Chat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 4-Digit Locked Chats Passcode Creation / Verification Modal */}
+      {lockModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setLockModal(null)}
+        >
+          <form
+            onSubmit={handleSubmitChatLockModal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-3xl p-6 space-y-4 text-center shadow-2xl"
+          >
+            <div className="w-12 h-12 mx-auto rounded-full bg-[#EAF7FC] dark:bg-[#16324F] flex items-center justify-center text-[#0284C7] dark:text-[#87CEEB]">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">
+                {lockModal.mode === 'create'
+                  ? 'Create 4-Digit Lock Code'
+                  : lockModal.mode === 'change'
+                    ? 'Change 4-Digit Lock Code'
+                    : lockModal.mode === 'unlock_chat'
+                      ? 'Unlock Chat'
+                      : 'Open Locked Chats'}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                {lockModal.mode === 'create'
+                  ? 'Create a 4-digit passcode to hide and protect your Locked chats.'
+                  : lockModal.mode === 'change'
+                    ? 'Enter your current 4-digit passcode and choose a new one.'
+                    : lockModal.mode === 'unlock_chat'
+                      ? `Enter your 4-digit passcode to move ${lockModal.title || 'this chat'} back to Chats.`
+                      : 'Enter your 4-digit passcode to view Locked chats.'}
+              </p>
+            </div>
+            {lockPinError && <div className="text-xs text-red-500 font-medium">{lockPinError}</div>}
+
+            {lockModal.mode === 'change' && (
+              <div className="space-y-1 text-left">
+                <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Current 4-digit passcode
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={lockCurrentPin}
+                  onChange={(e) => setLockCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="••••"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-center font-mono-tabular text-lg tracking-[0.5em] text-[#102A43] dark:text-white"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1 text-left">
+              {(lockModal.mode === 'create' || lockModal.mode === 'change') && (
+                <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {lockModal.mode === 'change' ? 'New 4-digit passcode' : '4-digit passcode'}
+                </label>
+              )}
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                autoFocus
+                value={lockPinInput}
+                onChange={(e) => setLockPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="••••"
+                className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-center font-mono-tabular text-xl tracking-[0.55em] text-[#102A43] dark:text-white"
+              />
+            </div>
+
+            {(lockModal.mode === 'create' || lockModal.mode === 'change') && (
+              <div className="space-y-1 text-left">
+                <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Confirm 4-digit passcode
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={lockPinConfirm}
+                  onChange={(e) => setLockPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="••••"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-center font-mono-tabular text-lg tracking-[0.5em] text-[#102A43] dark:text-white"
+                />
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setLockModal(null)}
+                className="flex-1 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={lockSubmitting}
+                className="flex-1 min-h-[42px] rounded-xl bg-[#0284C7] text-white text-xs font-semibold disabled:opacity-60"
+              >
+                {lockSubmitting
+                  ? 'Checking...'
+                  : lockModal.mode === 'create'
+                    ? 'Save & Lock'
+                    : lockModal.mode === 'change'
+                      ? 'Update Code'
+                      : 'Confirm'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {reportChatUser && (
+        <ReportModal
+          open={Boolean(reportChatUser)}
+          reporterId={profile.uid}
+          targetType="user"
+          targetId={reportChatUser.uid}
+          targetLabel={reportChatUser.name}
+          onClose={() => setReportChatUser(null)}
+          onSubmitted={() => {
+            const reportedName = reportChatUser?.name || 'member';
+            setLiveBanner({
+              title: 'Report Submitted',
+              body: `Your report for ${reportedName} has been sent to moderation.`,
+            });
+          }}
+        />
+      )}
+
+      <NewChatModal
+        open={showNewModal}
+        appName={siteConfig.appName}
+        currentUser={profile}
+        contacts={contacts}
+        blockedUids={blockedUids}
+        onClose={() => setShowNewModal(false)}
+        onStartCall={startCall}
+        onOpenConversation={(convId) => {
+          setSelectedConvId(convId);
+          setNav('chats');
+        }}
+        onDataChanged={() => void refreshWorkspaceData()}
+      />
+
+      <CallOverlay
+        currentUser={profile}
+        callSession={activeCall}
+        onCloseCall={() => setActiveCall(null)}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MeetYouApp />
+    </ErrorBoundary>
+  );
+}

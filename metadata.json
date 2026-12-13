@@ -1,0 +1,6 @@
+{
+  "name": "MEET YOU",
+  "description": "MEET YOU — Professional real-time messaging, voice and video calling, and communication platform.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

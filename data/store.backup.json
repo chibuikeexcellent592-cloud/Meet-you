@@ -1,0 +1,372 @@
+{
+  "users": {
+    "u_c44bf74c3eba4b9c": {
+      "uid": "u_c44bf74c3eba4b9c",
+      "displayName": "VerifyAlpha",
+      "username": "verifyalpha",
+      "usernameLower": "verifyalpha",
+      "privateNumber": "5856457740",
+      "bio": "Always private on MEET YOU",
+      "moodNote": "",
+      "photoURL": "",
+      "isOnline": true,
+      "lastSeen": 1797166277707,
+      "verified": false,
+      "role": "user",
+      "accountStatus": "active",
+      "privacy": {
+        "lastSeen": "everyone",
+        "online": "everyone",
+        "photo": "everyone",
+        "about": "everyone",
+        "links": "contacts",
+        "status": "everyone",
+        "readReceipts": true,
+        "groupInvites": "everyone"
+      },
+      "notificationsEnabled": true,
+      "securityNotifications": true,
+      "scamAlert": true,
+      "twoStepEnabled": false,
+      "passkeys": [],
+      "qrToken": "6cef1823f30b7492",
+      "profileLinks": [],
+      "customLists": [],
+      "closeFriendUids": [],
+      "defaultDisappearingSec": 0,
+      "sessions": [
+        {
+          "deviceId": "16724fd6-1fd7-48c6-affd-6a352bac26ab",
+          "label": "Web Browser",
+          "platform": "node",
+          "lastActiveAt": "2026-12-13T12:51:17.707Z"
+        }
+      ],
+      "passwordHash": "",
+      "passwordSalt": "",
+      "createdAt": 1797166277707,
+      "updatedAt": 1797166277752
+    },
+    "u_b04db0cf040c47c8": {
+      "uid": "u_b04db0cf040c47c8",
+      "displayName": "VerifyBeta",
+      "username": "verifybeta",
+      "usernameLower": "verifybeta",
+      "privateNumber": "4453736738",
+      "bio": "Private MEET YOU member",
+      "moodNote": "",
+      "photoURL": "",
+      "isOnline": false,
+      "lastSeen": 1797166277933,
+      "verified": false,
+      "role": "user",
+      "accountStatus": "active",
+      "privacy": {
+        "lastSeen": "everyone",
+        "online": "everyone",
+        "photo": "everyone",
+        "about": "everyone",
+        "links": "contacts",
+        "status": "everyone",
+        "readReceipts": true,
+        "groupInvites": "everyone"
+      },
+      "notificationsEnabled": true,
+      "securityNotifications": true,
+      "scamAlert": true,
+      "twoStepEnabled": false,
+      "passkeys": [],
+      "qrToken": "958e2ae959ca7d2c",
+      "profileLinks": [],
+      "customLists": [],
+      "closeFriendUids": [],
+      "defaultDisappearingSec": 0,
+      "sessions": [
+        {
+          "deviceId": "8188bb1b-5789-43de-bc49-c25f10524140",
+          "label": "Web Browser",
+          "platform": "node",
+          "lastActiveAt": "2026-12-13T12:51:17.844Z"
+        }
+      ],
+      "passwordHash": "3c91485eddbf80aa6ac449a746d007819a56b2de6a600fc70573e4c9ff59b20052d49dbf813c44096c3bf209f7458ae36be9ff92a5b6fef40f8f472e1e0aeabf",
+      "passwordSalt": "e8569a295a466dafe0595ecfa3e82735",
+      "createdAt": 1797166277844,
+      "updatedAt": 1797166277844
+    }
+  },
+  "contacts": {},
+  "favourites": {},
+  "blocked": {},
+  "starred": {},
+  "conversations": {
+    "u_b04db0cf040c47c8__u_c44bf74c3eba4b9c": {
+      "id": "u_b04db0cf040c47c8__u_c44bf74c3eba4b9c",
+      "type": "direct",
+      "createdBy": "u_b04db0cf040c47c8",
+      "e2eeEnabled": true,
+      "memberCount": 2,
+      "lastMessageText": "",
+      "lastMessageSenderId": "",
+      "lastMessageAt": 1797166277856,
+      "status": "active",
+      "createdAt": 1797166277856,
+      "updatedAt": 1797166277856,
+      "members": {
+        "u_b04db0cf040c47c8": {
+          "uid": "u_b04db0cf040c47c8",
+          "displayName": "VerifyBeta",
+          "privateNumber": "4453736738",
+          "photoURL": "",
+          "role": "member",
+          "joinedAt": 1797166277856
+        },
+        "u_c44bf74c3eba4b9c": {
+          "uid": "u_c44bf74c3eba4b9c",
+          "displayName": "VerifyAlpha",
+          "privateNumber": "5856457740",
+          "photoURL": "",
+          "role": "member",
+          "joinedAt": 1797166277856
+        }
+      }
+    }
+  },
+  "chatPrefs": {},
+  "messages": {},
+  "groupInvites": {},
+  "statuses": {
+    "4b7d2c1d-2290-4239-bacf-b0005cdd16d3": {
+      "id": "4b7d2c1d-2290-4239-bacf-b0005cdd16d3",
+      "uid": "u_c44bf74c3eba4b9c",
+      "authorName": "VerifyAlpha",
+      "authorPhoto": "",
+      "type": "video",
+      "bgColor": "#0284C7",
+      "mediaUrl": "/api/media/fa5faf8f-a4a0-45dc-9b9e-d3b0d58e69bb.m4v",
+      "caption": "Fast video",
+      "textStyle": "sans",
+      "closeFriendsOnly": false,
+      "visibility": "everyone",
+      "expiresAt": 1797252677747,
+      "viewCount": 0,
+      "viewers": [],
+      "createdAt": 1797166277747
+    }
+  },
+  "calls": {},
+  "scheduledCalls": {},
+  "stickers": {
+    "stk_hey": {
+      "id": "stk_hey",
+      "name": "HEY!",
+      "packName": "Hi",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Crect%20x%3D%2214%22%20y%3D%2242%22%20width%3D%22192%22%20height%3D%22136%22%20rx%3D%2244%22%20fill%3D%22%230284C7%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23FFFFFF%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23FFFFFF%22%3EHEY!%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_hi": {
+      "id": "stk_hi",
+      "name": "HELLO",
+      "packName": "Hi",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%22110%22%20r%3D%2296%22%20fill%3D%22%230EA5E9%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23FFFFFF%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23FFFFFF%22%3EHELLO%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_onmyway": {
+      "id": "stk_onmyway",
+      "name": "ON MY WAY",
+      "packName": "Hi",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Crect%20x%3D%2214%22%20y%3D%2242%22%20width%3D%22192%22%20height%3D%22136%22%20rx%3D%2244%22%20fill%3D%22%230F766E%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23FFFFFF%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23FFFFFF%22%3EOMW!%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_haha": {
+      "id": "stk_haha",
+      "name": "HAHA!",
+      "packName": "Haha",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%22110%22%20r%3D%2296%22%20fill%3D%22%23F59E0B%22%20stroke%3D%22%23102A43%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23102A43%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23102A43%22%3EHAHA!%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_lol": {
+      "id": "stk_lol",
+      "name": "LMAO",
+      "packName": "Haha",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Crect%20x%3D%2214%22%20y%3D%2242%22%20width%3D%22192%22%20height%3D%22136%22%20rx%3D%2244%22%20fill%3D%22%23FBBF24%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23102A43%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23102A43%22%3ELMAO%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_love": {
+      "id": "stk_love",
+      "name": "LOVE IT",
+      "packName": "Love",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Cpolygon%20points%3D%22110%2C12%20138%2C62%20195%2C52%20178%2C108%20206%2C158%20148%2C168%20110%2C208%2072%2C168%2014%2C158%2042%2C108%2025%2C52%2082%2C62%22%20fill%3D%22%23E11D48%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%228%22%20stroke-linejoin%3D%22round%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23FFFFFF%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23FFFFFF%22%3ELOVE%20IT%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_thanks": {
+      "id": "stk_thanks",
+      "name": "THANKS!",
+      "packName": "Love",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Crect%20x%3D%2214%22%20y%3D%2242%22%20width%3D%22192%22%20height%3D%22136%22%20rx%3D%2244%22%20fill%3D%22%2316A34A%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23FFFFFF%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23FFFFFF%22%3ETHANKS%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_respect": {
+      "id": "stk_respect",
+      "name": "RESPECT",
+      "packName": "Love",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Crect%20x%3D%2214%22%20y%3D%2242%22%20width%3D%22192%22%20height%3D%22136%22%20rx%3D%2244%22%20fill%3D%22%23102A43%22%20stroke%3D%22%2387CEEB%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%2387CEEB%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%2387CEEB%22%3ERESPECT%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_sad": {
+      "id": "stk_sad",
+      "name": "OOF...",
+      "packName": "Sad",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%22110%22%20r%3D%2296%22%20fill%3D%22%23475569%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23FFFFFF%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23FFFFFF%22%3EOOF...%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_wait": {
+      "id": "stk_wait",
+      "name": "HOLD ON",
+      "packName": "Sad",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Crect%20x%3D%2214%22%20y%3D%2242%22%20width%3D%22192%22%20height%3D%22136%22%20rx%3D%2244%22%20fill%3D%22%234338CA%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23FFFFFF%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23FFFFFF%22%3EWAIT%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_fire": {
+      "id": "stk_fire",
+      "name": "100%",
+      "packName": "Wow",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Cpolygon%20points%3D%22110%2C12%20138%2C62%20195%2C52%20178%2C108%20206%2C158%20148%2C168%20110%2C208%2072%2C168%2014%2C158%2042%2C108%2025%2C52%2082%2C62%22%20fill%3D%22%23EA580C%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%228%22%20stroke-linejoin%3D%22round%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%23FFFFFF%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%23FFFFFF%22%3E100%25%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    },
+    "stk_ok": {
+      "id": "stk_ok",
+      "name": "GOT IT",
+      "packName": "Wow",
+      "imageUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20220%20220%22%20width%3D%22220%22%20height%3D%22220%22%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%22110%22%20r%3D%2296%22%20fill%3D%22%23102A43%22%20stroke%3D%22%2387CEEB%22%20stroke-width%3D%2210%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22110%22%20cy%3D%2264%22%20r%3D%2210%22%20fill%3D%22%2387CEEB%22%20opacity%3D%220.22%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22110%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Plus%20Jakarta%20Sans%2C%20Arial%2C%20sans-serif%22%20font-weight%3D%22800%22%20font-size%3D%2230%22%20fill%3D%22%2387CEEB%22%3EGOT%20IT%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "creatorUid": "system",
+      "creatorName": "MEET YOU",
+      "isPublic": true,
+      "isBuiltIn": true,
+      "createdAt": 1700000000000
+    }
+  },
+  "notifications": {},
+  "reports": {},
+  "announcements": {},
+  "auditLogs": [],
+  "activityFeed": [
+    {
+      "id": "e6ea1a11-04c4-4946-a7ae-91aea166f37b",
+      "category": "auth",
+      "actorUid": "u_b04db0cf040c47c8",
+      "actorName": "VerifyBeta",
+      "summary": "New member registered (4453736738)",
+      "targetId": "u_b04db0cf040c47c8",
+      "createdAt": 1797166277844
+    },
+    {
+      "id": "94b3db82-c5a2-4500-8b5b-56432d9fe9ba",
+      "category": "status",
+      "actorUid": "u_c44bf74c3eba4b9c",
+      "actorName": "VerifyAlpha",
+      "summary": "Posted a video status: \"Fast video\"",
+      "targetId": "4b7d2c1d-2290-4239-bacf-b0005cdd16d3",
+      "createdAt": 1797166277747
+    },
+    {
+      "id": "185a5f21-3816-4626-b9cc-f4442d7bc192",
+      "category": "auth",
+      "actorUid": "u_c44bf74c3eba4b9c",
+      "actorName": "VerifyAlpha",
+      "summary": "New member registered (5856457740) [skipped password]",
+      "targetId": "u_c44bf74c3eba4b9c",
+      "createdAt": 1797166277707
+    },
+    {
+      "id": "a7184498-6006-434a-9a6b-f2d6bdd302fd",
+      "category": "auth",
+      "actorUid": "u_b05759316abc4867",
+      "actorName": "SmokeVerify",
+      "summary": "New member registered (8574905540) [skipped password]",
+      "targetId": "u_b05759316abc4867",
+      "createdAt": 1797163693311
+    }
+  ],
+  "founderCredential": null,
+  "siteConfig": {
+    "appName": "MEET YOU",
+    "tagline": "Be Private",
+    "logoUrl": "",
+    "accentColor": "#0284C7",
+    "primarySkyColor": "#87CEEB",
+    "navLabels": {
+      "updates": "Updates",
+      "calls": "Calls",
+      "chats": "Chats",
+      "settings": "Settings"
+    },
+    "heroTitle": "Private messaging engineered for clarity.",
+    "heroSubtitle": "Connect with your free 10-digit Private Number—no mobile number or email required.",
+    "welcomeBullets": [
+      "Get your free 10-digit Private Number. MEET YOU doesn't take your mobile number or email.",
+      "Your Contacts, Text Messages, Images, Videos, and Files stay private and encrypted.",
+      "Your Chats & HD Calls are fully End-to-End encrypted."
+    ],
+    "termsText": "MEET YOU Terms of Use (Effective 2026)\n\n1. 10-Digit Private Number Identity: Your MEET YOU account is anchored to an automatically assigned 10-digit Private Number and your chosen display name. You are responsible for safeguarding your account password, optional 2-step verification PIN, and 4-digit Locked Chats vault code.\n\n2. Permanent Account Persistence: Every registered MEET YOU account and its associated profile settings remain saved permanently on the platform across sessions and server restarts. Accounts are never automatically purged; only an authorized Administrator or the Platform Founder may suspend, edit, delete, or wipe accounts.\n\n3. End-to-End Encryption & Vault Security: Direct 1-to-1 chats support device-level ECDH P-256 + AES-GCM-256 encryption. You acknowledge that locking a chat moves it exclusively into your private 4-digit PIN vault and that losing device keys or passwords without recovery setup may limit local decryption of older ciphertexts.\n\n4. Status Media, Stickers & Worldwide Music: You retain ownership of photos, videos, text overlays, and custom stickers you upload, while granting MEET YOU a limited technical license to stream and deliver them to your permitted audience. Status updates automatically expire after 24 hours unless removed earlier.\n\n5. Acceptable Use & Safety: Do not use MEET YOU for spam, harassment, impersonation, malware, or unlawful distribution. Administrators and the Founder may investigate user reports, pause features, or remove violating content and accounts.",
+    "privacyText": "MEET YOU Privacy Policy (Zero-Phone / Zero-Email Architecture)\n\n1. Minimal Identity Collection: Standard registration requires only your display name and an optional password—MEET YOU never asks for your mobile phone number or email address to register or chat.\n\n2. Strict Number-Only Discovery: Other members cannot browse a public directory or receive unsolicited contact suggestions; they can initiate a new chat only by entering or pasting your exact 10-digit Private Number or opening your direct invite link.\n\n3. Granular Privacy Controls: Under Settings -> Privacy, you control who can see your Last Seen & Online status, Profile Photo, About bio, Status updates, and Read Receipts, and you can enable Disappearing Message Timers or lock individual conversations behind a 4-digit code.\n\n4. Encryption & Media Handling: Uploaded status videos, images, voice notes, and attachments are stored strictly for authenticated delivery and HTTP range streaming. Status stories auto-expire after 24 hours; custom stickers remain in your chosen library.\n\n5. Worldwide Music Discovery: Location-aware music browsing uses only your chosen region/country selector to query public track previews and never shares your exact GPS coordinates or identity with third-party catalogs.\n\n6. Permanent Storage & Founder Governance: Registered accounts and chat history remain persistently stored until deleted by an Administrator or the Platform Founder.",
+    "footerText": "MEET YOU Private Communication Platform",
+    "customBannerText": "",
+    "maintenanceMode": false,
+    "maintenanceMessage": "MEET YOU is undergoing scheduled maintenance.",
+    "allowRegistrations": true,
+    "allowGroupCreation": true,
+    "allowCalls": true,
+    "allowStatusPosting": true,
+    "allowMediaUploads": true,
+    "allowStickers": true,
+    "maxUploadMb": 100,
+    "spamRateLimitPerMin": 60,
+    "updatedBy": "",
+    "updatedAt": 1797137443796
+  }
+}
