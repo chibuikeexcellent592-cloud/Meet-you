@@ -49,6 +49,7 @@ import {
 import {
   addContactApi,
   blockUserApi,
+  createOrOpenDirectChatApi,
   createStickerApi,
   deleteStickerApi,
   fetchConversationDetail,
@@ -56,6 +57,7 @@ import {
   fetchStarredMessages,
   fetchStickersApi,
   fetchUserById,
+  lookupUserByNumberApi,
   patchMessageApi,
   sendMessageApi,
   toggleStarMessageApi,
@@ -196,6 +198,50 @@ function buildSmartQuickReplies(lastMsg: ChatMessage | undefined, text: string, 
   if (lower.endsWith('?')) return ['Yes, sure', 'Give me a minute', 'Let me check'];
   if (/(call|ring|meet|come|reach)/.test(lower)) return ['On my way', 'Call me now', 'Almost there'];
   return ['Okay', 'Sounds good', 'Got it 👍'];
+}
+
+function getDraftStorageKey(uid: string, convId: string): string {
+  return `meetyou_draft_${uid}_${convId}`;
+}
+
+function extractFirstUrl(text: string): string | null {
+  const match = text.match(/https?:\/\/[^\s<>"']+/i);
+  if (!match) return null;
+  return match[0].replace(/[),.;!?]+$/, '');
+}
+
+interface ParsedUrlPreview {
+  url: string;
+  hostname: string;
+  platform: string;
+  inviteNumber?: string;
+  refName?: string;
+}
+
+function parseUrlPreview(rawUrl: string): ParsedUrlPreview | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const hostname = parsed.hostname.replace(/^www\./, '');
+    const inviteDigits = (parsed.searchParams.get('invite') || '').replace(/\D/g, '');
+    const refName = (parsed.searchParams.get('ref') || '').trim().slice(0, 40) || undefined;
+    if (inviteDigits.length === 10) {
+      return {
+        url: rawUrl,
+        hostname,
+        platform: 'MEET YOU Invite',
+        inviteNumber: inviteDigits,
+        refName,
+      };
+    }
+    let platform = hostname;
+    if (hostname.includes('spotify.com')) platform = 'Spotify';
+    else if (hostname.includes('music.apple.com')) platform = 'Apple Music';
+    else if (hostname.includes('soundcloud.com')) platform = 'SoundCloud';
+    else if (hostname.includes('youtube.com') || hostname.includes('youtu.be')) platform = 'YouTube';
+    return { url: rawUrl, hostname, platform };
+  } catch {
+    return null;
+  }
 }
 
 interface ChatPanelProps {
@@ -414,6 +460,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false,
   );
+  const [unreadDividerCount, setUnreadDividerCount] = useState(0);
+  const [floatingUnreadCount, setFloatingUnreadCount] = useState(0);
+  const [joiningInviteMsgId, setJoiningInviteMsgId] = useState<string | null>(null);
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -476,6 +525,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   };
 
   useEffect(() => {
+    const initialUnread = chats.find((c) => c.convId === convId)?.unreadCount || 0;
+    setUnreadDividerCount(initialUnread);
+    setFloatingUnreadCount(0);
     setReplyingTo(null);
     setEditingMsg(null);
     setFocusedMsg(null);
@@ -484,6 +536,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     setShowStickerPicker(false);
     setShowSearch(false);
     setSearchQuery('');
+    try {
+      const savedDraft = localStorage.getItem(getDraftStorageKey(currentUser.uid, convId)) || '';
+      setTextInput(savedDraft);
+    } catch {
+      setTextInput('');
+    }
     setShowInfoDrawer(openInfoInitially);
     if (openInfoInitially) {
       onConsumedOpenInfo?.();
@@ -554,8 +612,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         if (prev.some((m) => m.id === incoming.id)) return prev;
         return [...prev, incoming];
       });
-      if (incoming.senderId !== currentUser.uid && currentUser.privacy?.readReceipts !== false) {
-        void fetchMessagesApi(convId).catch(() => {});
+      if (incoming.senderId !== currentUser.uid) {
+        if (showScrollDown) {
+          setFloatingUnreadCount((c) => c + 1);
+        }
+        if (currentUser.privacy?.readReceipts !== false) {
+          void fetchMessagesApi(convId).catch(() => {});
+        }
       }
     });
 
@@ -801,6 +864,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
 
     setTextInput('');
+    try {
+      localStorage.removeItem(getDraftStorageKey(currentUser.uid, convId));
+      window.dispatchEvent(new CustomEvent('meetyou:draft-changed', { detail: { convId } }));
+    } catch {
+      // ignore
+    }
     notifyTyping(false);
 
     try {
@@ -1407,7 +1476,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           onScroll={(e) => {
             const el = e.currentTarget;
             const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-            setShowScrollDown(distFromBottom > 240);
+            const scrolledUp = distFromBottom > 240;
+            setShowScrollDown(scrolledUp);
+            if (!scrolledUp) setFloatingUnreadCount(0);
           }}
           style={feedInlineStyle}
           className={`flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5 relative ${
@@ -1434,11 +1505,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </button>
           )}
 
-          {visibleMessages.map((m, msgIndex) => {
+          {(() => {
+            const firstUnreadIdx =
+              unreadDividerCount > 0 && visibleMessages.length > 0 && !searchQuery.trim()
+                ? Math.max(0, visibleMessages.length - unreadDividerCount)
+                : -1;
+            return visibleMessages.map((m, msgIndex) => {
             const prevMsg = msgIndex > 0 ? visibleMessages[msgIndex - 1] : null;
             const dayLabel = formatChatDateSeparator(m.createdAt);
             const prevDayLabel = prevMsg ? formatChatDateSeparator(prevMsg.createdAt) : '';
             const showDateHeader = Boolean(dayLabel && dayLabel !== prevDayLabel);
+            const showUnreadBar = firstUnreadIdx >= 0 && msgIndex === firstUnreadIdx && m.senderId !== currentUser.uid;
 
             if (m.type === 'system') {
               return (
@@ -1476,6 +1553,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     <span className="px-3.5 py-1 rounded-full bg-white/95 dark:bg-[#1C2A33]/90 text-[11px] font-semibold text-[#102A43] dark:text-slate-300 shadow-2xs">
                       {dayLabel}
                     </span>
+                  </div>
+                )}
+                {showUnreadBar && (
+                  <div className="flex items-center gap-3 py-1.5 px-2">
+                    <div className="flex-1 h-px bg-[#0284C7]/40 dark:bg-[#87CEEB]/35" />
+                    <span className="px-3 py-0.5 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] text-[10.5px] font-semibold text-[#0284C7] dark:text-[#87CEEB] shadow-2xs">
+                      Unread Messages
+                    </span>
+                    <div className="flex-1 h-px bg-[#0284C7]/40 dark:bg-[#87CEEB]/35" />
                   </div>
                 )}
               <div
@@ -1775,9 +1861,82 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           )}
 
                           {bodyText && m.type !== 'poll' && m.type !== 'event' && (
-                            <p className={`${msgFontCls} whitespace-pre-wrap break-words leading-relaxed`}>
-                              {renderSmartMessageBody(bodyText, isOwn)}
-                            </p>
+                            <>
+                              <p className={`${msgFontCls} whitespace-pre-wrap break-words leading-relaxed`}>
+                                {renderSmartMessageBody(bodyText, isOwn)}
+                              </p>
+                              {(() => {
+                                const firstUrl = extractFirstUrl(bodyText);
+                                const preview = firstUrl ? parseUrlPreview(firstUrl) : null;
+                                if (!preview) return null;
+                                if (preview.inviteNumber) {
+                                  return (
+                                    <div
+                                      className={`mt-2 p-2.5 rounded-xl border flex items-center justify-between gap-2.5 ${
+                                        isOwn
+                                          ? 'bg-white/15 border-white/25 text-white'
+                                          : 'bg-[#EAF7FC] dark:bg-[#16324F] border-[#87CEEB]/40 text-[#102A43] dark:text-white'
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="text-[11px] font-bold truncate">
+                                          {preview.refName ? `${preview.refName} · Invite` : 'MEET YOU Invite'}
+                                        </div>
+                                        <div className="text-[11px] font-mono-tabular opacity-80">
+                                          {formatPrivateNumber(preview.inviteNumber)}
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={joiningInviteMsgId === m.id}
+                                        onClick={async (e) => {
+                                          e.stopPropagation();
+                                          setJoiningInviteMsgId(m.id);
+                                          try {
+                                            const invited = await lookupUserByNumberApi(preview.inviteNumber!);
+                                            if (!invited) {
+                                              setErrorBanner(
+                                                `No active account found for ${formatPrivateNumber(preview.inviteNumber)}.`,
+                                              );
+                                            } else {
+                                              const targetConvId = await createOrOpenDirectChatApi(invited.uid);
+                                              onDataChanged?.();
+                                              onSelectConversation(targetConvId);
+                                            }
+                                          } catch (err) {
+                                            setErrorBanner(err instanceof Error ? err.message : 'Unable to open invite chat.');
+                                          } finally {
+                                            setJoiningInviteMsgId(null);
+                                          }
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold shrink-0 disabled:opacity-60"
+                                      >
+                                        {joiningInviteMsgId === m.id ? 'Opening...' : 'Message'}
+                                      </button>
+                                    </div>
+                                  );
+                                }
+                                return (
+                                  <a
+                                    href={preview.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className={`mt-2 p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs transition-opacity hover:opacity-90 ${
+                                      isOwn
+                                        ? 'bg-white/15 border-white/25 text-white'
+                                        : 'bg-[#F4F6F8] dark:bg-[#162129] border-slate-200 dark:border-slate-700 text-[#102A43] dark:text-slate-100'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-[11px] font-bold truncate">{preview.platform}</div>
+                                      <div className="text-[10.5px] opacity-75 truncate">{preview.hostname}</div>
+                                    </div>
+                                    <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                                  </a>
+                                );
+                              })()}
+                            </>
                           )}
                         </>
                       )}
@@ -1833,17 +1992,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </div>
               </React.Fragment>
             );
-          })}
+          });
+          })()}
           <div ref={messagesEndRef} />
 
           {showScrollDown && (
             <button
               type="button"
-              onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
+              onClick={() => {
+                setFloatingUnreadCount(0);
+                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+              }}
               aria-label="Scroll to latest messages"
-              className="sticky bottom-3 left-full w-9 h-9 rounded-full bg-white dark:bg-[#1C2A33] border border-slate-200/80 dark:border-slate-700 text-[#102A43] dark:text-white shadow-md flex items-center justify-center ml-auto hover:scale-105 transition-transform"
+              className="sticky bottom-3 left-full w-9 h-9 rounded-full bg-white dark:bg-[#1C2A33] border border-slate-200/80 dark:border-slate-700 text-[#102A43] dark:text-white shadow-md flex items-center justify-center ml-auto hover:scale-105 transition-transform relative"
             >
               <ChevronDown className="w-4 h-4" />
+              {floatingUnreadCount > 0 && (
+                <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-[10px] font-bold flex items-center justify-center font-mono-tabular">
+                  {floatingUnreadCount}
+                </span>
+              )}
             </button>
           )}
         </div>
@@ -2011,7 +2179,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   type="text"
                   value={textInput}
                   onChange={(e) => {
-                    setTextInput(e.target.value);
+                    const nextVal = e.target.value;
+                    setTextInput(nextVal);
+                    if (!editingMsg) {
+                      try {
+                        const key = getDraftStorageKey(currentUser.uid, convId);
+                        if (nextVal.trim()) localStorage.setItem(key, nextVal);
+                        else localStorage.removeItem(key);
+                        window.dispatchEvent(new CustomEvent('meetyou:draft-changed', { detail: { convId } }));
+                      } catch {
+                        // ignore
+                      }
+                    }
                     notifyTyping(true);
                     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
                     typingTimerRef.current = window.setTimeout(() => notifyTyping(false), 1800);
@@ -2629,7 +2808,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setInfoSubView('main')}
-                  className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                  className="w-9 h-9 rounded-full text-[#102A43] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
                 >
                   <ChevronLeft className="w-5 h-5" />
                 </button>
@@ -2646,7 +2825,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     className={`py-1.5 rounded-lg text-xs font-semibold capitalize ${
                       infoMediaTab === t
                         ? 'bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB]'
-                        : 'text-slate-500'
+                        : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
                     {t}
@@ -2692,9 +2871,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           key={m.id}
                           href={`${m.mediaUrl}?download=1`}
                           download={m.mediaName || 'doc'}
-                          className="flex items-center gap-3 p-3 rounded-xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 text-xs"
+                          className="flex items-center gap-3 p-3 rounded-xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 text-xs text-[#102A43] dark:text-white"
                         >
-                          <FileText className="w-5 h-5 text-[#0284C7]" />
+                          <FileText className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB]" />
                           <span className="flex-1 truncate font-medium">{m.mediaName || 'Document'}</span>
                           <Download className="w-4 h-4 text-slate-400" />
                         </a>
@@ -2724,7 +2903,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setInfoSubView('main')}
-                  className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                  className="w-9 h-9 rounded-full text-[#102A43] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
                 >
                   <ChevronLeft className="w-5 h-5" />
                 </button>

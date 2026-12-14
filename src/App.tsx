@@ -36,6 +36,7 @@ import {
 import {
   blockUserApi,
   chatLockPinApi,
+  clearAdminReturnToken,
   clearChatApi,
   createOrOpenDirectChatApi,
   deleteChatApi,
@@ -45,9 +46,12 @@ import {
   fetchNotificationsApi,
   fetchSiteConfig,
   fetchUserChats,
+  getAdminReturnSession,
+  getSessionToken,
   logoutAccount,
   lookupUserByNumberApi,
   markNotificationReadApi,
+  restoreAdminReturnSession,
   restoreSession,
   toggleFavouriteApi,
   unblockUserApi,
@@ -211,16 +215,40 @@ function MeetYouApp() {
   });
   const [connectingInvite, setConnectingInvite] = useState(false);
 
+  const [adminReturnSession, setAdminReturnSession] = useState<{ token: string; label: string } | null>(() =>
+    getAdminReturnSession(),
+  );
+  const [returningToAdmin, setReturningToAdmin] = useState(false);
+  const [draftVersion, setDraftVersion] = useState(0);
+
   useEffect(() => {
     const root = document.documentElement;
     if (darkMode) root.classList.add('dark');
     else root.classList.remove('dark');
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', darkMode ? '#0B141A' : '#FFFFFF');
     try {
       localStorage.setItem('meetyou_theme', darkMode ? 'dark' : 'light');
     } catch {
       // ignore
     }
   }, [darkMode]);
+
+  useEffect(() => {
+    const handleDraftChanged = () => setDraftVersion((v) => v + 1);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (profile) setShowNewModal(true);
+      }
+    };
+    window.addEventListener('meetyou:draft-changed', handleDraftChanged);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('meetyou:draft-changed', handleDraftChanged);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profile?.uid]);
 
   useEffect(() => {
     document.title = `${siteConfig.appName} — ${siteConfig.tagline}`;
@@ -728,6 +756,8 @@ function MeetYouApp() {
               } catch {
                 // Ensure local session clears even if offline
               } finally {
+                clearAdminReturnToken();
+                setAdminReturnSession(null);
                 wsClient.disconnect();
                 setProfile(null);
               }
@@ -791,6 +821,46 @@ function MeetYouApp() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-white dark:bg-[#0B141A] overflow-hidden">
+      {adminReturnSession && (
+        <div className="px-4 py-2 bg-[#102A43] dark:bg-[#16324F] border-b border-[#0284C7]/40 text-white text-xs flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-[#87CEEB] shrink-0" />
+            <span className="truncate font-medium">
+              Viewing as <strong>{profile.displayName}</strong>
+              {profile.isOfficialSystemAccount ? ' (Official MEET YOU Account)' : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={returningToAdmin}
+            onClick={async () => {
+              setReturningToAdmin(true);
+              try {
+                const restored = await restoreAdminReturnSession();
+                if (restored) {
+                  setSiteConfig(restored.siteConfig);
+                  setProfile(restored.user);
+                  setSelectedConvId('');
+                  setAdminReturnSession(null);
+                  wsClient.disconnect();
+                  void wsClient.connect(getSessionToken() || undefined);
+                  setNav('admin');
+                }
+              } catch (err) {
+                setLiveBanner({
+                  title: 'Return Failed',
+                  body: err instanceof Error ? err.message : 'Unable to return to Founder Admin.',
+                });
+              } finally {
+                setReturningToAdmin(false);
+              }
+            }}
+            className="px-3 py-1 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-[11px] font-semibold shrink-0 disabled:opacity-60"
+          >
+            {returningToAdmin ? 'Returning...' : `Return to ${adminReturnSession.label}`}
+          </button>
+        </div>
+      )}
       {siteConfig.maintenanceMode && !hasAdminAccess && (
         <div className="px-4 py-2 bg-amber-500 text-[#102A43] text-xs font-semibold text-center shrink-0">
           {siteConfig.maintenanceMessage || `${siteConfig.appName} is currently in scheduled maintenance mode.`}
@@ -1303,6 +1373,14 @@ function MeetYouApp() {
                     const isLastOwn = c.lastMessageSenderId === profile.uid;
                     const isStickerSnippet = (c.lastMessageText || '').startsWith('Sticker');
                     const isDeletedSnippet = c.lastMessageText === 'This message was deleted';
+                    let draftText = '';
+                    if (!active && !(c.locked && !lockedVaultUnlocked) && draftVersion >= 0) {
+                      try {
+                        draftText = (localStorage.getItem(`meetyou_draft_${profile.uid}_${c.convId}`) || '').trim();
+                      } catch {
+                        draftText = '';
+                      }
+                    }
                     return (
                       <div key={c.convId} className="relative overflow-hidden">
                         {/* Revealed Swipe-Left Action Strip matching IMG_7009 (More, Delete, Archive) */}
@@ -1438,28 +1516,37 @@ function MeetYouApp() {
                               </div>
                               <div className="flex items-center justify-between gap-2 mt-0.5">
                                 <span className="text-xs text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
-                                  {isLastOwn &&
-                                    !isDeletedSnippet &&
-                                    (c.lastMessageStatus === 'read' ? (
-                                      <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
-                                    ) : c.lastMessageStatus === 'delivered' ? (
-                                      <CheckCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                    ) : (
-                                      <Check className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                    ))}
-                                  {isDeletedSnippet && !(c.locked && !lockedVaultUnlocked) && (
-                                    <Ban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  {draftText ? (
+                                    <span className="truncate">
+                                      <span className="font-semibold text-amber-600 dark:text-amber-400">Draft: </span>
+                                      {draftText}
+                                    </span>
+                                  ) : (
+                                    <>
+                                      {isLastOwn &&
+                                        !isDeletedSnippet &&
+                                        (c.lastMessageStatus === 'read' ? (
+                                          <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
+                                        ) : c.lastMessageStatus === 'delivered' ? (
+                                          <CheckCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                        ) : (
+                                          <Check className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                        ))}
+                                      {isDeletedSnippet && !(c.locked && !lockedVaultUnlocked) && (
+                                        <Ban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      )}
+                                      {isStickerSnippet && <Sticker className="w-3.5 h-3.5 shrink-0" />}
+                                      <span className={`truncate ${isDeletedSnippet ? 'italic' : ''}`}>
+                                        {c.locked && !lockedVaultUnlocked
+                                          ? 'Locked chat — tap to unlock'
+                                          : isDeletedSnippet
+                                            ? isLastOwn
+                                              ? 'You deleted this message.'
+                                              : 'This message was deleted'
+                                            : c.lastMessageText || formatPrivateNumber(c.peerNumber) || 'No messages yet'}
+                                      </span>
+                                    </>
                                   )}
-                                  {isStickerSnippet && <Sticker className="w-3.5 h-3.5 shrink-0" />}
-                                  <span className={`truncate ${isDeletedSnippet ? 'italic' : ''}`}>
-                                    {c.locked && !lockedVaultUnlocked
-                                      ? 'Locked chat — tap to unlock'
-                                      : isDeletedSnippet
-                                        ? isLastOwn
-                                          ? 'You deleted this message.'
-                                          : 'This message was deleted'
-                                        : c.lastMessageText || formatPrivateNumber(c.peerNumber) || 'No messages yet'}
-                                  </span>
                                 </span>
                                 <div className="flex items-center gap-1 shrink-0">
                                   {c.muted && <BellOff className="w-3 h-3 text-slate-400" />}
@@ -1630,6 +1717,9 @@ function MeetYouApp() {
               setNav('chats');
             }}
             onLoggedOut={() => {
+              clearAdminReturnToken();
+              setAdminReturnSession(null);
+              wsClient.disconnect();
               setProfile(null);
               setSelectedConvId('');
               setChats([]);
@@ -1650,6 +1740,9 @@ function MeetYouApp() {
               setSiteConfig(cfg);
               setProfile(impersonatedUser);
               setSelectedConvId('');
+              setAdminReturnSession(getAdminReturnSession());
+              wsClient.disconnect();
+              void wsClient.connect(getSessionToken() || undefined);
               setNav('chats');
             }}
           />
@@ -1799,6 +1892,27 @@ function MeetYouApp() {
               >
                 <span>{actionSheetChat.muted ? 'Unmute' : 'Mute'}</span>
                 <BellOff className="w-4.5 h-4.5 opacity-80" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetChat;
+                  const nextUnread = (target.unreadCount || 0) > 0 ? 0 : 1;
+                  setActionSheetChat(null);
+                  void updateChatPrefsApi(target.convId, { unreadCount: nextUnread })
+                    .then(refreshWorkspaceData)
+                    .catch((err) =>
+                      setLiveBanner({
+                        title: 'Action Failed',
+                        body: err instanceof Error ? err.message : 'Unable to update unread state.',
+                      }),
+                    );
+                }}
+                className="w-full px-4 py-3 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5"
+              >
+                <span>{(actionSheetChat.unreadCount || 0) > 0 ? 'Mark as read' : 'Mark as unread'}</span>
+                <MessageSquare className="w-4.5 h-4.5 opacity-80" />
               </button>
 
               <button
@@ -1967,7 +2081,7 @@ function MeetYouApp() {
               value={newListName}
               onChange={(e) => setNewListName(e.target.value)}
               placeholder="e.g. Family, Work, VIP"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-700 text-sm"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-700 text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
             />
             <button
               type="submit"
@@ -2010,12 +2124,12 @@ function MeetYouApp() {
                       key={lst.id}
                       type="button"
                       onClick={() => void handleToggleChatInList(lst.id, listPickerChat.convId)}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] flex items-center justify-between text-xs font-semibold"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] text-[#102A43] dark:text-white flex items-center justify-between text-xs font-semibold"
                     >
                       <span>{lst.name}</span>
                       <span
                         className={`w-5 h-5 rounded-full flex items-center justify-center ${
-                          inList ? 'bg-[#0284C7] text-white' : 'border border-slate-400'
+                          inList ? 'bg-[#0284C7] text-white' : 'border border-slate-400 dark:border-slate-500'
                         }`}
                       >
                         {inList && <Check className="w-3 h-3" />}
@@ -2059,7 +2173,7 @@ function MeetYouApp() {
               <button
                 type="button"
                 onClick={() => setConfirmClearChat(null)}
-                className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
               >
                 Cancel
               </button>
@@ -2106,7 +2220,7 @@ function MeetYouApp() {
               <button
                 type="button"
                 onClick={() => setConfirmDeleteChat(null)}
-                className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                className="flex-1 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
               >
                 Cancel
               </button>

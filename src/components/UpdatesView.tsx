@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronUp,
+  Clock,
   Crop,
   Eraser,
   Eye,
@@ -21,6 +22,8 @@ import {
   Pencil,
   Play,
   Plus,
+  Radio,
+  RefreshCw,
   Repeat2,
   Search,
   Send,
@@ -37,9 +40,11 @@ import {
 import {
   createOrOpenDirectChatApi,
   deleteStatusApi,
+  fetchLiveMusicFeedApi,
   fetchStatusesApi,
   fetchStickersApi,
   postStatusApi,
+  refreshLiveMusicFeedApi,
   resolveMusicLinkApi,
   searchWorldwideMusicApi,
   sendMessageApi,
@@ -55,6 +60,7 @@ import {
   formatTimestampTime,
   type Announcement,
   type ContactItem,
+  type LiveMusicFeed,
   type StatusTextOverlay,
   type StatusUpdate,
   type StickerItem,
@@ -193,10 +199,10 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   const [selectedFilter, setSelectedFilter] = useState('Original');
   const [showFilterTray, setShowFilterTray] = useState(false);
 
-  // Worldwide Music & Audio Upload state
+  // Worldwide Music & Live 10-Minute Auto-Updating Feed state
   const [selectedTrack, setSelectedTrack] = useState<WorldwideMusicTrack | null>(null);
   const [showMusicPicker, setShowMusicPicker] = useState(false);
-  const [musicTab, setMusicTab] = useState<'browse' | 'link' | 'upload'>('browse');
+  const [musicTab, setMusicTab] = useState<'live' | 'browse' | 'link' | 'upload'>('live');
   const [musicCountry, setMusicCountry] = useState<string>(() => detectBrowserCountry(currentUser.countryCode));
   const [musicEra, setMusicEra] = useState<'all' | 'latest' | 'classic'>('all');
   const [musicQuery, setMusicQuery] = useState('');
@@ -208,6 +214,13 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   const [previewPlayingId, setPreviewPlayingId] = useState<string>('');
   const pickerAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioUploadRef = useRef<HTMLInputElement | null>(null);
+
+  const [liveMusicFeed, setLiveMusicFeed] = useState<LiveMusicFeed | null>(null);
+  const [liveFeedSyncing, setLiveFeedSyncing] = useState(false);
+  const [liveFeedCountdown, setLiveFeedCountdown] = useState('10:00');
+  const [feedPlayingId, setFeedPlayingId] = useState<string>('');
+  const feedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const autoRefreshingFeedRef = useRef(false);
 
   // Image Text Overlay state
   const [textOverlay, setTextOverlay] = useState<StatusTextOverlay | null>(null);
@@ -260,14 +273,62 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     }
   };
 
+  const handleManualSyncLiveFeed = async () => {
+    if (liveFeedSyncing) return;
+    setLiveFeedSyncing(true);
+    try {
+      const feed = await refreshLiveMusicFeedApi();
+      setLiveMusicFeed(feed);
+      flash('Live global songs synced');
+    } catch {
+      // ignore transient errors
+    } finally {
+      setLiveFeedSyncing(false);
+      autoRefreshingFeedRef.current = false;
+    }
+  };
+
   useEffect(() => {
     void loadStatuses();
     void fetchStickersApi().then(setStickers).catch(() => {});
-    const unsub = wsClient.on('status:new', () => {
+    void fetchLiveMusicFeedApi().then(setLiveMusicFeed).catch(() => {});
+    const unsubStatus = wsClient.on('status:new', () => {
       void loadStatuses();
     });
-    return unsub;
+    const unsubLiveMusic = wsClient.on('music:live-update', (data) => {
+      const feed = data.feed as LiveMusicFeed | undefined;
+      if (feed && Array.isArray(feed.tracks)) {
+        setLiveMusicFeed(feed);
+        autoRefreshingFeedRef.current = false;
+      }
+    });
+    return () => {
+      unsubStatus();
+      unsubLiveMusic();
+    };
   }, [currentUser.uid]);
+
+  useEffect(() => {
+    if (!liveMusicFeed?.nextRefreshAt) return;
+    const tick = () => {
+      const remainingMs = Math.max(0, liveMusicFeed.nextRefreshAt - Date.now());
+      const mins = Math.floor(remainingMs / 60_000);
+      const secs = Math.floor((remainingMs % 60_000) / 1000);
+      setLiveFeedCountdown(`${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`);
+      if (remainingMs <= 0 && !autoRefreshingFeedRef.current) {
+        autoRefreshingFeedRef.current = true;
+        void refreshLiveMusicFeedApi()
+          .then((feed) => setLiveMusicFeed(feed))
+          .catch(() => {})
+          .finally(() => {
+            autoRefreshingFeedRef.current = false;
+          });
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [liveMusicFeed?.nextRefreshAt]);
 
   useEffect(() => {
     setCloseFriendsDraft(currentUser.closeFriendUids || []);
@@ -892,6 +953,123 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
           </div>
         </section>
 
+        {/* Live 10-Minute Auto-Updating Worldwide Music Feed */}
+        <section className="space-y-3">
+          <audio ref={feedAudioRef} onEnded={() => setFeedPlayingId('')} className="hidden" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] flex items-center justify-center shrink-0">
+                <Radio className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#102A43] dark:text-white truncate">
+                    Live Music Updates
+                  </h2>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    Auto 10m
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  All songs worldwide for your status posts
+                  {liveMusicFeed?.regionsSynced?.length
+                    ? ` · Synced ${liveMusicFeed.regionsSynced.join(', ')}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 text-[11px] font-mono-tabular font-semibold text-[#102A43] dark:text-[#87CEEB]">
+                <Clock className="w-3 h-3" />
+                {liveFeedCountdown}
+              </span>
+              <button
+                type="button"
+                disabled={liveFeedSyncing}
+                onClick={() => void handleManualSyncLiveFeed()}
+                className="px-3 py-1.5 rounded-xl bg-[#0284C7] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 hover:opacity-95 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3 h-3 ${liveFeedSyncing ? 'animate-spin' : ''}`} />
+                <span>{liveFeedSyncing ? 'Syncing' : 'Sync'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-stretch gap-3 overflow-x-auto pb-2">
+            {(!liveMusicFeed || liveMusicFeed.tracks.length === 0) ? (
+              <div className="w-full p-5 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+                Loading worldwide music stream...
+              </div>
+            ) : (
+              liveMusicFeed.tracks.slice(0, 24).map((tr) => {
+                const playing = feedPlayingId === tr.id;
+                return (
+                  <div
+                    key={tr.id}
+                    className="w-48 sm:w-52 shrink-0 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 p-3 flex flex-col justify-between gap-2.5 shadow-2xs"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-[#EAF7FC] dark:bg-[#16324F] shrink-0">
+                        {tr.artworkUrl ? (
+                          <img src={tr.artworkUrl} alt={tr.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[#0284C7] dark:text-[#87CEEB]">
+                            <Music className="w-5 h-5" />
+                          </div>
+                        )}
+                        {tr.previewUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const audio = feedAudioRef.current;
+                              if (!audio) return;
+                              if (playing) {
+                                audio.pause();
+                                setFeedPlayingId('');
+                              } else {
+                                audio.src = tr.previewUrl!;
+                                void audio.play().catch(() => {});
+                                setFeedPlayingId(tr.id);
+                              }
+                            }}
+                            aria-label={playing ? 'Pause preview' : 'Play preview'}
+                            className="absolute inset-0 bg-black/35 hover:bg-black/50 text-white flex items-center justify-center transition-colors"
+                          >
+                            {playing ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
+                          </button>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-[#102A43] dark:text-white truncate">{tr.title}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{tr.artist}</div>
+                        <div className="text-[10px] font-mono-tabular text-[#0284C7] dark:text-[#87CEEB] mt-0.5">
+                          {[tr.country, tr.releaseYear].filter(Boolean).join(' · ') || 'Global'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (feedAudioRef.current) feedAudioRef.current.pause();
+                        setFeedPlayingId('');
+                        openComposerMode('image');
+                        setSelectedTrack(tr);
+                      }}
+                      className="w-full py-1.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[11px] font-semibold flex items-center justify-center gap-1 hover:opacity-90"
+                    >
+                      <Music className="w-3 h-3" />
+                      <span>Use in Status</span>
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
         {/* Recent Updates List */}
         <section className="space-y-3">
           <h2 className="font-display text-lg font-bold text-[#102A43] dark:text-white">Recent updates</h2>
@@ -1425,13 +1603,14 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                   </button>
                 </div>
 
-                {/* Mode Tabs: Worldwide Search | Spotify / Link | Upload */}
-                <div className="grid grid-cols-3 gap-1 bg-white/5 p-1 rounded-xl text-[11px] font-semibold">
+                {/* Mode Tabs: Live 10m | Worldwide Search | Spotify / Link | Upload */}
+                <div className="grid grid-cols-4 gap-1 bg-white/5 p-1 rounded-xl text-[11px] font-semibold">
                   {(
                     [
-                      { id: 'browse', label: 'Worldwide' },
-                      { id: 'link', label: 'Spotify / Link' },
-                      { id: 'upload', label: 'Upload Song' },
+                      { id: 'live', label: 'Live 10m' },
+                      { id: 'browse', label: 'All World' },
+                      { id: 'link', label: 'Link' },
+                      { id: 'upload', label: 'Upload' },
                     ] as const
                   ).map((tb) => (
                     <button
@@ -1453,6 +1632,98 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                 {musicPickerError && (
                   <div className="text-[11px] text-red-400 bg-red-500/10 px-2.5 py-1.5 rounded-xl">
                     {musicPickerError}
+                  </div>
+                )}
+
+                {musicTab === 'live' && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-slate-300 bg-white/5 px-2.5 py-1.5 rounded-xl">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                        Auto-uploads worldwide songs every 10m
+                      </span>
+                      <button
+                        type="button"
+                        disabled={liveFeedSyncing}
+                        onClick={() => void handleManualSyncLiveFeed()}
+                        className="text-[#87CEEB] font-semibold inline-flex items-center gap-1 hover:underline"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${liveFeedSyncing ? 'animate-spin' : ''}`} />
+                        <span>{liveFeedCountdown}</span>
+                      </button>
+                    </div>
+
+                    <div className="max-h-56 overflow-y-auto space-y-1 pr-0.5">
+                      {!liveMusicFeed || liveMusicFeed.tracks.length === 0 ? (
+                        <div className="py-6 text-center text-xs text-slate-400">
+                          Syncing live worldwide songs...
+                        </div>
+                      ) : (
+                        liveMusicFeed.tracks.map((tr) => {
+                          const isSelected = selectedTrack?.id === tr.id;
+                          const isPlaying = previewPlayingId === tr.id;
+                          return (
+                            <div
+                              key={tr.id}
+                              className={`flex items-center justify-between gap-2 p-2 rounded-xl transition-colors ${
+                                isSelected ? 'bg-[#0284C7]/40 border border-[#87CEEB]/40' : 'bg-white/5 hover:bg-white/10'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedTrack(tr);
+                                  stopPickerAudio();
+                                  setShowMusicPicker(false);
+                                }}
+                                className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                              >
+                                {tr.artworkUrl ? (
+                                  <img
+                                    src={tr.artworkUrl}
+                                    alt={tr.title}
+                                    className="w-9 h-9 rounded-lg object-cover shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-9 h-9 rounded-lg bg-[#0284C7]/30 flex items-center justify-center shrink-0">
+                                    <Music className="w-4 h-4 text-[#87CEEB]" />
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold text-white truncate">{tr.title}</div>
+                                  <div className="text-[10px] text-slate-300 truncate">
+                                    {tr.artist}
+                                    {tr.country ? ` · ${tr.country}` : ''}
+                                    {tr.releaseYear ? ` • ${tr.releaseYear}` : ''}
+                                  </div>
+                                </div>
+                              </button>
+
+                              {tr.previewUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const audio = pickerAudioRef.current;
+                                    if (!audio) return;
+                                    if (isPlaying) {
+                                      stopPickerAudio();
+                                    } else {
+                                      audio.src = tr.previewUrl!;
+                                      void audio.play().catch(() => {});
+                                      setPreviewPlayingId(tr.id);
+                                    }
+                                  }}
+                                  title={isPlaying ? 'Pause preview' : 'Preview 30s'}
+                                  className="w-7 h-7 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0"
+                                >
+                                  {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1860,7 +2131,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                       <span className="font-semibold text-[#102A43] dark:text-white">{c.displayName}</span>
                       <span
                         className={`w-5 h-5 rounded-full flex items-center justify-center ${
-                          excluded ? 'bg-red-500 text-white' : 'border border-slate-400'
+                          excluded ? 'bg-red-500 text-white' : 'border border-slate-400 dark:border-slate-500'
                         }`}
                       >
                         {excluded && <X className="w-3 h-3" />}
@@ -1920,7 +2191,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                       <span className="font-semibold text-[#102A43] dark:text-white">{c.displayName}</span>
                       <span
                         className={`w-5 h-5 rounded-full flex items-center justify-center ${
-                          isCf ? 'bg-purple-600 text-white' : 'border border-slate-400'
+                          isCf ? 'bg-purple-600 text-white' : 'border border-slate-400 dark:border-slate-500'
                         }`}
                       >
                         {isCf && <Check className="w-3 h-3" />}

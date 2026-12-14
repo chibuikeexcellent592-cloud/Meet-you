@@ -12,6 +12,7 @@ import type {
   Conversation,
   ConversationMember,
   DeviceSession,
+  LiveMusicFeed,
   NotificationItem,
   PrivacySettings,
   ReportRecord,
@@ -87,6 +88,7 @@ export interface StoreSchema {
   activityFeed: ActivityEvent[];
   founderCredential: FounderCredentialRecord | null;
   siteConfig: SiteConfig;
+  liveMusicFeed?: LiveMusicFeed;
 }
 
 export const DEFAULT_PRIVACY: PrivacySettings = {

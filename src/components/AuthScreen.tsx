@@ -921,7 +921,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   Zero-Phone Registration · Permanent Accounts · End-to-End Encrypted
                 </p>
               </div>
-              <button type="button" onClick={() => setLegalModal(null)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#16324F]">
+              <button type="button" onClick={() => setLegalModal(null)} className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#16324F]">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -973,7 +973,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setShowTransferModal(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#16324F]"
+                className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#16324F]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -989,24 +989,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             )}
             <form onSubmit={handleTransferSignIn} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-semibold mb-1">10-Digit Private Number</label>
+                <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1">10-Digit Private Number</label>
                 <input
                   type="text"
                   required
                   value={transferNumber}
                   onChange={(e) => setTransferNumber(e.target.value)}
                   placeholder="e.g. 584 920 1736"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm font-mono-tabular"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm font-mono-tabular text-[#102A43] dark:text-white placeholder:text-slate-400"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Password (if set)</label>
+                <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1">Password (if set)</label>
                 <input
                   type="password"
                   value={transferPassword}
                   onChange={(e) => setTransferPassword(e.target.value)}
                   placeholder="Account password (leave blank if skipped)"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
                 />
               </div>
               {twoStepRequired && (
@@ -1023,7 +1023,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     value={twoStepPin}
                     onChange={(e) => setTwoStepPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="Enter your 6-digit PIN"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#87CEEB] bg-[#EAF7FC]/60 dark:bg-[#0D1B2A] font-mono-tabular text-sm tracking-widest"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#87CEEB] bg-[#EAF7FC]/60 dark:bg-[#0D1B2A] font-mono-tabular text-sm tracking-widest text-[#102A43] dark:text-white placeholder:text-slate-400"
                   />
                 </div>
               )}

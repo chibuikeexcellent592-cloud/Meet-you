@@ -398,7 +398,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAddModal(false)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                className="w-8 h-8 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -412,7 +412,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                 value={dirQuery}
                 onChange={(e) => void handleRunDirectorySearch(e.target.value)}
                 placeholder="Enter exact 10-digit Private Number..."
-                className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-700 font-mono-tabular text-sm"
+                className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-700 font-mono-tabular text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
               />
             </div>
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -513,7 +513,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowMyCardModal(false)}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#16324F]"
               >
                 Close
               </button>

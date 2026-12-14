@@ -3,11 +3,16 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --meetyou-sky: #87CEEB;
     --meetyou-sky-deep: #0284C7;
     --meetyou-navy: #102A43;
     --meetyou-soft: #EAF7FC;
     --meetyou-neutral: #F4F6F8;
+  }
+
+  .dark {
+    color-scheme: dark;
   }
 
   html,

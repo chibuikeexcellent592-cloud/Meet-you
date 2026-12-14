@@ -8,6 +8,7 @@ import type {
   ContactItem,
   Conversation,
   ConversationMember,
+  LiveMusicFeed,
   MessageType,
   NotificationItem,
   ReportRecord,
@@ -31,6 +32,47 @@ export function setSessionToken(token: string | null): void {
 
 export function getSessionToken(): string | null {
   return memorySessionToken;
+}
+
+const ADMIN_RETURN_KEY = 'meetyou_admin_return_token';
+const ADMIN_RETURN_LABEL_KEY = 'meetyou_admin_return_label';
+
+export function saveAdminReturnToken(token: string, label = 'Founder Admin'): void {
+  try {
+    sessionStorage.setItem(ADMIN_RETURN_KEY, token);
+    sessionStorage.setItem(ADMIN_RETURN_LABEL_KEY, label);
+  } catch {
+    // ignore storage restriction
+  }
+}
+
+export function getAdminReturnSession(): { token: string; label: string } | null {
+  try {
+    const token = sessionStorage.getItem(ADMIN_RETURN_KEY);
+    if (!token) return null;
+    const label = sessionStorage.getItem(ADMIN_RETURN_LABEL_KEY) || 'Founder Admin';
+    return { token, label };
+  } catch {
+    return null;
+  }
+}
+
+export function clearAdminReturnToken(): void {
+  try {
+    sessionStorage.removeItem(ADMIN_RETURN_KEY);
+    sessionStorage.removeItem(ADMIN_RETURN_LABEL_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function restoreAdminReturnSession(): Promise<{ user: UserProfile; siteConfig: SiteConfig } | null> {
+  const saved = getAdminReturnSession();
+  if (!saved) return null;
+  setSessionToken(saved.token);
+  const res = await apiFetch<{ user: UserProfile; siteConfig: SiteConfig }>('/api/auth/me');
+  clearAdminReturnToken();
+  return res;
 }
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
@@ -576,6 +618,14 @@ export async function resolveMusicLinkApi(url: string): Promise<WorldwideMusicTr
   return res.track;
 }
 
+export async function fetchLiveMusicFeedApi(): Promise<LiveMusicFeed> {
+  return apiFetch<LiveMusicFeed>('/api/music/live-feed');
+}
+
+export async function refreshLiveMusicFeedApi(): Promise<LiveMusicFeed> {
+  return apiFetch<LiveMusicFeed>('/api/music/live-feed/refresh', { method: 'POST' });
+}
+
 // --- Calls ---
 export async function fetchCallsApi(): Promise<CallRecord[]> {
   const res = await apiFetch<{ calls: CallRecord[] }>('/api/calls');
@@ -729,10 +779,12 @@ export async function adminImpersonateUser(uid: string): Promise<{
   user: UserProfile;
   siteConfig: SiteConfig;
 }> {
+  const prevToken = getSessionToken();
   const res = await apiFetch<{ token: string; user: UserProfile; siteConfig: SiteConfig }>(
     `/api/admin/impersonate/${encodeURIComponent(uid)}`,
     { method: 'POST' },
   );
+  if (prevToken) saveAdminReturnToken(prevToken, 'Founder Admin');
   setSessionToken(res.token);
   return res;
 }
@@ -846,5 +898,48 @@ export async function adminBulkVerifyUsersApi(verified: boolean): Promise<{ upda
 export async function adminPurgeExpiredStatusesApi(): Promise<{ removed: number }> {
   return apiFetch('/api/admin/statuses/purge-expired', {
     method: 'POST',
+  });
+}
+
+export interface AdminOfficialAccountSummary {
+  account: UserProfile;
+  totalDirectChats: number;
+  activeRecipientCount: number;
+  recentDispatches: Array<{
+    id: string;
+    convId: string;
+    text: string;
+    recipientName: string;
+    createdAt?: number | null;
+  }>;
+}
+
+export async function adminGetOfficialAccountApi(): Promise<AdminOfficialAccountSummary> {
+  return apiFetch<AdminOfficialAccountSummary>('/api/admin/official-account');
+}
+
+export async function adminEnterOfficialAccountApi(): Promise<{
+  token: string;
+  user: UserProfile;
+  siteConfig: SiteConfig;
+}> {
+  const prevToken = getSessionToken();
+  const res = await apiFetch<{ token: string; user: UserProfile; siteConfig: SiteConfig }>(
+    '/api/admin/official-account/enter',
+    { method: 'POST' },
+  );
+  if (prevToken) saveAdminReturnToken(prevToken, 'Founder Admin');
+  setSessionToken(res.token);
+  return res;
+}
+
+export async function adminOfficialMessageAllApi(payload: {
+  text: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video';
+}): Promise<{ ok: boolean; deliveredCount: number; totalUsers: number; messageText: string }> {
+  return apiFetch('/api/admin/official-account/message-all', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }

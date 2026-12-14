@@ -53,6 +53,7 @@ export interface UserProfile {
   isOnline?: boolean;
   lastSeen?: number | null;
   verified: boolean;
+  isOfficialSystemAccount?: boolean;
   role: UserRole;
   accountStatus: AccountStatus;
   e2eePublicKey?: string;
@@ -309,7 +310,15 @@ export interface WorldwideMusicTrack {
   artworkUrl?: string;
   previewUrl?: string;
   sourceUrl?: string;
-  provider?: 'itunes' | 'spotify' | 'apple_music' | 'soundcloud' | 'upload' | 'catalog';
+  provider?: 'itunes' | 'deezer' | 'spotify' | 'apple_music' | 'soundcloud' | 'upload' | 'catalog';
+}
+
+export interface LiveMusicFeed {
+  tracks: WorldwideMusicTrack[];
+  lastUpdatedAt: number;
+  nextRefreshAt: number;
+  cycleCount: number;
+  regionsSynced: string[];
 }
 
 export interface StatusUpdate {

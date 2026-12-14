@@ -48,11 +48,14 @@ import {
   adminDeleteMessage,
   adminDeleteStatus,
   adminDeleteUserApi,
+  adminEnterOfficialAccountApi,
   adminExportBackupApi,
   adminFetchConversationMessages,
+  adminGetOfficialAccountApi,
   adminImpersonateUser,
   adminInjectMessage,
   adminInspectUser,
+  adminOfficialMessageAllApi,
   adminPurgeExpiredStatusesApi,
   adminSaveSiteConfigApi,
   adminUpdateConversationApi,
@@ -62,6 +65,7 @@ import {
   createStickerApi,
   deleteStickerApi,
   fetchAdminOverview,
+  type AdminOfficialAccountSummary,
   type AdminUserInspection,
 } from '../lib/apiClient';
 import { uploadMediaFile } from '../lib/media';
@@ -270,11 +274,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Report Resolution Notes
   const [reportNotes, setReportNotes] = useState<Record<string, string>>({});
 
-  // Announcement Form
+  // Announcement & Official MEET YOU Account Form
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
   const [annType, setAnnType] = useState<'announcement' | 'maintenance' | 'update'>('announcement');
   const [annTarget, setAnnTarget] = useState<'all' | 'admins' | 'verified'>('all');
+  const [officialSummary, setOfficialSummary] = useState<AdminOfficialAccountSummary | null>(null);
+  const [officialMsgText, setOfficialMsgText] = useState('');
+  const [officialSending, setOfficialSending] = useState(false);
 
   useEffect(() => {
     setCmsDraft(siteConfig);
@@ -289,9 +296,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const [overview, healthRes] = await Promise.all([
+      const [overview, healthRes, officialRes] = await Promise.all([
         fetchAdminOverview(),
         apiFetch<HealthSnapshot>('/api/health').catch(() => null),
+        adminGetOfficialAccountApi().catch(() => null),
       ]);
       setUsers(overview.users);
       setConversations(overview.conversations);
@@ -311,6 +319,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
       if (healthRes) {
         setHealth(healthRes);
+      }
+      if (officialRes) {
+        setOfficialSummary(officialRes);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load administrative records.');
@@ -853,6 +864,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   });
 
+  const handleEnterOfficialAccount = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await adminEnterOfficialAccountApi();
+      wsClient.disconnect();
+      void wsClient.connect(res.token);
+      onImpersonated?.(res.user, res.siteConfig);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to enter official MEET YOU account.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOfficialMessageAll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!officialMsgText.trim()) return;
+    setOfficialSending(true);
+    setError(null);
+    try {
+      const res = await adminOfficialMessageAllApi({ text: officialMsgText.trim() });
+      setOfficialMsgText('');
+      flash(`Official ${siteConfig.appName} DM delivered directly to ${res.deliveredCount} user(s).`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send official message to users.');
+    } finally {
+      setOfficialSending(false);
+    }
+  };
+
   const openReportsCount = reports.filter((r) => r.status === 'open' || r.status === 'reviewing').length;
 
   const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode; badge?: number }> = [
@@ -863,7 +906,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'content', label: 'Statuses, Calls & Stickers', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'website', label: 'Website Editor', icon: <Globe className="w-4 h-4" /> },
     { id: 'moderation', label: 'Safety & Reports', icon: <Flag className="w-4 h-4" />, badge: openReportsCount },
-    { id: 'announcements', label: 'Broadcasts', icon: <Megaphone className="w-4 h-4" /> },
+    { id: 'announcements', label: `Official ${siteConfig.appName} & Notices`, icon: <Megaphone className="w-4 h-4" /> },
     { id: 'logs', label: 'Audit Logs', icon: <FileClock className="w-4 h-4" /> },
   ];
 
@@ -2350,15 +2393,102 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           )}
 
-          {/* BROADCASTS & ANNOUNCEMENTS */}
+          {/* OFFICIAL MEET YOU ACCOUNT & PLATFORM NOTICES */}
           {section === 'announcements' && (
             <div className="space-y-6">
+              {/* Dedicated Admin-Only Official MEET YOU Account Console */}
+              <div className="bg-white dark:bg-[#102A43] border-2 border-[#0284C7]/40 dark:border-[#87CEEB]/30 rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Avatar
+                      src={officialSummary?.account?.photoURL || siteConfig.logoUrl}
+                      name={officialSummary?.account?.displayName || siteConfig.appName}
+                      size="lg"
+                      online
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h2 className="font-display font-bold text-base text-[#102A43] dark:text-white truncate">
+                          {officialSummary?.account?.displayName || siteConfig.appName} (Official Account)
+                        </h2>
+                        <BadgeCheck className="w-4.5 h-4.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
+                      </div>
+                      <div className="text-xs font-mono-tabular text-[#0284C7] dark:text-[#87CEEB]">
+                        1000 000 000 · @meetyou · Admin-Only Access
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Protected system account ({officialSummary?.activeRecipientCount ?? Math.max(0, users.length - 1)} active users, {officialSummary?.totalDirectChats ?? 0} official DM threads). Regular users cannot sign into this account.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleEnterOfficialAccount()}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-bold flex items-center gap-2 hover:opacity-95 shrink-0"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>Enter Official {siteConfig.appName} Account</span>
+                  </button>
+                </div>
+
+                <form onSubmit={handleOfficialMessageAll} className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <label className="block text-xs font-bold text-[#102A43] dark:text-white">
+                    Send Direct Official Chat Message to All Users
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={officialMsgText}
+                    onChange={(e) => setOfficialMsgText(e.target.value)}
+                    placeholder={`Write a verified message from ${siteConfig.appName} to appear in every user's Chats list...`}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Delivers inside verified 1-to-1 chats with unread badge and live notification.
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={officialSending || !officialMsgText.trim()}
+                      className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{officialSending ? 'Sending to All Users...' : `Send as ${siteConfig.appName} ✓`}</span>
+                    </button>
+                  </div>
+                </form>
+
+                {officialSummary && officialSummary.recentDispatches.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Recent Official DMs
+                    </div>
+                    <div className="max-h-36 overflow-y-auto space-y-1">
+                      {officialSummary.recentDispatches.slice(0, 6).map((d) => (
+                        <div
+                          key={d.id}
+                          className="flex items-center justify-between gap-2 text-xs px-3 py-1.5 rounded-lg bg-[#F4F6F8] dark:bg-[#0B1929]"
+                        >
+                          <span className="truncate text-[#102A43] dark:text-slate-200">
+                            <span className="font-semibold text-[#0284C7] dark:text-[#87CEEB]">To {d.recipientName}:</span> {d.text}
+                          </span>
+                          <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                            {formatTimestampShort(d.createdAt)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <form
                 onSubmit={handlePublishAnnouncement}
                 className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4"
               >
                 <h2 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
-                  Broadcast Platform Announcement
+                  Broadcast Platform Notice Banner
                 </h2>
                 <div className="grid sm:grid-cols-2 gap-3">
                   <input
@@ -2367,13 +2497,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={annTitle}
                     onChange={(e) => setAnnTitle(e.target.value)}
                     placeholder="Announcement title"
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
                   />
                   <div className="grid grid-cols-2 gap-2">
                     <select
                       value={annType}
                       onChange={(e) => setAnnType(e.target.value as Announcement['type'])}
-                      className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                      className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
                     >
                       <option value="announcement">Announcement</option>
                       <option value="maintenance">Maintenance</option>
@@ -2382,7 +2512,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <select
                       value={annTarget}
                       onChange={(e) => setAnnTarget(e.target.value as Announcement['targetAudience'])}
-                      className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                      className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
                     >
                       <option value="all">All Users</option>
                       <option value="verified">Verified Users</option>
@@ -2396,14 +2526,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   value={annBody}
                   onChange={(e) => setAnnBody(e.target.value)}
                   placeholder="Write announcement or notice..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
                 />
                 <button
                   type="submit"
                   disabled={saving}
                   className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold"
                 >
-                  {saving ? 'Broadcasting...' : 'Publish & Broadcast Live'}
+                  {saving ? 'Publishing...' : 'Publish Platform Notice'}
                 </button>
               </form>
 
@@ -2904,7 +3034,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditingUser(null)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
                 >
                   Cancel
                 </button>
@@ -3094,7 +3224,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditingConv(null)}
-                  className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
                 >
                   Cancel
                 </button>

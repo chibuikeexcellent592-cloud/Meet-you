@@ -536,7 +536,7 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
               value={callDirQuery}
               onChange={(e) => void openCallDirectory(e.target.value)}
               placeholder="Enter 10-digit Private Number..."
-              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-700 font-mono-tabular text-sm"
+              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-700 font-mono-tabular text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
             />
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
               {callDirQuery.length < 10 ? (
@@ -607,14 +607,14 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
                 <X className="w-4 h-4 text-slate-500" />
               </button>
             </div>
-            {schedError && <div className="p-2.5 rounded-xl bg-red-50 text-red-600 text-xs">{schedError}</div>}
+            {schedError && <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs">{schedError}</div>}
             <form onSubmit={handleCreateScheduledCall} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-semibold mb-1">Contact</label>
+                <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1">Contact</label>
                 <select
                   value={schedPeerUid}
                   onChange={(e) => setSchedPeerUid(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm"
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm text-[#102A43] dark:text-white"
                 >
                   <option value="">Select a contact...</option>
                   {contacts.map((c) => (
@@ -625,35 +625,35 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Title (optional)</label>
+                <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1">Title (optional)</label>
                 <input
                   type="text"
                   value={schedTitle}
                   onChange={(e) => setSchedTitle(e.target.value)}
                   placeholder="Weekly Sync"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Call Type</label>
+                  <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1">Call Type</label>
                   <select
                     value={schedType}
                     onChange={(e) => setSchedType(e.target.value as 'voice' | 'video')}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm text-[#102A43] dark:text-white"
                   >
                     <option value="voice">Voice Call</option>
                     <option value="video">Video Call</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Date &amp; Time</label>
+                  <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1">Date &amp; Time</label>
                   <input
                     type="datetime-local"
                     required
                     value={schedDateTime}
                     onChange={(e) => setSchedDateTime(e.target.value)}
-                    className="w-full min-h-[42px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs"
+                    className="w-full min-h-[42px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs text-[#102A43] dark:text-white"
                   />
                 </div>
               </div>
@@ -704,12 +704,12 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs space-y-1.5">
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Time</span>
-                      <span className="font-mono-tabular">{formatTimestampShort(detailCall.createdAt)}</span>
+                      <span className="text-slate-500 dark:text-slate-400">Time</span>
+                      <span className="font-mono-tabular text-[#102A43] dark:text-white">{formatTimestampShort(detailCall.createdAt)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Duration</span>
-                      <span className="font-mono-tabular">
+                      <span className="text-slate-500 dark:text-slate-400">Duration</span>
+                      <span className="font-mono-tabular text-[#102A43] dark:text-white">
                         {detailCall.durationSec ? formatDuration(detailCall.durationSec) : 'Unanswered'}
                       </span>
                     </div>
@@ -734,7 +734,7 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
                             setActionError(err instanceof Error ? err.message : 'Unable to update favourite.'),
                           )
                       }
-                      className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5"
+                      className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-[#16324F] flex items-center gap-1.5"
                     >
                       <Heart className={`w-4 h-4 ${isFav ? 'text-rose-500 fill-current' : ''}`} />
                       <span>{isFav ? 'Favourited' : 'Favourite'}</span>

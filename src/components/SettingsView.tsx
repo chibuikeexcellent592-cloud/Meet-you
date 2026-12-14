@@ -23,7 +23,6 @@ import {
   Lock,
   LogOut,
   Mail,
-  Megaphone,
   MessageSquare,
   Palette,
   PenLine,
@@ -65,7 +64,6 @@ import {
   removeDeviceSessionApi,
   rotatePrivateNumberApi,
   rotateQrTokenApi,
-  sendMessageApi,
   setTwoStepApi,
   unblockUserApi,
   updateMyProfile,
@@ -194,7 +192,6 @@ type ActiveSubSheet =
   | 'qr'
   | 'mood'
   | 'favourites'
-  | 'broadcast'
   | 'events'
   | 'starred'
   | 'devices'
@@ -248,11 +245,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
     typeof Notification !== 'undefined' ? Notification.permission : 'default',
   );
-
-  // Broadcast composer state
-  const [broadcastSelectedUids, setBroadcastSelectedUids] = useState<string[]>([]);
-  const [broadcastText, setBroadcastText] = useState('');
-  const [sendingBroadcast, setSendingBroadcast] = useState(false);
 
   // Account & Security states (IMG_7011)
   const [accountSection, setAccountSection] = useState<'none' | 'passkeys' | 'password' | 'email' | 'two-step' | 'rotate-num'>('none');
@@ -575,26 +567,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSendBroadcast = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!broadcastText.trim() || broadcastSelectedUids.length === 0) return;
-    setSendingBroadcast(true);
-    try {
-      for (const peerUid of broadcastSelectedUids) {
-        const cid = await createOrOpenDirectChatApi(peerUid);
-        await sendMessageApi(cid, { type: 'text', text: broadcastText.trim() });
-      }
-      setBroadcastText('');
-      setBroadcastSelectedUids([]);
-      setActiveSheet(null);
-      flash(`Broadcast delivered to ${broadcastSelectedUids.length} contact(s).`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Broadcast failed.');
-    } finally {
-      setSendingBroadcast(false);
-    }
-  };
-
   const handleExportAccountData = () => {
     const exportObj = {
       exportedAt: new Date().toISOString(),
@@ -786,12 +758,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       detail: favourites.length ? `${favourites.length}` : undefined,
       icon: <ListChecks className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('favourites'),
-    },
-    {
-      id: 'broadcast',
-      label: 'Broadcast messages',
-      icon: <Megaphone className="w-4.5 h-4.5" />,
-      onClick: () => setActiveSheet('broadcast'),
     },
     {
       id: 'events',
@@ -1550,53 +1516,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ))
                 )}
               </div>
-            )}
-
-            {activeSheet === 'broadcast' && (
-              <form onSubmit={handleSendBroadcast} className="space-y-3.5">
-                <div className="text-xs text-slate-500">Select contacts to send a direct broadcast message:</div>
-                <div className="max-h-40 overflow-y-auto space-y-1.5">
-                  {contacts.length === 0 ? (
-                    <div className="text-xs text-slate-400">Add contacts first to broadcast messages.</div>
-                  ) : (
-                    contacts.map((c) => {
-                      const checked = broadcastSelectedUids.includes(c.contactUid);
-                      return (
-                        <label
-                          key={c.contactUid}
-                          className="flex items-center justify-between p-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs cursor-pointer"
-                        >
-                          <span className="font-medium">{c.displayName}</span>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) =>
-                              setBroadcastSelectedUids((prev) =>
-                                e.target.checked ? [...prev, c.contactUid] : prev.filter((id) => id !== c.contactUid),
-                              )
-                            }
-                          />
-                        </label>
-                      );
-                    })
-                  )}
-                </div>
-                <textarea
-                  rows={3}
-                  required
-                  value={broadcastText}
-                  onChange={(e) => setBroadcastText(e.target.value)}
-                  placeholder="Write your broadcast message..."
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0B1929] text-sm"
-                />
-                <button
-                  type="submit"
-                  disabled={sendingBroadcast || broadcastSelectedUids.length === 0}
-                  className="w-full min-h-[44px] rounded-xl bg-[#0284C7] text-white text-xs font-semibold disabled:opacity-50"
-                >
-                  {sendingBroadcast ? 'Sending...' : `Send to ${broadcastSelectedUids.length} Contact(s)`}
-                </button>
-              </form>
             )}
 
             {activeSheet === 'events' && (
