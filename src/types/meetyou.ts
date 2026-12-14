@@ -87,6 +87,7 @@ export interface ContactItem {
   username?: string;
   privateNumber?: string;
   photoURL?: string;
+  verified?: boolean;
   nickname?: string;
   createdAt?: number | null;
 }
@@ -107,6 +108,7 @@ export interface UserChatPointer {
   photoURL?: string;
   peerUid?: string;
   peerNumber?: string;
+  peerVerified?: boolean;
   lastMessageText?: string;
   lastMessageSenderId?: string;
   lastMessageStatus?: 'sent' | 'delivered' | 'read';
@@ -147,6 +149,7 @@ export interface ConversationMember {
   displayName?: string;
   privateNumber?: string;
   photoURL?: string;
+  verified?: boolean;
   role: 'owner' | 'admin' | 'member';
   inviteCode?: string;
   joinedAt?: number | null;
@@ -314,6 +317,7 @@ export interface StatusUpdate {
   uid: string;
   authorName: string;
   authorPhoto?: string;
+  authorVerified?: boolean;
   type: 'text' | 'image' | 'video';
   text?: string;
   bgColor?: string;
@@ -374,9 +378,11 @@ export interface CallRecord {
   callerId: string;
   callerName?: string;
   callerPhoto?: string;
+  callerVerified?: boolean;
   calleeId: string;
   calleeName?: string;
   calleePhoto?: string;
+  calleeVerified?: boolean;
   convId?: string;
   callType: 'voice' | 'video';
   status: 'ringing' | 'connected' | 'ended' | 'missed' | 'rejected' | 'failed';

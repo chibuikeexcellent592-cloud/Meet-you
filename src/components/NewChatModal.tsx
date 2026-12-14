@@ -7,7 +7,6 @@ import {
   Loader2,
   MessageSquare,
   Phone,
-  ShieldCheck,
   UserPlus,
   Video,
   X,
@@ -18,6 +17,7 @@ import {
   lookupUserByNumberApi,
 } from '../lib/apiClient';
 import { Avatar } from './Avatar';
+import { VerifiedBadge } from './VerifiedBadge';
 import { formatPrivateNumber, type ContactItem, type UserProfile } from '../types/meetyou';
 
 interface NewChatModalProps {
@@ -410,7 +410,7 @@ export const NewChatModal: React.FC<NewChatModalProps> = ({
                 <div className="min-w-0">
                   <div className="text-sm font-bold text-[#102A43] dark:text-white truncate flex items-center gap-1">
                     <span className="truncate">{matchedUser.displayName}</span>
-                    {matchedUser.verified && <ShieldCheck className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />}
+                    <VerifiedBadge verified={matchedUser.verified} size="xs" />
                   </div>
                   <div className="text-[11px] font-mono-tabular text-[#0284C7] dark:text-[#38BDF8]">
                     {formatPrivateNumber(matchedUser.privateNumber)}

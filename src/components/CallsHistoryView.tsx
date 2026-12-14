@@ -25,6 +25,7 @@ import {
 } from '../lib/apiClient';
 import { formatDuration } from '../lib/media';
 import { Avatar } from './Avatar';
+import { VerifiedBadge } from './VerifiedBadge';
 import {
   formatPrivateNumber,
   formatTimestampShort,
@@ -363,6 +364,7 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
                 const peerUid = isOutgoing ? c.calleeId : c.callerId;
                 const peerName = isOutgoing ? c.calleeName || 'Member' : c.callerName || 'Member';
                 const peerPhoto = isOutgoing ? c.calleePhoto : c.callerPhoto;
+                const peerVerified = isOutgoing ? c.calleeVerified : c.callerVerified;
                 const missed = c.status === 'missed' || c.status === 'rejected' || c.status === 'failed';
 
                 return (
@@ -378,11 +380,12 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
                       <Avatar src={peerPhoto} name={peerName} size="md" />
                       <div className="min-w-0">
                         <div
-                          className={`text-sm font-semibold truncate ${
+                          className={`text-sm font-semibold truncate flex items-center gap-1 ${
                             missed ? 'text-red-500 dark:text-red-400' : 'text-[#102A43] dark:text-white'
                           }`}
                         >
-                          {peerName}
+                          <span className="truncate">{peerName}</span>
+                          <VerifiedBadge verified={peerVerified} size="xs" />
                         </div>
                         <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                           {c.callType === 'video' ? (
@@ -550,8 +553,9 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
                   <div className="flex items-center gap-3 min-w-0">
                     <Avatar src={u.photoURL} name={u.displayName} size="sm" online={u.isOnline} />
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#102A43] dark:text-white truncate">
-                        {u.displayName}
+                      <div className="text-sm font-semibold text-[#102A43] dark:text-white truncate flex items-center gap-1">
+                        <span className="truncate">{u.displayName}</span>
+                        <VerifiedBadge verified={u.verified} size="xs" />
                       </div>
                       <div className="text-xs font-mono-tabular text-slate-500">
                         {formatPrivateNumber(u.privateNumber)}

@@ -127,6 +127,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const submitRegistration = async (usePassword: boolean) => {
+    if (loading) return;
     if (siteConfig.allowRegistrations === false) {
       setError('New account registrations are currently paused by administration.');
       return;

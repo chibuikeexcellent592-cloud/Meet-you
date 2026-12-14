@@ -22,6 +22,7 @@ import {
   toggleFavouriteApi,
 } from '../lib/apiClient';
 import { Avatar } from './Avatar';
+import { VerifiedBadge } from './VerifiedBadge';
 import {
   formatPrivateNumber,
   type ContactItem,
@@ -189,8 +190,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
           <div className="flex items-center gap-3.5 min-w-0">
             <Avatar src={currentUser.photoURL} name={currentUser.displayName} size="lg" />
             <div className="min-w-0">
-              <div className="font-display font-bold text-base text-[#102A43] dark:text-white truncate">
-                {currentUser.displayName}
+              <div className="font-display font-bold text-base text-[#102A43] dark:text-white truncate flex items-center gap-1.5">
+                <span className="truncate">{currentUser.displayName}</span>
+                <VerifiedBadge verified={currentUser.verified} size="sm" />
               </div>
               <div className="text-sm font-mono-tabular font-semibold text-[#0284C7] dark:text-[#87CEEB]">
                 {formatPrivateNumber(currentUser.privateNumber)}
@@ -304,8 +306,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   >
                     <Avatar src={c.photoURL} name={c.displayName} size="md" online={isOnline} />
                     <div className="min-w-0">
-                      <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate">
-                        {c.displayName}
+                      <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate flex items-center gap-1">
+                        <span className="truncate">{c.displayName}</span>
+                        <VerifiedBadge verified={c.verified} size="xs" />
                       </div>
                       <div className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 truncate">
                         {formatPrivateNumber(c.privateNumber) || `@${c.username}`}
@@ -429,8 +432,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         <Avatar src={u.photoURL} name={u.displayName} size="sm" online={u.isOnline} />
                         <div className="min-w-0">
-                          <div className="text-sm font-semibold text-[#102A43] dark:text-white truncate">
-                            {u.displayName}
+                          <div className="text-sm font-semibold text-[#102A43] dark:text-white truncate flex items-center gap-1">
+                            <span className="truncate">{u.displayName}</span>
+                            <VerifiedBadge verified={u.verified} size="xs" />
                           </div>
                           <div className="text-xs font-mono-tabular text-slate-500">
                             {formatPrivateNumber(u.privateNumber)}
@@ -482,8 +486,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
           >
             <Avatar src={currentUser.photoURL} name={currentUser.displayName} size="xl" className="mx-auto" />
             <div>
-              <h3 className="font-display font-bold text-lg text-[#102A43] dark:text-white">
-                {currentUser.displayName}
+              <h3 className="font-display font-bold text-lg text-[#102A43] dark:text-white flex items-center justify-center gap-1.5">
+                <span>{currentUser.displayName}</span>
+                <VerifiedBadge verified={currentUser.verified} size="sm" />
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">@{currentUser.username}</p>
             </div>

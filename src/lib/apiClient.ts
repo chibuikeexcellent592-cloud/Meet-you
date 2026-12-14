@@ -33,6 +33,13 @@ export function getSessionToken(): string | null {
   return memorySessionToken;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+function resolveApiUrl(url: string): string {
+  const clean = url.startsWith('/') ? url : `/${url}`;
+  return API_BASE_URL ? `${API_BASE_URL}${clean}` : clean;
+}
+
 export async function apiFetch<T = unknown>(url: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
@@ -43,7 +50,7 @@ export async function apiFetch<T = unknown>(url: string, options: RequestInit = 
     headers.set('Authorization', `Bearer ${memorySessionToken}`);
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(resolveApiUrl(url), {
     ...options,
     headers,
     credentials: 'include',
@@ -58,6 +65,11 @@ export async function apiFetch<T = unknown>(url: string, options: RequestInit = 
   }
 
   if (!res.ok) {
+    if (res.status === 405 && !parsed.error) {
+      throw new Error(
+        'Server rejected POST method (405). Ensure API backend / Cloudflare Worker routing is active for /api/*.',
+      );
+    }
     throw new Error(typeof parsed.error === 'string' ? parsed.error : `Request failed (${res.status})`);
   }
   return parsed as T;
@@ -818,4 +830,21 @@ export async function adminBroadcastApi(payload: {
 
 export async function adminDeleteAnnouncementApi(id: string): Promise<void> {
   await apiFetch(`/api/admin/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function adminExportBackupApi(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/admin/export-backup');
+}
+
+export async function adminBulkVerifyUsersApi(verified: boolean): Promise<{ updated: number }> {
+  return apiFetch('/api/admin/users/bulk-verify', {
+    method: 'POST',
+    body: JSON.stringify({ verified }),
+  });
+}
+
+export async function adminPurgeExpiredStatusesApi(): Promise<{ removed: number }> {
+  return apiFetch('/api/admin/statuses/purge-expired', {
+    method: 'POST',
+  });
 }

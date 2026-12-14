@@ -49,6 +49,7 @@ import {
 import { uploadMediaFile } from '../lib/media';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
+import { VerifiedBadge } from './VerifiedBadge';
 import { ReportModal } from './ReportModal';
 import {
   formatTimestampTime,
@@ -864,8 +865,9 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                   )}
 
                   <div className="relative z-10 flex items-center justify-between gap-1 text-white">
-                    <span className="text-xs font-bold truncate">
-                      {st.uid === currentUser.uid ? 'You' : st.authorName}
+                    <span className="text-xs font-bold truncate flex items-center gap-1 min-w-0">
+                      <span className="truncate">{st.uid === currentUser.uid ? 'You' : st.authorName}</span>
+                      <VerifiedBadge verified={st.uid === currentUser.uid ? currentUser.verified : st.authorVerified} size="xs" />
                     </span>
                     {st.uid === currentUser.uid && (
                       <span className="text-[10px] font-mono-tabular opacity-80 flex items-center gap-0.5">
@@ -941,7 +943,8 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-display font-bold text-sm text-[#102A43] dark:text-white truncate flex items-center gap-1.5">
-                          <span>{st.uid === currentUser.uid ? 'My status' : st.authorName}</span>
+                          <span className="truncate">{st.uid === currentUser.uid ? 'My status' : st.authorName}</span>
+                          <VerifiedBadge verified={st.uid === currentUser.uid ? currentUser.verified : st.authorVerified} size="xs" />
                           {st.resharedFrom && <Repeat2 className="w-3.5 h-3.5 text-[#0284C7]" />}
                         </span>
                         <span className="text-[11px] font-mono-tabular text-slate-400 shrink-0">
@@ -2008,7 +2011,11 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                 <Avatar src={viewingStatus.authorPhoto} name={viewingStatus.authorName} size="sm" />
                 <div className="min-w-0">
                   <div className="font-display font-bold text-sm truncate flex items-center gap-1.5">
-                    <span>{viewingStatus.uid === currentUser.uid ? 'My status' : viewingStatus.authorName}</span>
+                    <span className="truncate">{viewingStatus.uid === currentUser.uid ? 'My status' : viewingStatus.authorName}</span>
+                    <VerifiedBadge
+                      verified={viewingStatus.uid === currentUser.uid ? currentUser.verified : viewingStatus.authorVerified}
+                      size="xs"
+                    />
                     {viewingStatus.closeFriendsOnly && (
                       <span className="px-1.5 py-0.5 rounded-full bg-purple-600 text-[9px] font-bold">Close</span>
                     )}

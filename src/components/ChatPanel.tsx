@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
   ArrowLeft,
   Ban,
   BarChart3,
@@ -10,6 +9,7 @@ import {
   Camera,
   Check,
   CheckCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -79,10 +79,12 @@ import { formatDuration, formatFileSize, uploadMediaFile } from '../lib/media';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
 import { ForwardModal } from './ForwardModal';
+import { LegalModal } from './LegalModal';
 import { MediaViewerModal } from './MediaViewerModal';
 import { ReportModal } from './ReportModal';
 import { StickerCreatorModal } from './StickerCreatorModal';
 import { StickerPicker } from './StickerPicker';
+import { VerifiedBadge } from './VerifiedBadge';
 import { VoiceRecorder } from './VoiceRecorder';
 import {
   formatPrivateNumber,
@@ -91,6 +93,7 @@ import {
   type ContactItem,
   type Conversation,
   type ConversationMember,
+  type SiteConfig,
   type StarredMessage,
   type StickerItem,
   type UserChatPointer,
@@ -125,6 +128,76 @@ function loadLocalConvSettings(convId: string): LocalConvSettings {
   }
 }
 
+const DEFAULT_LEGAL_SITE_CONFIG: SiteConfig = {
+  appName: 'MEET YOU',
+  tagline: 'Be Private',
+  accentColor: '#0284C7',
+  primarySkyColor: '#87CEEB',
+  heroTitle: 'Private messaging engineered for clarity.',
+  heroSubtitle: 'Connect with your free 10-digit Private Number.',
+  welcomeBullets: [
+    "Get your free 10-digit Private Number. MEET YOU doesn't take your mobile number or email.",
+    'Your Contacts, Text Messages, Images, Videos, and Files stay private and encrypted.',
+    'Your Chats & HD Calls are fully End-to-End encrypted.',
+  ],
+  termsText:
+    'MEET YOU Terms of Use: Every registered account and 10-digit Private Number persists permanently unless removed by the Platform Founder or Administrator. Direct 1-to-1 chats support end-to-end encryption.',
+  privacyText:
+    'MEET YOU Privacy Policy: Standard registration uses your display name and optional password—zero mobile phone or email required. Other users can start a chat only with your exact 10-digit Private Number or invite link.',
+  footerText: 'MEET YOU Private Communication Platform',
+  customBannerText: '',
+  maintenanceMode: false,
+  maintenanceMessage: '',
+  allowRegistrations: true,
+  allowGroupCreation: true,
+  allowCalls: true,
+  maxUploadMb: 100,
+  spamRateLimitPerMin: 60,
+};
+
+const WAVEFORM_BARS = [
+  24, 42, 68, 38, 86, 54, 92, 62, 46, 78, 88, 35, 72, 95, 58, 44, 80, 64, 48, 76, 40, 32, 26, 22, 28, 22, 18, 18,
+];
+
+function formatChatDateSeparator(ts?: number | null): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - targetStart) / 86_400_000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function isStandaloneEmojiText(text: string): boolean {
+  const clean = text.trim();
+  if (!clean || clean.length > 16 || /[a-zA-Z0-9]/.test(clean)) return false;
+  try {
+    const stripped = clean.replace(/[\s\uFE0F\u200D]/g, '');
+    if (!stripped) return false;
+    const withoutEmoji = stripped.replace(/\p{Extended_Pictographic}/gu, '');
+    return withoutEmoji.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+function buildSmartQuickReplies(lastMsg: ChatMessage | undefined, text: string, myUid: string): string[] {
+  if (!lastMsg || lastMsg.senderId === myUid || lastMsg.deletedForAll) return [];
+  if (lastMsg.type === 'audio') return ['Heard you!', 'Call me?', 'On my way'];
+  if (lastMsg.type === 'sticker') return ['Haha!', 'Nice one', 'Thanks!'];
+  const lower = text.trim().toLowerCase();
+  if (!lower) return [];
+  if (lower.includes('how far') || lower.includes('how you') || lower.includes('hafa')) {
+    return ['I just dey oo', 'All good boss!', 'Doing great'];
+  }
+  if (lower.endsWith('?')) return ['Yes, sure', 'Give me a minute', 'Let me check'];
+  if (/(call|ring|meet|come|reach)/.test(lower)) return ['On my way', 'Call me now', 'Almost there'];
+  return ['Okay', 'Sounds good', 'Got it 👍'];
+}
+
 interface ChatPanelProps {
   currentUser: UserProfile;
   convId: string;
@@ -132,6 +205,7 @@ interface ChatPanelProps {
   contacts: ContactItem[];
   blockedUids: Set<string>;
   onlineUids: Set<string>;
+  siteConfig?: SiteConfig;
   openInfoInitially?: boolean;
   onConsumedOpenInfo?: () => void;
   onOpenStorageSheet?: () => void;
@@ -145,11 +219,13 @@ interface ChatPanelProps {
   onDataChanged?: () => void;
 }
 
-const VoiceNotePlayer: React.FC<{ url: string; durationSec?: number; isOwn: boolean }> = ({
-  url,
-  durationSec,
-  isOwn,
-}) => {
+const VoiceNotePlayer: React.FC<{
+  url: string;
+  durationSec?: number;
+  isOwn: boolean;
+  senderName?: string;
+  senderPhoto?: string;
+}> = ({ url, durationSec, isOwn, senderName = 'Member', senderPhoto }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -167,8 +243,10 @@ const VoiceNotePlayer: React.FC<{ url: string; durationSec?: number; isOwn: bool
     }
   };
 
+  const activeBars = Math.round((progress / 100) * WAVEFORM_BARS.length);
+
   return (
-    <div className="flex items-center gap-3 min-w-[210px] py-1">
+    <div className="flex items-center gap-2.5 min-w-[235px] sm:min-w-[265px] py-0.5">
       <audio
         ref={audioRef}
         src={url}
@@ -193,36 +271,58 @@ const VoiceNotePlayer: React.FC<{ url: string; durationSec?: number; isOwn: bool
       <button
         type="button"
         onClick={toggle}
+        aria-label={playing ? 'Pause voice note' : 'Play voice note'}
         className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
           isOwn
-            ? 'bg-white text-[#102A43] hover:bg-slate-100'
-            : 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
+            ? 'bg-white/20 text-white hover:bg-white/30'
+            : 'bg-slate-100 dark:bg-[#2A3942] text-slate-700 dark:text-white hover:bg-slate-200 dark:hover:bg-[#32434D]'
         }`}
       >
-        {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+        {playing ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
       </button>
+
       <div className="flex-1 min-w-0 space-y-1">
         <div
-          className={`h-1.5 rounded-full overflow-hidden cursor-pointer ${
-            isOwn ? 'bg-white/30' : 'bg-slate-200 dark:bg-slate-700'
-          }`}
+          className="relative h-7 flex items-center gap-[2px] cursor-pointer"
           onClick={(e) => {
             if (!audioRef.current) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
             const dur = audioRef.current.duration || totalSec || 1;
             audioRef.current.currentTime = pct * dur;
+            setProgress(pct * 100);
           }}
         >
-          <div
-            className={`h-full rounded-full ${isOwn ? 'bg-white' : 'bg-[#0284C7] dark:bg-[#87CEEB]'}`}
-            style={{ width: `${progress}%` }}
+          <span
+            className="absolute top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#38BDF8] shadow-xs pointer-events-none z-10"
+            style={{ left: `calc(${Math.min(96, Math.max(0, progress))}% - 4px)` }}
           />
+          {WAVEFORM_BARS.map((h, idx) => (
+            <span
+              key={idx}
+              className={`flex-1 rounded-full transition-colors ${
+                idx < activeBars
+                  ? isOwn
+                    ? 'bg-white'
+                    : 'bg-[#0284C7] dark:bg-[#38BDF8]'
+                  : isOwn
+                    ? 'bg-white/40'
+                    : 'bg-slate-400/50 dark:bg-slate-500/60'
+              }`}
+              style={{ height: `${Math.max(22, h)}%` }}
+            />
+          ))}
         </div>
-        <div className="flex justify-between text-[11px] font-mono-tabular opacity-80">
+        <div className="flex items-center justify-between text-[10px] font-mono-tabular opacity-80">
           <span>{formatDuration(playing ? currentSec : totalSec)}</span>
-          <span>Voice Note</span>
         </div>
+      </div>
+
+      <div className="relative shrink-0">
+        <Avatar src={senderPhoto} name={senderName} size="sm" />
+        <span className="absolute -bottom-0.5 -left-1 w-4 h-4 rounded-full bg-white dark:bg-[#1F2C34] flex items-center justify-center shadow-xs">
+          <Mic className="w-2.5 h-2.5 text-[#0284C7] dark:text-[#38BDF8]" />
+        </span>
       </div>
     </div>
   );
@@ -235,6 +335,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   contacts,
   blockedUids,
   onlineUids,
+  siteConfig,
   openInfoInitially = false,
   onConsumedOpenInfo,
   onOpenStorageSheet,
@@ -274,6 +375,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [convSettings, setConvSettings] = useState<LocalConvSettings>(() => loadLocalConvSettings(convId));
   const [chatStarred, setChatStarred] = useState<StarredMessage[]>([]);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<'terms' | 'privacy' | null>(null);
+  const [dismissedSmartMsgId, setDismissedSmartMsgId] = useState<string | null>(null);
   const [focusedMsg, setFocusedMsg] = useState<ChatMessage | null>(null);
   const [showMoreReactions, setShowMoreReactions] = useState(false);
   const [swipeOffset, setSwipeOffset] = useState<{ msgId: string; dx: number } | null>(null);
@@ -566,6 +669,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     ? peerProfile?.photoURL || chatPointer?.photoURL
     : conversation?.photoURL || chatPointer?.photoURL;
 
+  const isPeerVerified = isDirect ? Boolean(peerProfile?.verified ?? chatPointer?.peerVerified) : false;
+
   const updateConvSetting = <K extends keyof LocalConvSettings>(key: K, val: LocalConvSettings[K]) => {
     setConvSettings((prev) => {
       const next = { ...prev, [key]: val };
@@ -582,6 +687,52 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     if (m.deletedForAll) return 'This message was deleted';
     if (m.e2ee && decryptedMap[m.id]) return decryptedMap[m.id];
     return m.text || '';
+  };
+
+  const renderSmartMessageBody = (text: string, isOwn: boolean) => {
+    const tokenRegex = /(https?:\/\/[^\s]+|\b[2-9]\d{9}\b)/g;
+    const parts = text.split(tokenRegex);
+    return parts.map((part, idx) => {
+      if (/^https?:\/\/[^\s]+$/i.test(part)) {
+        return (
+          <a
+            key={idx}
+            href={part}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className={`underline break-all font-medium ${
+              isOwn ? 'text-[#E0F2FE]' : 'text-[#0284C7] dark:text-[#38BDF8]'
+            }`}
+          >
+            {part}
+          </a>
+        );
+      }
+      if (/^[2-9]\d{9}$/.test(part)) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void navigator.clipboard?.writeText(part);
+              setCopiedNotice(`Copied Private Number ${formatPrivateNumber(part)}`);
+              setTimeout(() => setCopiedNotice(null), 1800);
+            }}
+            title="Tap to copy 10-digit MEET YOU number"
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md font-mono-tabular text-xs font-semibold underline decoration-dotted ${
+              isOwn
+                ? 'bg-white/20 text-white'
+                : 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/40 text-[#0284C7] dark:text-[#87CEEB]'
+            }`}
+          >
+            {formatPrivateNumber(part)}
+          </button>
+        );
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
   };
 
   const mediaItems = useMemo(
@@ -1096,14 +1247,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   return (
     <div className="flex-1 flex h-full bg-[#F4F6F8] dark:bg-[#0B141A] relative overflow-hidden">
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        {/* Chat Header matching IMG_7023 & IMG_6997 */}
-        <header className="h-16 px-3 sm:px-4 bg-white/95 dark:bg-[#0B141A]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
+        {/* Translucent Floating Chat Header matching IMG_7032 */}
+        <header className="h-16 px-3 sm:px-4 bg-white/85 dark:bg-[#0B141A]/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onBackMobile}
               aria-label="Back to chats"
-              className="md:hidden w-10 h-10 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#1F2C34] flex items-center justify-center text-[#102A43] dark:text-white shrink-0"
+              className="md:hidden w-10 h-10 rounded-full bg-white/90 dark:bg-[#1F2C34] hover:bg-[#F4F6F8] dark:hover:bg-[#2A3942] flex items-center justify-center text-[#102A43] dark:text-white shrink-0 shadow-2xs"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
@@ -1113,7 +1264,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 setInfoSubView('main');
                 setShowInfoDrawer(true);
               }}
-              className="flex items-center gap-2.5 min-w-0 text-left px-2 py-1 rounded-full bg-[#F4F6F8] dark:bg-[#1F2C34] hover:opacity-90 transition-opacity"
+              className="flex items-center gap-2.5 min-w-0 text-left px-2.5 py-1.5 rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 shadow-2xs hover:opacity-95 transition-opacity"
             >
               <Avatar src={headerPhoto} name={headerTitle} size="sm" online={isDirect ? peerOnline : undefined} />
               <div className="min-w-0 pr-2">
@@ -1121,6 +1272,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <span className="font-display font-bold text-sm text-[#102A43] dark:text-white truncate">
                     {headerTitle}
                   </span>
+                  <VerifiedBadge verified={isPeerVerified} size="xs" />
                   {isDirect && safetyNumber && (
                     <Lock className="w-3 h-3 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
                   )}
@@ -1138,9 +1290,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {isDirect && peerProfile && (
-              <div className="flex items-center rounded-full bg-[#F4F6F8] dark:bg-[#1F2C34] p-0.5">
+              <div className="flex items-center rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 p-0.5 shadow-2xs">
                 <button
                   type="button"
                   onClick={() =>
@@ -1151,7 +1303,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     )
                   }
                   title="Video call"
-                  className="w-9 h-9 rounded-full hover:bg-white dark:hover:bg-[#0B141A] text-[#102A43] dark:text-white flex items-center justify-center transition-colors"
+                  className="w-9 h-9 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#0B141A] text-[#102A43] dark:text-white flex items-center justify-center transition-colors"
                 >
                   <Video className="w-4 h-4" />
                 </button>
@@ -1165,7 +1317,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     )
                   }
                   title="Voice call"
-                  className="w-9 h-9 rounded-full hover:bg-white dark:hover:bg-[#0B141A] text-[#102A43] dark:text-white flex items-center justify-center transition-colors"
+                  className="w-9 h-9 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#0B141A] text-[#102A43] dark:text-white flex items-center justify-center transition-colors"
                 >
                   <Phone className="w-4 h-4" />
                 </button>
@@ -1179,7 +1331,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               }}
               title="View user profile"
               aria-label="View user profile"
-              className="w-9 h-9 rounded-full hover:bg-[#EAF7FC] dark:hover:bg-[#1F2C34] text-[#102A43] dark:text-slate-200 flex items-center justify-center transition-colors"
+              className="w-9 h-9 rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 hover:bg-[#EAF7FC] dark:hover:bg-[#2A3942] text-[#102A43] dark:text-slate-200 flex items-center justify-center transition-colors shadow-2xs"
             >
               <Search className="w-4 h-4" />
             </button>
@@ -1273,21 +1425,35 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           {isDirect && (
             <button
               type="button"
-              onClick={() => setShowInfoDrawer(true)}
-              className="block max-w-md mx-auto my-2 px-4 py-2.5 rounded-2xl bg-white/90 dark:bg-[#1C2A33]/90 border border-slate-200/70 dark:border-slate-700/60 text-center text-xs text-amber-700 dark:text-amber-300 shadow-xs"
+              onClick={() => setLegalModalTab('privacy')}
+              className="block max-w-md mx-auto my-2 px-4 py-2.5 rounded-2xl bg-[#FFF6D9]/95 dark:bg-[#1C2A33]/95 border border-amber-200/70 dark:border-slate-700/60 text-center text-xs text-slate-800 dark:text-amber-200 shadow-xs hover:brightness-98 transition-all"
             >
-              <Lock className="w-3.5 h-3.5 inline mr-1.5" />
+              <Lock className="w-3.5 h-3.5 inline mr-1.5 text-slate-700 dark:text-amber-300" />
               Messages and calls are end-to-end encrypted. Only people in this chat can read, listen to, or share them.{' '}
-              <span className="font-semibold underline">Learn more</span>
+              <span className="font-bold underline text-[#102A43] dark:text-[#87CEEB]">Learn more</span>
             </button>
           )}
 
-          {visibleMessages.map((m) => {
+          {visibleMessages.map((m, msgIndex) => {
+            const prevMsg = msgIndex > 0 ? visibleMessages[msgIndex - 1] : null;
+            const dayLabel = formatChatDateSeparator(m.createdAt);
+            const prevDayLabel = prevMsg ? formatChatDateSeparator(prevMsg.createdAt) : '';
+            const showDateHeader = Boolean(dayLabel && dayLabel !== prevDayLabel);
+
             if (m.type === 'system') {
               return (
-                <div key={m.id} className="text-center text-[11px] text-slate-500 dark:text-slate-400 py-1">
-                  <span className="px-3 py-1 rounded-full bg-white/80 dark:bg-[#1C2A33]/80">{m.text}</span>
-                </div>
+                <React.Fragment key={m.id}>
+                  {showDateHeader && (
+                    <div className="flex justify-center py-1">
+                      <span className="px-3 py-1 rounded-full bg-white/90 dark:bg-[#1C2A33]/90 text-[11px] font-semibold text-[#102A43] dark:text-slate-300 shadow-2xs">
+                        {dayLabel}
+                      </span>
+                    </div>
+                  )}
+                  <div className="text-center text-[11px] text-slate-500 dark:text-slate-400 py-1">
+                    <span className="px-3 py-1 rounded-full bg-white/80 dark:bg-[#1C2A33]/80">{m.text}</span>
+                  </div>
+                </React.Fragment>
               );
             }
 
@@ -1295,11 +1461,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             const bodyText = getDisplayText(m);
             const reactionList = Object.entries(m.reactions || {});
             const isSticker = m.type === 'sticker' && !m.deletedForAll && Boolean(m.mediaUrl);
+            const isStandaloneEmoji =
+              m.type === 'text' &&
+              !m.deletedForAll &&
+              !m.replyPreview &&
+              !m.forwardedFrom &&
+              isStandaloneEmojiText(bodyText);
             const currentDx = swipeOffset?.msgId === m.id ? swipeOffset.dx : 0;
 
             return (
+              <React.Fragment key={m.id}>
+                {showDateHeader && (
+                  <div className="flex justify-center py-1.5">
+                    <span className="px-3.5 py-1 rounded-full bg-white/95 dark:bg-[#1C2A33]/90 text-[11px] font-semibold text-[#102A43] dark:text-slate-300 shadow-2xs">
+                      {dayLabel}
+                    </span>
+                  </div>
+                )}
               <div
-                key={m.id}
                 style={{ touchAction: 'pan-y' }}
                 onPointerDown={(e) => handleMsgPointerDown(e, m)}
                 onPointerMove={(e) => handleMsgPointerMove(e, m)}
@@ -1338,7 +1517,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         e.preventDefault();
                         openHoldOverlay(m);
                       }}
-                      className="flex flex-col items-end"
+                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}
                     >
                       {!isOwn && !isDirect && (
                         <div className="self-start text-[11px] font-semibold text-[#0284C7] dark:text-[#87CEEB] mb-1 px-2 py-0.5 rounded-lg bg-white/80 dark:bg-[#1C2A33]/80">
@@ -1351,13 +1530,43 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         className="w-36 h-36 object-contain drop-shadow-sm select-none cursor-pointer"
                         onClick={() => openHoldOverlay(m)}
                       />
-                      <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/80 dark:bg-[#1C2A33]/90 text-[10px] font-mono-tabular text-slate-600 dark:text-slate-300 mt-1">
+                      <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/90 dark:bg-[#1C2A33]/90 text-[10px] font-mono-tabular text-slate-600 dark:text-slate-300 mt-1 shadow-2xs">
                         <span>{formatTimestampTime(m.createdAt) || '...'}</span>
                         {isOwn &&
                           (m.deliveryStatus === 'read' ? (
-                            <CheckCheck className="w-3 h-3 text-[#0284C7] dark:text-[#87CEEB]" />
+                            <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
+                          ) : m.deliveryStatus === 'delivered' ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-slate-400" />
                           ) : (
-                            <Check className="w-3 h-3" />
+                            <Check className="w-3 h-3 text-slate-400" />
+                          ))}
+                      </div>
+                    </div>
+                  ) : isStandaloneEmoji ? (
+                    <div
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openHoldOverlay(m);
+                      }}
+                      className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} cursor-pointer`}
+                      onClick={() => openHoldOverlay(m)}
+                    >
+                      <div className="text-5xl leading-none py-1 drop-shadow-xs select-none">{bodyText.trim()}</div>
+                      <div
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono-tabular mt-1 shadow-2xs ${
+                          isOwn
+                            ? 'bg-[#D9FDD3] dark:bg-[#0C5E7B] text-[#102A43] dark:text-white'
+                            : 'bg-white/95 dark:bg-[#1F2C34] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span>{formatTimestampTime(m.createdAt) || '...'}</span>
+                        {isOwn &&
+                          (m.deliveryStatus === 'read' ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
+                          ) : m.deliveryStatus === 'delivered' ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-slate-400" />
+                          ) : (
+                            <Check className="w-3 h-3 text-slate-400" />
                           ))}
                       </div>
                     </div>
@@ -1368,7 +1577,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         openHoldOverlay(m);
                       }}
                       style={isOwn ? { backgroundColor: appearance.bubbleColor || '#0284C7' } : undefined}
-                      className={`${bubbleCornerCls} px-3.5 py-2.5 transition-colors shadow-2xs ${
+                      className={`${bubbleCornerCls} px-3.5 py-2 transition-colors shadow-2xs ${
                         isOwn
                           ? 'text-white rounded-br-sm'
                           : 'bg-white dark:bg-[#1F2C34] text-[#102A43] dark:text-slate-100 border border-slate-200/70 dark:border-slate-800 rounded-bl-sm'
@@ -1425,7 +1634,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           )}
 
                           {m.type === 'audio' && m.mediaUrl && (
-                            <VoiceNotePlayer url={m.mediaUrl} durationSec={m.durationSec} isOwn={isOwn} />
+                            <VoiceNotePlayer
+                              url={m.mediaUrl}
+                              durationSec={m.durationSec}
+                              isOwn={isOwn}
+                              senderName={isOwn ? currentUser.displayName : m.senderName || headerTitle}
+                              senderPhoto={isOwn ? currentUser.photoURL : headerPhoto}
+                            />
                           )}
 
                           {m.type === 'document' && m.mediaUrl && (
@@ -1560,20 +1775,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           )}
 
                           {bodyText && m.type !== 'poll' && m.type !== 'event' && (
-                            <p className={`${msgFontCls} whitespace-pre-wrap break-words leading-relaxed`}>{bodyText}</p>
+                            <p className={`${msgFontCls} whitespace-pre-wrap break-words leading-relaxed`}>
+                              {renderSmartMessageBody(bodyText, isOwn)}
+                            </p>
                           )}
                         </>
                       )}
 
-                      <div className="flex items-center justify-end gap-1.5 mt-1 text-[10px] opacity-80 font-mono-tabular">
+                      <div className="flex items-center justify-end gap-1 mt-1 text-[10px] opacity-85 font-mono-tabular">
                         {m.pinned && <Pin className="w-3 h-3" />}
                         {m.editedAt && <span>Edited</span>}
                         <span>{formatTimestampTime(m.createdAt) || '...'}</span>
                         {isOwn &&
                           (m.deliveryStatus === 'read' ? (
-                            <CheckCheck className="w-3.5 h-3.5 text-[#87CEEB]" />
+                            <CheckCheck className="w-3.5 h-3.5 text-[#BAE6FD]" />
+                          ) : m.deliveryStatus === 'delivered' ? (
+                            <CheckCheck className="w-3.5 h-3.5 opacity-80" />
                           ) : (
-                            <Check className="w-3.5 h-3.5" />
+                            <Check className="w-3.5 h-3.5 opacity-80" />
                           ))}
                       </div>
                     </div>
@@ -1612,6 +1831,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   )}
                 </div>
               </div>
+              </React.Fragment>
             );
           })}
           <div ref={messagesEndRef} />
@@ -1621,9 +1841,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               type="button"
               onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
               aria-label="Scroll to latest messages"
-              className="sticky bottom-3 left-full w-9 h-9 rounded-full bg-white dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 text-[#102A43] dark:text-white shadow-md flex items-center justify-center ml-auto"
+              className="sticky bottom-3 left-full w-9 h-9 rounded-full bg-white dark:bg-[#1C2A33] border border-slate-200/80 dark:border-slate-700 text-[#102A43] dark:text-white shadow-md flex items-center justify-center ml-auto hover:scale-105 transition-transform"
             >
-              <ArrowDown className="w-4 h-4" />
+              <ChevronDown className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -1657,8 +1877,44 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           />
         )}
 
-        {/* Composer Bar & 2x4 Attachment Sheet matching IMG_7023 */}
+        {/* Composer Bar & Smart Quick Replies matching IMG_7032 */}
         <footer className="bg-white/95 dark:bg-[#0B141A]/95 border-t border-slate-200 dark:border-slate-800/80 px-3 py-2.5 space-y-2 shrink-0 relative">
+          {(() => {
+            const lastMsg = visibleMessages[visibleMessages.length - 1];
+            const lastText = lastMsg ? getDisplayText(lastMsg) : '';
+            const chips =
+              canPost && !isBlocked && !replyingTo && !editingMsg && lastMsg && dismissedSmartMsgId !== lastMsg.id
+                ? buildSmartQuickReplies(lastMsg, lastText, currentUser.uid)
+                : [];
+            if (chips.length === 0) return null;
+            return (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {chips.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => {
+                      setTextInput(chip);
+                      setDismissedSmartMsgId(lastMsg.id);
+                      setTimeout(() => composerInputRef.current?.focus(), 20);
+                    }}
+                    className="px-3 py-1 rounded-full bg-[#EAF7FC] dark:bg-[#1F2C34] text-xs font-medium text-[#0284C7] dark:text-[#87CEEB] border border-[#87CEEB]/40 dark:border-slate-700 whitespace-nowrap hover:opacity-90"
+                  >
+                    {chip}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setDismissedSmartMsgId(lastMsg.id)}
+                  aria-label="Dismiss quick replies"
+                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })()}
+
           {(replyingTo || editingMsg) && (
             <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#162129] text-xs">
               <div className="min-w-0">
@@ -1979,8 +2235,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       className="mt-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#1C2A33] border border-[#87CEEB] text-sm font-bold text-center text-[#102A43] dark:text-white"
                     />
                   ) : (
-                    <div className="font-display font-bold text-2xl text-[#102A43] dark:text-white pt-1">
-                      {headerTitle}
+                    <div className="font-display font-bold text-2xl text-[#102A43] dark:text-white pt-1 flex items-center justify-center gap-1.5">
+                      <span>{headerTitle}</span>
+                      <VerifiedBadge verified={isPeerVerified} size="md" />
                     </div>
                   )}
                   {isDirect && peerProfile && (
@@ -2956,6 +3213,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           </form>
         </div>
       )}
+
+      <LegalModal
+        open={Boolean(legalModalTab)}
+        initialTab={legalModalTab || 'privacy'}
+        siteConfig={siteConfig || DEFAULT_LEGAL_SITE_CONFIG}
+        onClose={() => setLegalModalTab(null)}
+      />
     </div>
   );
 };

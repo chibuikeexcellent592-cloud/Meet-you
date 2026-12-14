@@ -86,6 +86,7 @@ import { requestBrowserNotificationPermission } from '../lib/notifications';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
 import { StickerCreatorModal } from './StickerCreatorModal';
+import { VerifiedBadge } from './VerifiedBadge';
 import {
   formatPrivateNumber,
   type BlockedUser,
@@ -960,9 +961,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => setActiveSheet('profile')}
-            className="inline-flex items-center gap-1 font-display text-2xl font-bold text-[#102A43] dark:text-white"
+            className="inline-flex items-center gap-1.5 font-display text-2xl font-bold text-[#102A43] dark:text-white"
           >
             <span>{currentUser.displayName}</span>
+            <VerifiedBadge verified={currentUser.verified} size="md" />
             <ChevronDown className="w-4 h-4 text-slate-400" />
           </button>
 

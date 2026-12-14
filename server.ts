@@ -479,6 +479,7 @@ function buildUserChatPointers(uid: string): UserChatPointer[] {
     let photoURL = conv.photoURL || '';
     let peerUid: string | undefined;
     let peerNumber: string | undefined;
+    let peerVerified = false;
 
     if (conv.type === 'direct') {
       const otherUid = Object.keys(conv.members).find((id) => id !== uid);
@@ -489,6 +490,7 @@ function buildUserChatPointers(uid: string): UserChatPointer[] {
           title = peer.displayName;
           photoURL = peer.photoURL || '';
           peerNumber = peer.privateNumber;
+          peerVerified = Boolean(peer.verified);
         } else {
           const memberMeta = conv.members[otherUid];
           title = memberMeta?.displayName || 'Deleted Account';
@@ -509,6 +511,7 @@ function buildUserChatPointers(uid: string): UserChatPointer[] {
       photoURL,
       peerUid,
       peerNumber,
+      peerVerified,
       lastMessageText: conv.lastMessageText || '',
       lastMessageSenderId: conv.lastMessageSenderId || '',
       lastMessageStatus: lastMsg ? lastMsg.deliveryStatus : undefined,
@@ -620,6 +623,31 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
+
+  // Harden API routing: handle CORS preflight & strip trailing slashes on /api/*
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    if (req.url.length > 1 && req.url.includes('?')) {
+      const [p, qs] = req.url.split('?');
+      if (p.length > 1 && p.endsWith('/')) {
+        req.url = `${p.replace(/\/+$/, '')}?${qs}`;
+      }
+    } else if (req.url.length > 1 && req.url.endsWith('/')) {
+      req.url = req.url.replace(/\/+$/, '');
+    }
+    next();
+  });
 
   // --- Health & Infrastructure Status ---
   app.get('/api/health', (_req, res) => {
@@ -1504,6 +1532,7 @@ async function startServer() {
             username: target.username,
             privateNumber: target.privateNumber,
             photoURL: target.photoURL || '',
+            verified: Boolean(target.verified),
           }
         : c;
     });
@@ -2408,6 +2437,10 @@ async function startServer() {
       msg.ciphertext = undefined;
       msg.mediaUrl = undefined;
       syncAction = 'deleteForAll';
+      const msgs = store.data.messages[conv.id] || [];
+      if (msgs[msgs.length - 1]?.id === msg.id) {
+        conv.lastMessageText = 'This message was deleted';
+      }
     }
 
     if (typeof body.pinned === 'boolean') {
@@ -2599,6 +2632,10 @@ async function startServer() {
     target.mediaSize = 0;
     target.text = '';
     target.updatedAt = Date.now();
+    if (msgs[msgs.length - 1]?.id === target.id) {
+      conv.lastMessageText = 'This message was deleted';
+      conv.updatedAt = Date.now();
+    }
     store.saveImmediate();
     for (const uid of Object.keys(conv.members)) {
       sendToUser(uid, {
@@ -2630,7 +2667,11 @@ async function startServer() {
         if (s.visibility === 'everyone' || s.visibility === 'excluded') return true;
         return myContacts.has(s.uid);
       })
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map((s) => ({
+        ...s,
+        authorVerified: Boolean(store.data.users[s.uid]?.verified),
+      }));
     res.json({ statuses: list });
   });
 
@@ -2659,6 +2700,7 @@ async function startServer() {
       uid: me.uid,
       authorName: me.displayName,
       authorPhoto: me.photoURL || '',
+      authorVerified: Boolean(me.verified),
       type: body.type === 'image' || body.type === 'video' ? body.type : 'text',
       text: typeof body.text === 'string' ? body.text.slice(0, 500) : undefined,
       bgColor: typeof body.bgColor === 'string' ? body.bgColor : '#0284C7',
@@ -3023,7 +3065,12 @@ async function startServer() {
     const uid = req.currentUser!.uid;
     const calls = Object.values(store.data.calls)
       .filter((c) => c.participantIds.includes(uid))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map((c) => ({
+        ...c,
+        callerVerified: Boolean(store.data.users[c.callerId]?.verified),
+        calleeVerified: Boolean(store.data.users[c.calleeId]?.verified),
+      }));
     res.json({ calls });
   });
 
@@ -3045,9 +3092,11 @@ async function startServer() {
       callerId: me.uid,
       callerName: me.displayName,
       callerPhoto: me.photoURL || '',
+      callerVerified: Boolean(me.verified),
       calleeId: callee.uid,
       calleeName: callee.displayName,
       calleePhoto: callee.photoURL || '',
+      calleeVerified: Boolean(callee.verified),
       convId: typeof body.convId === 'string' ? body.convId : '',
       callType: body.callType === 'video' ? 'video' : 'voice',
       status: 'ringing',
@@ -3729,6 +3778,63 @@ async function startServer() {
     delete store.data.announcements[req.params.id];
     store.save();
     res.json({ ok: true });
+  });
+
+  app.get('/api/admin/export-backup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    addAuditLog(actor, 'ADMIN_EXPORT_BACKUP', 'system', 'backup', 'Exported sanitized platform backup JSON');
+    store.save();
+    res.json({
+      exportedAt: new Date().toISOString(),
+      appName: store.data.siteConfig.appName,
+      siteConfig: store.data.siteConfig,
+      users: Object.values(store.data.users).map((u) => store.sanitizeUser(u)),
+      conversations: Object.values(store.data.conversations),
+      messagesCount: Object.values(store.data.messages).reduce((acc, arr) => acc + arr.length, 0),
+      statuses: Object.values(store.data.statuses),
+      calls: Object.values(store.data.calls),
+      stickers: Object.values(store.data.stickers),
+      reports: Object.values(store.data.reports),
+      announcements: Object.values(store.data.announcements),
+      auditLogs: store.data.auditLogs,
+    });
+  });
+
+  app.post('/api/admin/users/bulk-verify', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const verified = Boolean(req.body?.verified);
+    let updated = 0;
+    for (const u of Object.values(store.data.users)) {
+      if (u.accountStatus === 'active' && u.verified !== verified) {
+        u.verified = verified;
+        u.updatedAt = Date.now();
+        updated++;
+        broadcastAll({ event: 'user:updated', user: store.sanitizeUser(u) });
+      }
+    }
+    addAuditLog(actor, 'ADMIN_BULK_VERIFY', 'users', 'bulk', `Set verified=${verified} on ${updated} accounts`);
+    store.saveImmediate();
+    res.json({ ok: true, updated });
+  });
+
+  app.post('/api/admin/statuses/purge-expired', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const now = Date.now();
+    let removed = 0;
+    for (const [id, st] of Object.entries(store.data.statuses)) {
+      if (st.expiresAt && st.expiresAt <= now) {
+        delete store.data.statuses[id];
+        removed++;
+      }
+    }
+    addAuditLog(actor, 'ADMIN_PURGE_STATUSES', 'statuses', 'expired', `Purged ${removed} expired statuses`);
+    store.save();
+    res.json({ ok: true, removed });
+  });
+
+  // Ensure unmatched /api/* endpoints return JSON 404 rather than falling through to Vite/static assets (which can trigger 405)
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

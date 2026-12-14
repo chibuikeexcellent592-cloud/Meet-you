@@ -75,6 +75,7 @@ import { NewChatModal } from './components/NewChatModal';
 import { ReportModal } from './components/ReportModal';
 import { SettingsView } from './components/SettingsView';
 import { UpdatesView } from './components/UpdatesView';
+import { VerifiedBadge } from './components/VerifiedBadge';
 import {
   formatPrivateNumber,
   formatTimestampTime,
@@ -342,6 +343,12 @@ function MeetYouApp() {
       void refreshWorkspaceData();
     });
 
+    const unsubSync = wsClient.on('chat:sync', (data) => {
+      if (data.action === 'deleteForAll' || data.action === 'edit' || data.action === 'pin') {
+        void refreshWorkspaceData();
+      }
+    });
+
     const unsubUserUpdated = wsClient.on('user:updated', (data) => {
       const updated = data.user as UserProfile | undefined;
       if (updated && updated.uid === profile.uid) {
@@ -411,6 +418,7 @@ function MeetYouApp() {
       unsubMsg();
       unsubChatsRefresh();
       unsubReceipt();
+      unsubSync();
       unsubUserUpdated();
       unsubSiteConfig();
       unsubNotif();
@@ -1294,6 +1302,7 @@ function MeetYouApp() {
                     const peerOnline = c.peerUid ? onlineUids.has(c.peerUid) : undefined;
                     const isLastOwn = c.lastMessageSenderId === profile.uid;
                     const isStickerSnippet = (c.lastMessageText || '').startsWith('Sticker');
+                    const isDeletedSnippet = c.lastMessageText === 'This message was deleted';
                     return (
                       <div key={c.convId} className="relative overflow-hidden">
                         {/* Revealed Swipe-Left Action Strip matching IMG_7009 (More, Delete, Archive) */}
@@ -1415,6 +1424,7 @@ function MeetYouApp() {
                                 <span className="font-display font-bold text-sm text-[#102A43] dark:text-white truncate flex items-center gap-1.5">
                                   {c.locked && <Lock className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />}
                                   <span className="truncate">{c.title}</span>
+                                  <VerifiedBadge verified={c.peerVerified} size="xs" />
                                 </span>
                                 <span
                                   className={`text-[11px] font-mono-tabular shrink-0 ${
@@ -1429,16 +1439,26 @@ function MeetYouApp() {
                               <div className="flex items-center justify-between gap-2 mt-0.5">
                                 <span className="text-xs text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
                                   {isLastOwn &&
+                                    !isDeletedSnippet &&
                                     (c.lastMessageStatus === 'read' ? (
                                       <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
+                                    ) : c.lastMessageStatus === 'delivered' ? (
+                                      <CheckCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                     ) : (
                                       <Check className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                     ))}
+                                  {isDeletedSnippet && !(c.locked && !lockedVaultUnlocked) && (
+                                    <Ban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  )}
                                   {isStickerSnippet && <Sticker className="w-3.5 h-3.5 shrink-0" />}
-                                  <span className="truncate">
+                                  <span className={`truncate ${isDeletedSnippet ? 'italic' : ''}`}>
                                     {c.locked && !lockedVaultUnlocked
                                       ? 'Locked chat — tap to unlock'
-                                      : c.lastMessageText || formatPrivateNumber(c.peerNumber) || 'No messages yet'}
+                                      : isDeletedSnippet
+                                        ? isLastOwn
+                                          ? 'You deleted this message.'
+                                          : 'This message was deleted'
+                                        : c.lastMessageText || formatPrivateNumber(c.peerNumber) || 'No messages yet'}
                                   </span>
                                 </span>
                                 <div className="flex items-center gap-1 shrink-0">
@@ -1484,6 +1504,7 @@ function MeetYouApp() {
                   contacts={contacts}
                   blockedUids={blockedUids}
                   onlineUids={onlineUids}
+                  siteConfig={siteConfig}
                   openInfoInitially={openInfoConvId === selectedConvId}
                   onConsumedOpenInfo={() => setOpenInfoConvId('')}
                   onOpenStorageSheet={() => {

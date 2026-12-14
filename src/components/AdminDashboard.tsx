@@ -6,6 +6,7 @@ import {
   BadgeCheck,
   Calendar,
   CheckCircle2,
+  Download,
   Edit3,
   Eye,
   FileClock,
@@ -38,6 +39,7 @@ import {
 } from 'lucide-react';
 import {
   adminBroadcastApi,
+  adminBulkVerifyUsersApi,
   adminCreateUserApi,
   adminDeleteAllUsersApi,
   adminDeleteAnnouncementApi,
@@ -46,15 +48,18 @@ import {
   adminDeleteMessage,
   adminDeleteStatus,
   adminDeleteUserApi,
+  adminExportBackupApi,
   adminFetchConversationMessages,
   adminImpersonateUser,
   adminInjectMessage,
   adminInspectUser,
+  adminPurgeExpiredStatusesApi,
   adminSaveSiteConfigApi,
   adminUpdateConversationApi,
   adminUpdateReportApi,
   adminUpdateUserApi,
   apiFetch,
+  createStickerApi,
   deleteStickerApi,
   fetchAdminOverview,
   type AdminUserInspection,
@@ -175,10 +180,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Content Monitor Sub-tab
   const [contentSubTab, setContentSubTab] = useState<'statuses' | 'calls' | 'stickers'>('statuses');
 
-  // User Search & Inline Confirmations
+  // User Search, Filter Pills & Inline Confirmations
   const [userSearch, setUserSearch] = useState('');
+  const [userFilterPill, setUserFilterPill] = useState<'all' | 'verified' | 'unverified' | 'passwordless' | 'restricted'>('all');
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [confirmWipeStep, setConfirmWipeStep] = useState(false);
+
+  // Founder Live Diagnostics & Official Sticker Creator
+  const [diagRunning, setDiagRunning] = useState(false);
+  const [diagResult, setDiagResult] = useState<{ healthMs: number; configMs: number; wsConnected: boolean } | null>(null);
+  const [stickerName, setStickerName] = useState('');
+  const [stickerPack, setStickerPack] = useState('MEET YOU Official');
+  const [stickerImgUrl, setStickerImgUrl] = useState('');
+  const [stickerUploading, setStickerUploading] = useState(false);
+  const stickerFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // User X-Ray Inspection Modal
   const [inspectingUser, setInspectingUser] = useState<AdminUserInspection | null>(null);
@@ -663,6 +678,104 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleRunDiagnostics = async () => {
+    setDiagRunning(true);
+    setError(null);
+    try {
+      const t0 = performance.now();
+      const h = await apiFetch<HealthSnapshot>('/api/health');
+      const healthMs = Math.max(1, Math.round(performance.now() - t0));
+      setHealth(h);
+
+      const t1 = performance.now();
+      await apiFetch<Record<string, unknown>>('/api/site-config');
+      const configMs = Math.max(1, Math.round(performance.now() - t1));
+
+      setDiagResult({ healthMs, configMs, wsConnected: wsClient.connected });
+      flash(`Endpoint diagnostics passed (/api/health ${healthMs}ms, /api/site-config ${configMs}ms).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Diagnostics probe failed.');
+    } finally {
+      setDiagRunning(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const data = await adminExportBackupApi();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `meetyou-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      flash('Full platform JSON backup exported.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export backup.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBulkVerifyActive = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await adminBulkVerifyUsersApi(true);
+      flash(`Verified ${res.updated} active account(s).`);
+      await refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk verification failed.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePurgeExpiredStatuses = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await adminPurgeExpiredStatusesApi();
+      flash(`Purged ${res.removed} expired status update(s).`);
+      await refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to purge expired statuses.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateOfficialSticker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stickerName.trim() || !stickerImgUrl.trim()) {
+      setError('Provide a sticker name and image.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const created = await createStickerApi({
+        name: stickerName.trim(),
+        packName: stickerPack.trim() || 'MEET YOU Official',
+        imageUrl: stickerImgUrl.trim(),
+        isPublic: true,
+      });
+      setStickers((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+      setStickerName('');
+      setStickerImgUrl('');
+      flash(`Published official sticker "${created.name}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create official sticker.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   // --- Reports & Broadcasts ---
   const handleUpdateReport = async (rep: ReportRecord, status: ReportRecord['status']) => {
     setError(null);
@@ -713,6 +826,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const filteredUsers = users.filter((u) => {
+    if (userFilterPill === 'verified' && !u.verified) return false;
+    if (userFilterPill === 'unverified' && u.verified) return false;
+    if (userFilterPill === 'passwordless' && u.hasPassword) return false;
+    if (userFilterPill === 'restricted' && u.accountStatus === 'active') return false;
     const q = userSearch.trim().toLowerCase();
     if (!q) return true;
     const digits = q.replace(/\D/g, '');
@@ -916,15 +1033,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </div>
 
-              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-                <h2 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
-                  Platform Infrastructure Status
-                </h2>
+              <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                      Platform Infrastructure &amp; Live Diagnostics
+                    </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Probe live backend endpoints or download a complete JSON backup of accounts, chats, statuses, and stickers.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={diagRunning}
+                      onClick={() => void handleRunDiagnostics()}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <Activity className="w-3.5 h-3.5" />
+                      <span>{diagRunning ? 'Testing...' : 'Run Endpoint Diagnostics'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleExportBackup()}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download JSON Backup</span>
+                    </button>
+                  </div>
+                </div>
                 <div className="grid sm:grid-cols-3 gap-3 text-xs">
                   <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929]">
                     <div className="font-semibold text-[#102A43] dark:text-white">Messaging &amp; Signaling</div>
                     <div className="text-emerald-600 dark:text-emerald-400 mt-1">
                       {health?.infrastructure.websocketSignaling ? 'WebSocket Active' : 'Initializing'}
+                      {diagResult ? ` · Client ${diagResult.wsConnected ? 'Connected' : 'Standby'}` : ''}
                     </div>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929]">
@@ -934,9 +1079,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929]">
-                    <div className="font-semibold text-[#102A43] dark:text-white">Persistent Storage</div>
-                    <div className="text-emerald-600 dark:text-emerald-400 mt-1">
-                      Server Disk Store Active ({health?.activeConnections ?? 0} sockets)
+                    <div className="font-semibold text-[#102A43] dark:text-white">API &amp; Persistent Store</div>
+                    <div className="text-emerald-600 dark:text-emerald-400 mt-1 font-mono-tabular">
+                      {diagResult
+                        ? `/api/health ${diagResult.healthMs}ms · /site-config ${diagResult.configMs}ms`
+                        : `Store Active (${health?.activeConnections ?? 0} sockets)`}
                     </div>
                   </div>
                 </div>
@@ -1091,14 +1238,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="flex-1 bg-transparent text-sm text-[#102A43] dark:text-white focus:outline-none"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateUser(true)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-2"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Create Account</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleBulkVerifyActive()}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <BadgeCheck className="w-4 h-4" />
+                    <span>Verify All Active</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateUser(true)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-2"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Create Account</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: `All (${users.length})` },
+                    { id: 'verified', label: `Verified (${users.filter((u) => u.verified).length})` },
+                    { id: 'unverified', label: `Unverified (${users.filter((u) => !u.verified).length})` },
+                    { id: 'passwordless', label: `Passwordless (${users.filter((u) => !u.hasPassword).length})` },
+                    { id: 'restricted', label: `Restricted (${users.filter((u) => u.accountStatus !== 'active').length})` },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setUserFilterPill(pill.id)}
+                    className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
+                      userFilterPill === pill.id
+                        ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
+                        : 'bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
               </div>
 
               <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
@@ -1414,11 +1597,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {contentSubTab === 'statuses' && (
-                <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
-                  {statuses.length === 0 ? (
-                    <div className="p-10 text-center text-xs text-slate-500">No active 24h status updates.</div>
-                  ) : (
-                    statuses.map((st) => (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      Showing active 24-hour status stories across the platform.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handlePurgeExpiredStatuses()}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Purge Expired Statuses</span>
+                    </button>
+                  </div>
+                  <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+                    {statuses.length === 0 ? (
+                      <div className="p-10 text-center text-xs text-slate-500">No active 24h status updates.</div>
+                    ) : (
+                      statuses.map((st) => (
                       <div key={st.id} className="p-4 flex flex-wrap items-center justify-between gap-4">
                         <div className="flex items-center gap-3 min-w-0">
                           {st.type === 'image' && st.mediaUrl ? (
@@ -1455,6 +1653,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     ))
                   )}
+                  </div>
                 </div>
               )}
 
@@ -1516,28 +1715,121 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               )}
 
               {contentSubTab === 'stickers' && (
-                <div className="grid sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-                  {stickers.map((st) => (
-                    <div
-                      key={st.id}
-                      className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col items-center text-center gap-2"
-                    >
-                      <img src={st.imageUrl} alt={st.name} className="w-24 h-24 object-contain" />
-                      <div className="min-w-0 w-full">
-                        <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate">{st.name}</div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {st.packName} · by {st.creatorName}
-                        </div>
+                <div className="space-y-4">
+                  <form
+                    onSubmit={handleCreateOfficialSticker}
+                    className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                        Create Official Platform Sticker
+                      </h3>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Available immediately in every member&apos;s sticker drawer
+                      </span>
+                    </div>
+                    <div className="grid sm:grid-cols-3 gap-3">
+                      <input
+                        type="text"
+                        required
+                        value={stickerName}
+                        onChange={(e) => setStickerName(e.target.value)}
+                        placeholder="Sticker name (e.g. Verified Wave)"
+                        className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={stickerPack}
+                        onChange={(e) => setStickerPack(e.target.value)}
+                        placeholder="Pack name (e.g. MEET YOU Official)"
+                        className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          required
+                          value={stickerImgUrl}
+                          onChange={(e) => setStickerImgUrl(e.target.value)}
+                          placeholder="Image URL or upload file..."
+                          className="flex-1 min-w-0 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-mono-tabular text-[#102A43] dark:text-white"
+                        />
+                        <input
+                          ref={stickerFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            setStickerUploading(true);
+                            setError(null);
+                            try {
+                              const uploaded = await uploadMediaFile(file, file.name);
+                              setStickerImgUrl(uploaded.mediaUrl);
+                              if (!stickerName.trim()) {
+                                setStickerName(file.name.replace(/\.[^.]+$/, ''));
+                              }
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Sticker upload failed.');
+                            } finally {
+                              setStickerUploading(false);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={stickerUploading}
+                          onClick={() => stickerFileInputRef.current?.click()}
+                          className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#16324F] text-[#102A43] dark:text-[#87CEEB] text-xs font-semibold flex items-center gap-1 shrink-0"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{stickerUploading ? '...' : 'File'}</span>
+                        </button>
                       </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-3">
+                      {stickerImgUrl && (
+                        <img
+                          src={stickerImgUrl}
+                          alt="Preview"
+                          className="w-10 h-10 object-contain rounded-lg border border-slate-200 dark:border-slate-700"
+                        />
+                      )}
                       <button
-                        type="button"
-                        onClick={() => void handleDeleteSticker(st.id)}
-                        className="w-full min-h-[34px] rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold"
+                        type="submit"
+                        disabled={saving || stickerUploading}
+                        className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
                       >
-                        Delete Sticker
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Publish Official Sticker</span>
                       </button>
                     </div>
-                  ))}
+                  </form>
+
+                  <div className="grid sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                    {stickers.map((st) => (
+                      <div
+                        key={st.id}
+                        className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col items-center text-center gap-2"
+                      >
+                        <img src={st.imageUrl} alt={st.name} className="w-24 h-24 object-contain" />
+                        <div className="min-w-0 w-full">
+                          <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate">{st.name}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {st.packName} · by {st.creatorName}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSticker(st.id)}
+                          className="w-full min-h-[34px] rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold"
+                        >
+                          Delete Sticker
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
