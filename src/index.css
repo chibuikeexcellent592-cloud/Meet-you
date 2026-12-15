@@ -20,6 +20,10 @@
   #root {
     height: 100%;
     font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -32,7 +36,35 @@
   }
 }
 
-/* Custom sleek scrollbars */
+/* Cross-browser dynamic viewport & iOS/Android safe-area helpers */
+.h-app-screen {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.min-h-app-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Custom sleek scrollbars (Firefox + Chromium/Safari) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(16, 42, 67, 0.18) transparent;
+}
+
+.dark * {
+  scrollbar-color: rgba(135, 206, 235, 0.22) transparent;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

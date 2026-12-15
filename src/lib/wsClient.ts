@@ -1,4 +1,5 @@
 import { getSessionToken } from './apiClient';
+import { safeRandomUUID, safeStorageGet, safeStorageSet } from './browserCompat';
 
 export type WsEventHandler = (payload: Record<string, unknown>) => void;
 
@@ -14,17 +15,26 @@ class MeetYouWsClient {
   public onlineUids = new Set<string>();
 
   constructor() {
-    let savedId = '';
-    try {
-      savedId = sessionStorage.getItem('meetyou_device_id') || '';
-      if (!savedId) {
-        savedId = crypto.randomUUID();
-        sessionStorage.setItem('meetyou_device_id', savedId);
-      }
-    } catch {
-      savedId = Math.random().toString(36).slice(2);
+    let savedId = safeStorageGet('meetyou_device_id', 'session') || '';
+    if (!savedId) {
+      savedId = safeRandomUUID();
+      safeStorageSet('meetyou_device_id', savedId, 'session');
     }
     this.deviceId = savedId;
+
+    if (typeof window !== 'undefined') {
+      const handleWake = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (this.shouldConnect && getSessionToken() && (!this.ws || this.ws.readyState === WebSocket.CLOSED)) {
+          this.reconnectAttempt = 0;
+          void this.connect();
+        }
+      };
+      window.addEventListener('online', handleWake);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleWake);
+      }
+    }
   }
 
   getDeviceId(): string {

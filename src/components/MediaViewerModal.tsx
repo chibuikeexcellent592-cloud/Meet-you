@@ -57,6 +57,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({ media, onClo
             src={media.url}
             controls
             autoPlay
+            playsInline
+            preload="metadata"
             className="max-w-full max-h-[80vh] rounded-xl bg-black"
           />
         )}

@@ -1,4 +1,5 @@
 import type { ChatAppearanceConfig } from '../types/meetyou';
+import { safeStorageGet, safeStorageSet } from './browserCompat';
 
 export type ChatWallpaperPreset = ChatAppearanceConfig['wallpaperPreset'];
 export type BubbleCornerStyle = ChatAppearanceConfig['bubbleCorner'];
@@ -44,8 +45,8 @@ export function getAppearanceStorageKey(uid?: string): string {
 export function loadChatAppearance(uid?: string): ChatAppearanceSettings {
   try {
     const raw =
-      (uid ? localStorage.getItem(getAppearanceStorageKey(uid)) : null) ||
-      localStorage.getItem('meetyou_chat_appearance');
+      (uid ? safeStorageGet(getAppearanceStorageKey(uid), 'local') : null) ||
+      safeStorageGet('meetyou_chat_appearance', 'local');
     if (!raw) return DEFAULT_CHAT_APPEARANCE;
     const parsed = JSON.parse(raw) as Partial<ChatAppearanceSettings>;
     return { ...DEFAULT_CHAT_APPEARANCE, ...parsed };
@@ -57,8 +58,8 @@ export function loadChatAppearance(uid?: string): ChatAppearanceSettings {
 export function saveChatAppearance(next: ChatAppearanceSettings, uid?: string): void {
   try {
     const json = JSON.stringify(next);
-    if (uid) localStorage.setItem(getAppearanceStorageKey(uid), json);
-    localStorage.setItem('meetyou_chat_appearance', json);
+    if (uid) safeStorageSet(getAppearanceStorageKey(uid), json, 'local');
+    safeStorageSet('meetyou_chat_appearance', json, 'local');
     window.dispatchEvent(new CustomEvent(APPEARANCE_EVENT, { detail: next }));
   } catch {
     // ignore storage failures

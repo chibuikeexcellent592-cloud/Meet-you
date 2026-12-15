@@ -11,8 +11,10 @@ import type {
   LiveMusicFeed,
   MessageType,
   NotificationItem,
+  OfficialBroadcastDrop,
   ReportRecord,
   ScheduledCallItem,
+  ScheduledMessageItem,
   SiteConfig,
   StarredMessage,
   StatusUpdate,
@@ -477,7 +479,12 @@ export async function fetchConversationDetail(convId: string): Promise<{
 
 export async function updateConversationApi(
   convId: string,
-  patch: Partial<Conversation> & { regenerateInvite?: boolean },
+  patch: Partial<Conversation> & {
+    regenerateInvite?: boolean;
+    topicAction?: 'add' | 'delete';
+    topicId?: string;
+    topicTitle?: string;
+  },
 ): Promise<Conversation> {
   const res = await apiFetch<{ conversation: Conversation }>(`/api/conversations/${encodeURIComponent(convId)}`, {
     method: 'PATCH',
@@ -506,9 +513,10 @@ export async function removeGroupMemberApi(convId: string, uid: string): Promise
   });
 }
 
-export async function fetchMessagesApi(convId: string): Promise<ChatMessage[]> {
+export async function fetchMessagesApi(convId: string, topicId?: string): Promise<ChatMessage[]> {
+  const qs = topicId ? `?topicId=${encodeURIComponent(topicId)}` : '';
   const res = await apiFetch<{ messages: ChatMessage[] }>(
-    `/api/conversations/${encodeURIComponent(convId)}/messages`,
+    `/api/conversations/${encodeURIComponent(convId)}/messages${qs}`,
   );
   return res.messages;
 }
@@ -530,7 +538,13 @@ export async function sendMessageApi(
 export async function patchMessageApi(
   convId: string,
   msgId: string,
-  patch: { reactionEmoji?: string; editText?: string; deleteForAll?: boolean; pinned?: boolean },
+  patch: {
+    reactionEmoji?: string;
+    editText?: string;
+    deleteForAll?: boolean;
+    deleteForMe?: boolean;
+    pinned?: boolean;
+  },
 ): Promise<ChatMessage> {
   const res = await apiFetch<{ message: ChatMessage }>(
     `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
@@ -551,6 +565,54 @@ export async function votePollMessageApi(convId: string, msgId: string, optionId
     },
   );
   return res.message;
+}
+
+export async function markViewOnceApi(convId: string, msgId: string): Promise<ChatMessage> {
+  const res = await apiFetch<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}/view-once`,
+    { method: 'POST' },
+  );
+  return res.message;
+}
+
+export async function fetchScheduledMessagesApi(convId: string): Promise<ScheduledMessageItem[]> {
+  const res = await apiFetch<{ scheduled: ScheduledMessageItem[] }>(
+    `/api/conversations/${encodeURIComponent(convId)}/scheduled`,
+  );
+  return res.scheduled;
+}
+
+export async function scheduleMessageApi(
+  convId: string,
+  payload: {
+    type?: MessageType;
+    text?: string;
+    mediaUrl?: string;
+    mediaName?: string;
+    mediaMime?: string;
+    mediaSize?: number;
+    durationSec?: number;
+    silent?: boolean;
+    topicId?: string;
+    topicTitle?: string;
+    scheduledAt: number;
+  },
+): Promise<ScheduledMessageItem> {
+  const res = await apiFetch<{ scheduledItem: ScheduledMessageItem }>(
+    `/api/conversations/${encodeURIComponent(convId)}/scheduled`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.scheduledItem;
+}
+
+export async function cancelScheduledMessageApi(convId: string, schedId: string): Promise<void> {
+  await apiFetch(
+    `/api/conversations/${encodeURIComponent(convId)}/scheduled/${encodeURIComponent(schedId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 // --- Statuses & Worldwide Music ---
@@ -804,9 +866,12 @@ export async function adminCreateUserApi(payload: {
   privateNumber?: string;
   email?: string;
   bio?: string;
+  department?: string;
+  jobTitle?: string;
   role?: 'user' | 'admin' | 'founder';
   accountStatus?: 'active' | 'suspended' | 'banned' | 'deactivated';
   verified?: boolean;
+  canMessageOfficial?: boolean;
 }): Promise<UserProfile> {
   const res = await apiFetch<{ user: UserProfile }>('/api/admin/users', {
     method: 'POST',
@@ -817,7 +882,11 @@ export async function adminCreateUserApi(payload: {
 
 export async function adminUpdateUserApi(
   uid: string,
-  patch: Partial<UserProfile> & { newPassword?: string; clearPassword?: boolean },
+  patch: Omit<Partial<UserProfile>, 'canMessageOfficial'> & {
+    canMessageOfficial?: boolean | null;
+    newPassword?: string;
+    clearPassword?: boolean;
+  },
 ): Promise<UserProfile> {
   const res = await apiFetch<{ user: UserProfile }>(`/api/admin/users/${encodeURIComponent(uid)}`, {
     method: 'PATCH',
@@ -905,6 +974,8 @@ export interface AdminOfficialAccountSummary {
   account: UserProfile;
   totalDirectChats: number;
   activeRecipientCount: number;
+  allowOfficialUserMessages?: boolean;
+  broadcastDrops?: OfficialBroadcastDrop[];
   recentDispatches: Array<{
     id: string;
     convId: string;
@@ -937,9 +1008,15 @@ export async function adminOfficialMessageAllApi(payload: {
   text: string;
   mediaUrl?: string;
   mediaType?: 'image' | 'video';
-}): Promise<{ ok: boolean; deliveredCount: number; totalUsers: number; messageText: string }> {
+}): Promise<{ ok: boolean; deliveredCount: number; totalUsers: number; messageText: string; dropId?: string }> {
   return apiFetch('/api/admin/official-account/message-all', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function adminDeleteOfficialDropApi(dropId: string): Promise<{ ok: boolean; removedMessages: number }> {
+  return apiFetch(`/api/admin/official-account/drops/${encodeURIComponent(dropId)}`, {
+    method: 'DELETE',
   });
 }

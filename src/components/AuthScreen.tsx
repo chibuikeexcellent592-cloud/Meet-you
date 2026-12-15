@@ -25,6 +25,7 @@ import {
   registerAccount,
   updateMyProfile,
 } from '../lib/apiClient';
+import { safeCopyText } from '../lib/browserCompat';
 import { ensureIdentityKeypair } from '../lib/crypto';
 import { wsClient } from '../lib/wsClient';
 import { BrandLogo } from './BrandLogo';
@@ -266,12 +267,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleCopyNumber = async () => {
     if (!createdUser?.privateNumber) return;
-    try {
-      await navigator.clipboard.writeText(createdUser.privateNumber);
+    const ok = await safeCopyText(createdUser.privateNumber);
+    if (ok) {
       setCopiedNumber(true);
       window.setTimeout(() => setCopiedNumber(false), 2000);
-    } catch {
-      // ignore
     }
   };
 
@@ -282,7 +281,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F4F6F8] dark:bg-[#0D1B2A] text-[#102A43] dark:text-white transition-colors">
+    <div className="min-h-app-screen flex flex-col bg-[#F4F6F8] dark:bg-[#0D1B2A] text-[#102A43] dark:text-white transition-colors pb-safe">
       {/* Top minimalist utility bar */}
       <header className="px-5 pt-4 flex items-center justify-between shrink-0">
         {view !== 'welcome' && view !== 'number-reveal' ? (

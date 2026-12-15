@@ -15,6 +15,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { apiFetch, createCallRecordApi, updateCallRecordApi } from '../lib/apiClient';
+import { safeRandomUUID } from '../lib/browserCompat';
 import { formatDuration } from '../lib/media';
 import { showNativeNotification, toneEngine } from '../lib/notifications';
 import { wsClient } from '../lib/wsClient';
@@ -102,6 +103,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       // use fallback STUN
     }
 
+    if (typeof RTCPeerConnection === 'undefined') {
+      throw new Error('Voice and video calls are not supported in this browser.');
+    }
+
     const pc = new RTCPeerConnection({ iceServers });
     pcRef.current = pc;
 
@@ -109,11 +114,25 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     remoteStreamRef.current = remoteStream;
 
     pc.ontrack = (event) => {
-      event.streams[0]?.getTracks().forEach((track) => {
-        remoteStream.addTrack(track);
-      });
-      if (remoteVideoRef.current) remoteVideoRef.current.srcObject = remoteStream;
-      if (remoteAudioRef.current) remoteAudioRef.current.srcObject = remoteStream;
+      if (event.streams && event.streams[0]) {
+        event.streams[0].getTracks().forEach((track) => {
+          if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+            remoteStream.addTrack(track);
+          }
+        });
+      } else if (event.track) {
+        if (!remoteStream.getTracks().some((t) => t.id === event.track.id)) {
+          remoteStream.addTrack(event.track);
+        }
+      }
+      if (remoteVideoRef.current) {
+        remoteVideoRef.current.srcObject = remoteStream;
+        void remoteVideoRef.current.play().catch(() => {});
+      }
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.srcObject = remoteStream;
+        void remoteAudioRef.current.play().catch(() => {});
+      }
     };
 
     pc.onicecandidate = (event) => {
@@ -122,13 +141,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           event: 'call:ice-candidate',
           callId: callSession.callId,
           targetUid: callSession.peerUid,
-          candidate: event.candidate.toJSON(),
+          candidate: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
         });
       }
     };
 
-    pc.oniceconnectionstatechange = () => {
-      const state = pc.iceConnectionState;
+    const handleStateTransition = (state: string) => {
       if (state === 'connected' || state === 'completed') {
         toneEngine.stopRingtone();
         if (!connectedAtRef.current) connectedAtRef.current = Date.now();
@@ -146,10 +164,22 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       }
     };
 
+    pc.oniceconnectionstatechange = () => {
+      handleStateTransition(pc.iceConnectionState);
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState) {
+        handleStateTransition(pc.connectionState);
+      }
+    };
+
     return pc;
   };
 
   const acquireMedia = async (video: boolean, facing: 'user' | 'environment') => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Camera and microphone access requires HTTPS or a supported modern browser.');
+    }
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       video: video ? { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } } : false,
@@ -157,6 +187,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     localStreamRef.current = stream;
     if (localVideoRef.current && video) {
       localVideoRef.current.srcObject = stream;
+      void localVideoRef.current.play().catch(() => {});
     }
     return stream;
   };
@@ -465,21 +496,51 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   };
 
   const toggleFullscreen = async () => {
-    if (!containerRef.current) return;
-    if (!document.fullscreenElement) {
-      await containerRef.current.requestFullscreen().catch(() => {});
-      setIsFullscreen(true);
+    const el = containerRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void }) | null;
+    if (!el) return;
+    const doc = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => Promise<void> | void };
+    const activeEl = document.fullscreenElement || doc.webkitFullscreenElement;
+    if (!activeEl) {
+      try {
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+        setIsFullscreen(true);
+      } catch {
+        // ignore if unsupported (e.g. iOS iPhone Safari)
+      }
     } else {
-      await document.exitFullscreen().catch(() => {});
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      } catch {
+        // ignore
+      }
       setIsFullscreen(false);
     }
   };
 
   const togglePiP = async () => {
-    if (remoteVideoRef.current && document.pictureInPictureEnabled) {
+    const video = remoteVideoRef.current as
+      | (HTMLVideoElement & {
+          webkitSupportsPresentationMode?: (mode: string) => boolean;
+          webkitPresentationMode?: string;
+          webkitSetPresentationMode?: (mode: string) => void;
+        })
+      | null;
+    if (!video) return;
+    if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
       try {
         if (document.pictureInPictureElement) await document.exitPictureInPicture();
-        else await remoteVideoRef.current.requestPictureInPicture();
+        else await video.requestPictureInPicture();
+        return;
+      } catch {
+        // fall through to webkit PiP
+      }
+    }
+    if (typeof video.webkitSetPresentationMode === 'function') {
+      try {
+        const nextMode = video.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture';
+        video.webkitSetPresentationMode(nextMode);
       } catch {
         // ignore
       }
@@ -489,7 +550,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-50 bg-[#0B1929]/95 backdrop-blur-md flex flex-col justify-between p-6 text-white"
+      className="fixed inset-0 z-50 h-app-screen bg-[#0B1929]/95 backdrop-blur-md flex flex-col justify-between p-6 pb-safe text-white"
     >
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
@@ -682,5 +743,5 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 };
 
 export function createCallId(): string {
-  return `call_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  return `call_${safeRandomUUID().replace(/-/g, '').slice(0, 14)}`;
 }

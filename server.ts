@@ -23,11 +23,14 @@ import type {
   CallRecord,
   ChatMessage,
   ConversationMember,
+  ConversationTopic,
   CustomChatList,
   LiveMusicFeed,
   NotificationItem,
+  OfficialBroadcastDrop,
   ReportRecord,
   ScheduledCallItem,
+  ScheduledMessageItem,
   SiteConfig,
   StatusUpdate,
   StickerItem,
@@ -498,6 +501,13 @@ function buildUserChatPointers(uid: string): UserChatPointer[] {
           photoURL = memberMeta?.photoURL || '';
           peerNumber = memberMeta?.privateNumber;
         }
+      } else if (conv.members[uid]) {
+        const self = store.data.users[uid];
+        peerUid = uid;
+        title = 'Saved Messages';
+        photoURL = self?.photoURL || '';
+        peerNumber = self?.privateNumber;
+        peerVerified = Boolean(self?.verified);
       }
     }
 
@@ -702,8 +712,250 @@ function ensureOfficialAccount(): StoredUser {
   return official;
 }
 
+function ensureOfficialBroadcastHistory(): void {
+  if (!Array.isArray(store.data.officialBroadcastHistory)) {
+    store.data.officialBroadcastHistory = [];
+  }
+  if (store.data.officialBroadcastHistory.length === 0) {
+    const legacyByKey = new Map<string, OfficialBroadcastDrop>();
+    let changed = false;
+    for (const conv of Object.values(store.data.conversations)) {
+      if (conv.type !== 'direct' || conv.status !== 'active' || !conv.members?.[OFFICIAL_MEETYOU_UID]) continue;
+      const msgs = store.data.messages[conv.id] || [];
+      for (const m of msgs) {
+        if (m.senderId !== OFFICIAL_MEETYOU_UID || m.deletedForAll) continue;
+        const key = `${m.createdAt || 0}__${m.text || ''}__${m.mediaUrl || ''}`;
+        let drop = legacyByKey.get(key);
+        if (!drop) {
+          drop = {
+            id: m.officialDropId || `drop_${crypto.randomUUID().slice(0, 12)}`,
+            text: m.text || undefined,
+            mediaUrl: m.mediaUrl || undefined,
+            mediaType: m.type === 'video' ? 'video' : m.type === 'image' ? 'image' : undefined,
+            createdAt: m.createdAt || Date.now(),
+            deleted: false,
+          };
+          legacyByKey.set(key, drop);
+        }
+        if (!m.officialDropId) {
+          m.officialDropId = drop.id;
+          changed = true;
+        }
+      }
+    }
+    if (legacyByKey.size > 0) {
+      store.data.officialBroadcastHistory = Array.from(legacyByKey.values()).sort((a, b) => a.createdAt - b.createdAt);
+      changed = true;
+    }
+    if (changed) store.save();
+  }
+}
+
+function seedOfficialDropsForUser(user: StoredUser): void {
+  if (!user || user.uid === OFFICIAL_MEETYOU_UID) return;
+  const drops = (store.data.officialBroadcastHistory || [])
+    .filter((d) => !d.deleted && (d.text || d.mediaUrl))
+    .slice()
+    .sort((a, b) => a.createdAt - b.createdAt);
+  if (drops.length === 0) return;
+
+  const official = ensureOfficialAccount();
+  let conv = Object.values(store.data.conversations).find(
+    (c) =>
+      c.type === 'direct' &&
+      c.status === 'active' &&
+      Boolean(c.members?.[OFFICIAL_MEETYOU_UID]) &&
+      Boolean(c.members?.[user.uid]),
+  );
+  const firstTs = drops[0].createdAt || Date.now();
+  if (!conv) {
+    const convId = [OFFICIAL_MEETYOU_UID, user.uid].sort().join('__');
+    conv = {
+      id: convId,
+      type: 'direct',
+      members: {
+        [OFFICIAL_MEETYOU_UID]: {
+          uid: OFFICIAL_MEETYOU_UID,
+          role: 'member',
+          displayName: official.displayName,
+          privateNumber: official.privateNumber,
+          photoURL: official.photoURL || '',
+          joinedAt: firstTs,
+        },
+        [user.uid]: {
+          uid: user.uid,
+          role: 'member',
+          displayName: user.displayName,
+          privateNumber: user.privateNumber,
+          photoURL: user.photoURL || '',
+          joinedAt: firstTs,
+        },
+      },
+      memberCount: 2,
+      status: 'active',
+      createdBy: OFFICIAL_MEETYOU_UID,
+      lastMessageText: '',
+      lastMessageSenderId: OFFICIAL_MEETYOU_UID,
+      lastMessageAt: firstTs,
+      createdAt: firstTs,
+      updatedAt: firstTs,
+    };
+    store.data.conversations[convId] = conv;
+  }
+
+  if (!store.data.messages[conv.id]) store.data.messages[conv.id] = [];
+  const existingDropIds = new Set(
+    store.data.messages[conv.id].map((m) => m.officialDropId).filter((v): v is string => Boolean(v)),
+  );
+  let seededCount = 0;
+  let lastPreview = conv.lastMessageText || '';
+  let lastTs = conv.lastMessageAt || firstTs;
+
+  for (const drop of drops) {
+    if (existingDropIds.has(drop.id)) continue;
+    const msg: ChatMessage = {
+      id: crypto.randomUUID(),
+      convId: conv.id,
+      senderId: OFFICIAL_MEETYOU_UID,
+      senderName: official.displayName,
+      type: drop.mediaUrl && drop.mediaType ? drop.mediaType : 'text',
+      text: drop.text || undefined,
+      mediaUrl: drop.mediaUrl || undefined,
+      officialDropId: drop.id,
+      deliveryStatus: 'sent',
+      createdAt: drop.createdAt,
+      updatedAt: drop.createdAt,
+    };
+    store.data.messages[conv.id].push(msg);
+    lastPreview = (drop.text || (drop.mediaType === 'video' ? 'Official Video' : 'Official Photo')).slice(0, 90);
+    lastTs = drop.createdAt;
+    seededCount++;
+  }
+
+  if (seededCount > 0) {
+    conv.lastMessageText = lastPreview;
+    conv.lastMessageSenderId = OFFICIAL_MEETYOU_UID;
+    conv.lastMessageAt = lastTs;
+    conv.updatedAt = lastTs;
+    const prefKey = `${user.uid}__${conv.id}`;
+    const existingPref = store.data.chatPrefs[prefKey] || {
+      pinned: false,
+      archived: false,
+      muted: false,
+      unreadCount: 0,
+    };
+    store.data.chatPrefs[prefKey] = {
+      ...existingPref,
+      archived: false,
+      unreadCount: (existingPref.unreadCount || 0) + seededCount,
+    };
+  }
+}
+
+function flushDueScheduledMessages(filterConvId?: string): number {
+  const now = Date.now();
+  const schedMap = store.data.scheduledMessages || {};
+  const convIds = filterConvId ? [filterConvId] : Object.keys(schedMap);
+  let deliveredCount = 0;
+
+  for (const cid of convIds) {
+    const queue = schedMap[cid];
+    if (!Array.isArray(queue) || queue.length === 0) continue;
+    const due = queue.filter((q) => q.scheduledAt <= now).sort((a, b) => a.scheduledAt - b.scheduledAt);
+    if (due.length === 0) continue;
+    const remaining = queue.filter((q) => q.scheduledAt > now);
+    schedMap[cid] = remaining;
+
+    const conv = store.data.conversations[cid];
+    if (!conv || conv.status !== 'active') continue;
+    if (!store.data.messages[cid]) store.data.messages[cid] = [];
+
+    for (const item of due) {
+      const sender = store.data.users[item.senderId];
+      const msg: ChatMessage = {
+        id: crypto.randomUUID(),
+        convId: cid,
+        senderId: item.senderId,
+        senderName: item.senderName || sender?.displayName || 'Member',
+        type: item.type || 'text',
+        text: item.text,
+        mediaUrl: item.mediaUrl,
+        mediaName: item.mediaName,
+        mediaMime: item.mediaMime,
+        mediaSize: item.mediaSize,
+        durationSec: item.durationSec,
+        silent: Boolean(item.silent),
+        topicId: item.topicId,
+        topicTitle: item.topicTitle,
+        expiresAt:
+          (conv.disappearingSec || sender?.defaultDisappearingSec || store.data.siteConfig.defaultDisappearingSec || 0) > 0
+            ? now + (conv.disappearingSec || sender?.defaultDisappearingSec || store.data.siteConfig.defaultDisappearingSec || 0) * 1000
+            : null,
+        reactions: {},
+        pinned: false,
+        deletedForAll: false,
+        deliveryStatus: 'sent',
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.data.messages[cid].push(msg);
+
+      const preview = (msg.text || msg.mediaName || `[${msg.type}]`).slice(0, 90);
+      conv.lastMessageText = preview;
+      conv.lastMessageSenderId = item.senderId;
+      conv.lastMessageAt = now;
+      conv.updatedAt = now;
+
+      const recipients = Object.keys(conv.members || {}).filter((u) => u !== item.senderId);
+      for (const targetUid of recipients) {
+        const prefKey = `${targetUid}__${cid}`;
+        const existing = store.data.chatPrefs[prefKey] || {
+          pinned: false,
+          archived: false,
+          muted: false,
+          unreadCount: 0,
+        };
+        store.data.chatPrefs[prefKey] = {
+          ...existing,
+          archived: false,
+          unreadCount: (existing.unreadCount || 0) + 1,
+        };
+        sendToUser(targetUid, {
+          event: 'chat:message',
+          convId: cid,
+          message: msg,
+          senderId: item.senderId,
+        });
+        if (!existing.muted && !msg.silent) {
+          pushUserNotification(targetUid, {
+            senderId: item.senderId,
+            type: 'message',
+            title: conv.type === 'group' ? `${conv.title}: ${msg.senderName}` : msg.senderName || 'Message',
+            body: preview,
+            refId: cid,
+          });
+        }
+      }
+      sendToUser(item.senderId, {
+        event: 'chat:message',
+        convId: cid,
+        message: msg,
+        senderId: item.senderId,
+      });
+      sendToUser(item.senderId, { event: 'chat:scheduled-updated', convId: cid });
+      deliveredCount++;
+    }
+  }
+
+  if (deliveredCount > 0) {
+    store.save();
+  }
+  return deliveredCount;
+}
+
 async function startServer() {
   ensureOfficialAccount();
+  ensureOfficialBroadcastHistory();
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
@@ -843,6 +1095,7 @@ async function startServer() {
     };
 
     store.data.users[uid] = newUser;
+    seedOfficialDropsForUser(newUser);
     recordActivity(
       'auth',
       uid,
@@ -1505,13 +1758,23 @@ async function startServer() {
 
     const range = req.headers.range;
     if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
-      if (Number.isNaN(start) || start >= stat.size || end >= stat.size) {
+      const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+      if (!match) {
         res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
         return;
       }
+      let start = match[1] ? parseInt(match[1], 10) : 0;
+      let end = match[2] ? parseInt(match[2], 10) : stat.size - 1;
+      if (!match[1] && match[2]) {
+        const suffixLen = parseInt(match[2], 10);
+        start = Math.max(0, stat.size - suffixLen);
+        end = stat.size - 1;
+      }
+      if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= stat.size) {
+        res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
+        return;
+      }
+      end = Math.min(stat.size - 1, Math.max(start, end));
       const chunksize = end - start + 1;
       res.writeHead(206, {
         'Content-Range': `bytes ${start}-${end}/${stat.size}`,
@@ -1519,6 +1782,10 @@ async function startServer() {
         'Content-Length': chunksize,
         'Content-Type': contentType,
       });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
       fs.createReadStream(resolved, { start, end }).pipe(res);
     } else {
       res.writeHead(200, {
@@ -1526,6 +1793,10 @@ async function startServer() {
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes',
       });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
       fs.createReadStream(resolved).pipe(res);
     }
   });
@@ -1892,47 +2163,66 @@ async function startServer() {
     const me = req.currentUser!;
     const { peerUid } = req.body || {};
     const peer = typeof peerUid === 'string' ? store.data.users[peerUid] : undefined;
-    if (!peer || peer.uid === me.uid) {
+    if (!peer) {
       res.status(400).json({ error: 'Valid recipient user required.' });
       return;
     }
 
+    const isSelfChat = peer.uid === me.uid;
+    let conv: StoredConversation | undefined;
+    if (isSelfChat) {
+      conv = store.data.conversations[`${me.uid}__${me.uid}`];
+    } else {
+      conv = Object.values(store.data.conversations).find(
+        (c) =>
+          c.type === 'direct' &&
+          c.status === 'active' &&
+          Boolean(c.members?.[me.uid]) &&
+          Boolean(c.members?.[peer.uid]) &&
+          Object.keys(c.members).length === 2,
+      );
+    }
+
     const sorted = [me.uid, peer.uid].sort();
-    const convId = `${sorted[0]}__${sorted[1]}`;
+    const convId = conv?.id || `${sorted[0]}__${sorted[1]}`;
     const now = Date.now();
-    let conv = store.data.conversations[convId];
+    if (!conv) conv = store.data.conversations[convId];
 
     if (!conv) {
+      const members: Record<string, ConversationMember> = {
+        [me.uid]: {
+          uid: me.uid,
+          displayName: me.displayName,
+          privateNumber: me.privateNumber,
+          photoURL: me.photoURL || '',
+          role: 'member',
+          joinedAt: now,
+        },
+      };
+      if (!isSelfChat) {
+        members[peer.uid] = {
+          uid: peer.uid,
+          displayName: peer.displayName,
+          privateNumber: peer.privateNumber,
+          photoURL: peer.photoURL || '',
+          role: 'member',
+          joinedAt: now,
+        };
+      }
       conv = {
         id: convId,
         type: 'direct',
+        title: isSelfChat ? 'Saved Messages' : undefined,
         createdBy: me.uid,
-        e2eeEnabled: true,
-        memberCount: 2,
+        e2eeEnabled: !isSelfChat,
+        memberCount: Object.keys(members).length,
         lastMessageText: '',
         lastMessageSenderId: '',
         lastMessageAt: now,
         status: 'active',
         createdAt: now,
         updatedAt: now,
-        members: {
-          [me.uid]: {
-            uid: me.uid,
-            displayName: me.displayName,
-            privateNumber: me.privateNumber,
-            photoURL: me.photoURL || '',
-            role: 'member',
-            joinedAt: now,
-          },
-          [peer.uid]: {
-            uid: peer.uid,
-            displayName: peer.displayName,
-            privateNumber: peer.privateNumber,
-            photoURL: peer.photoURL || '',
-            role: 'member',
-            joinedAt: now,
-          },
-        },
+        members,
       };
       store.data.conversations[convId] = conv;
       store.save();
@@ -1949,7 +2239,7 @@ async function startServer() {
           joinedAt: now,
         };
       }
-      if (!conv.members[peer.uid]) {
+      if (!isSelfChat && !conv.members[peer.uid]) {
         conv.members[peer.uid] = {
           uid: peer.uid,
           displayName: peer.displayName,
@@ -1964,7 +2254,11 @@ async function startServer() {
       store.save();
     }
 
-    sendToUser(peer.uid, { event: 'chats:refresh', convId });
+    if (!isSelfChat) {
+      sendToUser(peer.uid, { event: 'chats:refresh', convId });
+    } else {
+      sendToUser(me.uid, { event: 'chats:refresh', convId });
+    }
     res.json({ convId, conversation: conv });
   });
 
@@ -2151,6 +2445,24 @@ async function startServer() {
       if (typeof body.onlyAdminsPost === 'boolean') conv.onlyAdminsPost = body.onlyAdminsPost;
       if (typeof body.onlyAdminsEditInfo === 'boolean') conv.onlyAdminsEditInfo = body.onlyAdminsEditInfo;
       if (typeof body.allowMemberInvites === 'boolean') conv.allowMemberInvites = body.allowMemberInvites;
+      if (typeof body.disappearingSec === 'number' && Number.isFinite(body.disappearingSec)) {
+        conv.disappearingSec = Math.max(0, Math.min(90 * 24 * 3600, Math.floor(body.disappearingSec)));
+      }
+      if (body.topicAction === 'add' && typeof body.topicTitle === 'string' && body.topicTitle.trim()) {
+        if (!Array.isArray(conv.topics)) conv.topics = [];
+        const cleanTopic = body.topicTitle.trim().slice(0, 36);
+        if (!conv.topics.some((t) => t.title.toLowerCase() === cleanTopic.toLowerCase())) {
+          const nextTopic: ConversationTopic = {
+            id: `top_${crypto.randomUUID().slice(0, 8)}`,
+            title: cleanTopic,
+            createdBy: me.uid,
+            createdAt: Date.now(),
+          };
+          conv.topics.push(nextTopic);
+        }
+      } else if (body.topicAction === 'delete' && typeof body.topicId === 'string') {
+        conv.topics = (conv.topics || []).filter((t) => t.id !== body.topicId);
+      }
       if (body.regenerateInvite) {
         if (conv.inviteCode && store.data.groupInvites[conv.inviteCode]) {
           store.data.groupInvites[conv.inviteCode].active = false;
@@ -2267,14 +2579,29 @@ async function startServer() {
       res.status(403).json({ error: 'Access denied.' });
       return;
     }
-    const msgs = store.data.messages[conv.id] || [];
+    flushDueScheduledMessages(conv.id);
+    const now = Date.now();
+    const rawMsgs = store.data.messages[conv.id] || [];
+    const activeMsgs = rawMsgs.filter(
+      (m) => (!m.expiresAt || m.expiresAt > now) && !(m.deletedForUids || []).includes(me.uid),
+    );
+    if (activeMsgs.length < rawMsgs.length) {
+      // Prune only globally expired messages; keep per-user hidden ones for other recipients
+      store.data.messages[conv.id] = rawMsgs.filter((m) => !m.expiresAt || m.expiresAt > now);
+    }
+    const topicFilter = typeof req.query.topicId === 'string' ? req.query.topicId.trim() : '';
+    const msgs = topicFilter
+      ? activeMsgs.filter((m) =>
+          topicFilter === 'general' ? !m.topicId || m.topicId === 'general' : m.topicId === topicFilter,
+        )
+      : activeMsgs;
 
     // Clear unread count & mark incoming messages read if reader respects readReceipts
     const prefKey = `${me.uid}__${conv.id}`;
     if (store.data.chatPrefs[prefKey]) {
       store.data.chatPrefs[prefKey].unreadCount = 0;
     }
-    let changed = false;
+    let changed = activeMsgs.length < rawMsgs.length;
     const readSenders = new Set<string>();
     if (me.privacy?.readReceipts !== false) {
       for (const m of msgs) {
@@ -2319,10 +2646,22 @@ async function startServer() {
         }
       }
 
-      // Check block status for direct chats
+      // Check block status & official reply permissions for direct chats
       const recipientUids = Object.keys(conv.members).filter((uid) => uid !== me.uid);
       if (conv.type === 'direct' && recipientUids.length === 1) {
         const peerUid = recipientUids[0];
+        if (peerUid === OFFICIAL_MEETYOU_UID && me.role === 'user') {
+          const allowed =
+            typeof me.canMessageOfficial === 'boolean'
+              ? me.canMessageOfficial
+              : store.data.siteConfig.allowOfficialUserMessages !== false;
+          if (!allowed) {
+            res.status(403).json({
+              error: `Sending messages to ${store.data.siteConfig.appName} is currently disabled by the administrator.`,
+            });
+            return;
+          }
+        }
         const iBlockedPeer = (store.data.blocked[me.uid] || []).some((b) => b.blockedUid === peerUid);
         const peerBlockedMe = (store.data.blocked[peerUid] || []).some((b) => b.blockedUid === me.uid);
         if (iBlockedPeer || peerBlockedMe) {
@@ -2332,7 +2671,10 @@ async function startServer() {
       }
 
       const body = req.body || {};
+      const isViewOnceMedia = Boolean(body.viewOnce && (body.type === 'image' || body.type === 'video'));
       const now = Date.now();
+      const effectiveTimerSec =
+        conv.disappearingSec || me.defaultDisappearingSec || store.data.siteConfig.defaultDisappearingSec || 0;
       const msg: ChatMessage = {
         id: typeof body.id === 'string' && body.id ? body.id : crypto.randomUUID(),
         convId: conv.id,
@@ -2384,8 +2726,14 @@ async function startServer() {
             : undefined,
         reactions: {},
         pinned: false,
+        silent: Boolean(body.silent),
+        viewOnce: isViewOnceMedia,
+        viewedByUids: isViewOnceMedia ? [] : undefined,
+        topicId: typeof body.topicId === 'string' && body.topicId.trim() ? body.topicId.trim().slice(0, 48) : undefined,
+        topicTitle: typeof body.topicTitle === 'string' && body.topicTitle.trim() ? body.topicTitle.trim().slice(0, 48) : undefined,
+        expiresAt: effectiveTimerSec > 0 ? now + effectiveTimerSec * 1000 : null,
         deletedForAll: false,
-        deliveryStatus: 'sent',
+        deliveryStatus: recipientUids.length === 0 ? 'read' : 'sent',
         createdAt: now,
         updatedAt: now,
       };
@@ -2396,25 +2744,29 @@ async function startServer() {
       const preview =
         msg.e2ee
           ? 'Encrypted message'
-          : msg.type === 'sticker'
-            ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
-            : msg.type === 'image'
-              ? 'Photo'
-              : msg.type === 'video'
-                ? 'Video'
-                : msg.type === 'audio'
-                  ? 'Voice note'
-                  : msg.type === 'document'
-                    ? msg.mediaName || 'Document'
-                    : msg.type === 'location'
-                      ? 'Location'
-                      : msg.type === 'poll'
-                        ? `Poll: ${msg.poll?.question || 'Vote now'}`
-                        : msg.type === 'event'
-                          ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
-                          : msg.type === 'contact'
-                            ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
-                            : (msg.text || '').slice(0, 90);
+          : msg.viewOnce
+            ? msg.type === 'video'
+              ? 'View-once video'
+              : 'View-once photo'
+            : msg.type === 'sticker'
+              ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
+              : msg.type === 'image'
+                ? 'Photo'
+                : msg.type === 'video'
+                  ? 'Video'
+                  : msg.type === 'audio'
+                    ? 'Voice note'
+                    : msg.type === 'document'
+                      ? msg.mediaName || 'Document'
+                      : msg.type === 'location'
+                        ? 'Location'
+                        : msg.type === 'poll'
+                          ? `Poll: ${msg.poll?.question || 'Vote now'}`
+                          : msg.type === 'event'
+                            ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
+                            : msg.type === 'contact'
+                              ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
+                              : (msg.text || '').slice(0, 90);
 
       conv.lastMessageText = preview;
       conv.lastMessageSenderId = me.uid;
@@ -2450,7 +2802,7 @@ async function startServer() {
           senderId: me.uid,
         });
 
-        if (!existing.muted) {
+        if (!existing.muted && !msg.silent) {
           pushUserNotification(targetUid, {
             senderId: me.uid,
             type: 'message',
@@ -2509,6 +2861,11 @@ async function startServer() {
         res.status(403).json({ error: 'You can only edit your own messages.' });
         return;
       }
+      if (typeof msg.text === 'string' && msg.text.trim()) {
+        if (!Array.isArray(msg.editHistory)) msg.editHistory = [];
+        msg.editHistory.push({ text: msg.text, editedAt: now });
+        if (msg.editHistory.length > 15) msg.editHistory = msg.editHistory.slice(-15);
+      }
       msg.text = body.editText;
       msg.e2ee = false;
       msg.ciphertext = undefined;
@@ -2516,6 +2873,25 @@ async function startServer() {
       msg.editedAt = now;
       syncAction = 'edit';
       syncData.text = msg.text;
+      syncData.editHistory = msg.editHistory;
+    }
+
+    if (body.deleteForMe === true) {
+      if (!Array.isArray(msg.deletedForUids)) msg.deletedForUids = [];
+      if (!msg.deletedForUids.includes(me.uid)) {
+        msg.deletedForUids.push(me.uid);
+      }
+      msg.updatedAt = now;
+      store.save();
+      sendToUser(me.uid, {
+        event: 'chat:sync',
+        convId: conv.id,
+        action: 'deleteForMe',
+        msgId: msg.id,
+        byUid: me.uid,
+      });
+      res.json({ ok: true, deletedForMe: true });
+      return;
     }
 
     if (body.deleteForAll === true) {
@@ -2528,8 +2904,12 @@ async function startServer() {
       msg.ciphertext = undefined;
       msg.mediaUrl = undefined;
       syncAction = 'deleteForAll';
-      const msgs = store.data.messages[conv.id] || [];
-      if (msgs[msgs.length - 1]?.id === msg.id) {
+      if (msg.officialDropId && (me.uid === OFFICIAL_MEETYOU_UID || me.role !== 'user')) {
+        const drop = (store.data.officialBroadcastHistory || []).find((d) => d.id === msg.officialDropId);
+        if (drop) drop.deleted = true;
+      }
+      const convMsgs = store.data.messages[conv.id] || [];
+      if (convMsgs[convMsgs.length - 1]?.id === msg.id) {
         conv.lastMessageText = 'This message was deleted';
       }
     }
@@ -2606,6 +2986,127 @@ async function startServer() {
       });
     }
     res.json({ message: msg });
+  });
+
+  app.post('/api/conversations/:convId/messages/:msgId/view-once', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const msgs = store.data.messages[conv.id] || [];
+    const msg = msgs.find((m) => m.id === req.params.msgId);
+    if (!msg || !msg.viewOnce) {
+      res.status(404).json({ error: 'View-once message not found.' });
+      return;
+    }
+    if (!Array.isArray(msg.viewedByUids)) msg.viewedByUids = [];
+    if (!msg.viewedByUids.includes(me.uid)) {
+      msg.viewedByUids.push(me.uid);
+    }
+    if (me.uid !== msg.senderId) {
+      msg.mediaUrl = undefined;
+      msg.text = undefined;
+    }
+    msg.updatedAt = Date.now();
+    store.save();
+    for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, {
+        event: 'chat:sync',
+        convId: conv.id,
+        action: 'update',
+        msgId: msg.id,
+        message: msg,
+        byUid: me.uid,
+      });
+    }
+    res.json({ message: msg });
+  });
+
+  // --- Scheduled Messages Queue ---
+  app.get('/api/conversations/:convId/scheduled', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    flushDueScheduledMessages(conv.id);
+    const items = (store.data.scheduledMessages?.[conv.id] || [])
+      .filter((s) => s.senderId === me.uid)
+      .slice()
+      .sort((a, b) => a.scheduledAt - b.scheduledAt);
+    res.json({ scheduled: items });
+  });
+
+  app.post('/api/conversations/:convId/scheduled', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv || !conv.members[me.uid]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    if (conv.type === 'group' && conv.onlyAdminsPost) {
+      const role = conv.members[me.uid].role;
+      if (role !== 'owner' && role !== 'admin' && me.role === 'user') {
+        res.status(403).json({ error: 'Only group admins can send messages in this group.' });
+        return;
+      }
+    }
+    const body = req.body || {};
+    const scheduledAt = Number(body.scheduledAt || 0);
+    if (!Number.isFinite(scheduledAt) || scheduledAt < Date.now() - 5000) {
+      res.status(400).json({ error: 'Choose a valid future date and time to schedule your message.' });
+      return;
+    }
+    const cleanText = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
+    const mediaUrl = typeof body.mediaUrl === 'string' ? body.mediaUrl.trim() : undefined;
+    if (!cleanText && !mediaUrl) {
+      res.status(400).json({ error: 'Enter a message or attach media to schedule.' });
+      return;
+    }
+    if (!store.data.scheduledMessages) store.data.scheduledMessages = {};
+    if (!store.data.scheduledMessages[conv.id]) store.data.scheduledMessages[conv.id] = [];
+
+    const item: ScheduledMessageItem = {
+      id: `sched_${crypto.randomUUID().slice(0, 12)}`,
+      convId: conv.id,
+      senderId: me.uid,
+      senderName: me.displayName,
+      type: body.type || 'text',
+      text: cleanText || undefined,
+      mediaUrl,
+      mediaName: typeof body.mediaName === 'string' ? body.mediaName : undefined,
+      mediaMime: typeof body.mediaMime === 'string' ? body.mediaMime : undefined,
+      mediaSize: typeof body.mediaSize === 'number' ? body.mediaSize : undefined,
+      durationSec: typeof body.durationSec === 'number' ? body.durationSec : undefined,
+      silent: Boolean(body.silent),
+      topicId: typeof body.topicId === 'string' && body.topicId ? body.topicId : undefined,
+      topicTitle: typeof body.topicTitle === 'string' && body.topicTitle ? body.topicTitle : undefined,
+      scheduledAt,
+      createdAt: Date.now(),
+    };
+    store.data.scheduledMessages[conv.id].push(item);
+    store.save();
+    res.status(201).json({ item });
+  });
+
+  app.delete('/api/conversations/:convId/scheduled/:schedId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const queue = store.data.scheduledMessages?.[req.params.convId] || [];
+    const target = queue.find((s) => s.id === req.params.schedId);
+    if (!target) {
+      res.status(404).json({ error: 'Scheduled message not found.' });
+      return;
+    }
+    if (target.senderId !== me.uid && me.role === 'user') {
+      res.status(403).json({ error: 'Only the sender can cancel this scheduled message.' });
+      return;
+    }
+    store.data.scheduledMessages[req.params.convId] = queue.filter((s) => s.id !== req.params.schedId);
+    store.save();
+    res.json({ ok: true });
   });
 
   // --- Storage Summary & Cleanup ---
@@ -2891,20 +3392,30 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Worldwide Location-Aware Music Search & Spotify/Music Link Resolver ---
+  // --- Worldwide Location-Aware Music Search (Nigerian Music First + Fast 1s Cache) ---
   const FALLBACK_WORLDWIDE_TRACKS: WorldwideMusicTrack[] = [
+    { id: 'w_ng_latest_1', title: 'Kese (Dance)', artist: 'Wizkid', album: 'Morayo', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_latest_2', title: 'Update', artist: 'Burna Boy', album: 'No Sign of Weakness', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_latest_3', title: 'Baby (Is It a Crime)', artist: 'Rema', album: 'Single', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_latest_4', title: 'MMS', artist: 'Asake ft. Wizkid', album: 'Lungu Boy', country: 'NG', releaseYear: 2024, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_latest_5', title: 'Awuke', artist: 'Davido ft. YG Marley', album: '5ive', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_latest_6', title: 'Gimme Dat', artist: 'Ayra Starr ft. Wizkid', album: 'Single', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_latest_7', title: 'Shaolin', artist: 'Seyi Vibez', album: 'Children of Africa', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_latest_8', title: 'Laho', artist: 'Shallipopi', album: 'Single', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_latest_9', title: 'With You', artist: 'Davido ft. Omah Lay', album: '5ive', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
     { id: 'w_ng_1', title: 'Essence', artist: 'Wizkid ft. Tems', album: 'Made in Lagos', country: 'NG', releaseYear: 2020, era: 'latest', provider: 'catalog' },
     { id: 'w_ng_2', title: 'Last Last', artist: 'Burna Boy', album: 'Love, Damini', country: 'NG', releaseYear: 2022, era: 'latest', provider: 'catalog' },
     { id: 'w_ng_3', title: 'Calm Down', artist: 'Rema', album: 'Rave & Roses', country: 'NG', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_4', title: 'Tshwala Bam', artist: 'TitoM & Yuppe', album: 'Single', country: 'ZA', releaseYear: 2024, era: 'latest', provider: 'catalog' },
     { id: 'w_ng_5', title: 'African Queen', artist: '2Baba', album: 'Face 2 Face', country: 'NG', releaseYear: 2004, era: 'classic', provider: 'catalog' },
-    { id: 'w_ng_6', title: 'Fall in Love', artist: 'D\'banj', album: 'The Entertainer', country: 'NG', releaseYear: 2008, era: 'classic', provider: 'catalog' },
-    { id: 'w_us_1', title: 'Espresso', artist: 'Sabrina Carpenter', album: 'Short n\' Sweet', country: 'US', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-    { id: 'w_us_2', title: 'Die With A Smile', artist: 'Lady Gaga & Bruno Mars', album: 'Single', country: 'US', releaseYear: 2024, era: 'latest', provider: 'catalog' },
+    { id: 'w_ng_6', title: 'Fall in Love', artist: "D'banj", album: 'The Entertainer', country: 'NG', releaseYear: 2008, era: 'classic', provider: 'catalog' },
+    { id: 'w_ng_7', title: 'Personally', artist: 'P-Square', album: 'Double Trouble', country: 'NG', releaseYear: 2013, era: 'classic', provider: 'catalog' },
+    { id: 'w_za_1', title: 'Tshwala Bam', artist: 'TitoM & Yuppe', album: 'Single', country: 'ZA', releaseYear: 2024, era: 'latest', provider: 'catalog' },
+    { id: 'w_us_1', title: 'Espresso', artist: 'Sabrina Carpenter', album: "Short n' Sweet", country: 'US', releaseYear: 2024, era: 'latest', provider: 'catalog' },
+    { id: 'w_us_2', title: 'Die With A Smile', artist: 'Lady Gaga & Bruno Mars', album: 'Single', country: 'US', releaseYear: 2025, era: 'latest', provider: 'catalog' },
     { id: 'w_us_3', title: 'Blinding Lights', artist: 'The Weeknd', album: 'After Hours', country: 'US', releaseYear: 2020, era: 'latest', provider: 'catalog' },
     { id: 'w_us_4', title: 'Billie Jean', artist: 'Michael Jackson', album: 'Thriller', country: 'US', releaseYear: 1982, era: 'classic', provider: 'catalog' },
     { id: 'w_us_5', title: 'No Scrubs', artist: 'TLC', album: 'FanMail', country: 'US', releaseYear: 1999, era: 'classic', provider: 'catalog' },
-    { id: 'w_gb_1', title: 'As It Was', artist: 'Harry Styles', album: 'Harry\'s House', country: 'GB', releaseYear: 2022, era: 'latest', provider: 'catalog' },
+    { id: 'w_gb_1', title: 'As It Was', artist: 'Harry Styles', album: "Harry's House", country: 'GB', releaseYear: 2022, era: 'latest', provider: 'catalog' },
     { id: 'w_gb_2', title: 'Someone Like You', artist: 'Adele', album: '21', country: 'GB', releaseYear: 2011, era: 'classic', provider: 'catalog' },
     { id: 'w_gb_3', title: 'Bohemian Rhapsody', artist: 'Queen', album: 'A Night at the Opera', country: 'GB', releaseYear: 1975, era: 'classic', provider: 'catalog' },
     { id: 'w_in_1', title: 'Kesariya', artist: 'Arijit Singh', album: 'Brahmastra', country: 'IN', releaseYear: 2022, era: 'latest', provider: 'catalog' },
@@ -2917,25 +3428,25 @@ async function startServer() {
   ];
 
   const COUNTRY_CHART_SEEDS: Record<string, { latest: string; classic: string }> = {
-    NG: { latest: 'afrobeats burna boy wizkid rema', classic: '2baba fela kuti p-square dbanj' },
-    GH: { latest: 'black sherif stonebwoy king promise', classic: 'sarkodie daddy lumba kojo antwi' },
-    ZA: { latest: 'amapiano tyler icu kabza de small', classic: 'miriam makeba brenda fassie' },
+    NG: { latest: 'wizkid burna boy davido rema asake ayra starr seyi vibez shallipopi', classic: '2baba fela kuti p-square dbanj lagbaja' },
+    GH: { latest: 'black sherif stonebwoy king promise olive the boy', classic: 'sarkodie daddy lumba kojo antwi' },
+    ZA: { latest: 'amapiano tyler icu kabza de small tyla', classic: 'miriam makeba brenda fassie' },
     KE: { latest: 'sauti sol bien nyashinski', classic: 'nameless sauti sol classic' },
-    US: { latest: 'billboard top hits 2024 2025', classic: 'michael jackson whitney houston 90s hits' },
-    GB: { latest: 'uk top hits dua lipa central cee', classic: 'queen adele beatles oasis' },
-    IN: { latest: 'bollywood hits arijit singh anirudh', classic: 'kishore kumar lata mangeshkar sonu nigam' },
-    BR: { latest: 'funk sertanejo anitta', classic: 'legiao urbana tom jobim' },
-    FR: { latest: 'aya nakamura gims', classic: 'charles aznavour indila daft punk' },
+    US: { latest: 'billboard top hits 2025 2026 kendrick lamar sza', classic: 'michael jackson whitney houston 90s hits' },
+    GB: { latest: 'uk top hits dua lipa central cee lola young', classic: 'queen adele beatles oasis' },
+    IN: { latest: 'bollywood hits arijit singh anirudh 2025', classic: 'kishore kumar lata mangeshkar sonu nigam' },
+    BR: { latest: 'funk sertanejo anitta 2025', classic: 'legiao urbana tom jobim' },
+    FR: { latest: 'aya nakamura gims tiakola', classic: 'charles aznavour indila daft punk' },
     DE: { latest: 'apache 207 nina chuba', classic: 'nena scorpions' },
-    JP: { latest: 'yoasobi kenshi yonezu ado', classic: 'city pop mariya takeuchi' },
-    KR: { latest: 'kpop newjeans aespa bts', classic: 'bigbang g-dragon iu classic' },
+    JP: { latest: 'yoasobi kenshi yonezu ado 2025', classic: 'city pop mariya takeuchi' },
+    KR: { latest: 'kpop newjeans aespa bts rose', classic: 'bigbang g-dragon iu classic' },
     CA: { latest: 'the weeknd drake tate mcrae', classic: 'celine dion shania twain' },
-    MX: { latest: 'peso pluma karol g', classic: 'luis miguel juan gabriel' },
+    MX: { latest: 'peso pluma karol g fuerza regida', classic: 'luis miguel juan gabriel' },
     AU: { latest: 'the kid laroi dom dolla', classic: 'tame impala ac/dc kylie minogue' },
   };
 
   async function queryItunesSongs(term: string, country: string, limit = 25): Promise<WorldwideMusicTrack[]> {
-    const cc = /^[A-Z]{2}$/.test(country) ? country : 'US';
+    const cc = /^[A-Z]{2}$/.test(country) ? country : 'NG';
     const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${cc}&media=music&entity=song&limit=${limit}`;
     const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
     if (!resp.ok) return [];
@@ -2973,7 +3484,7 @@ async function startServer() {
   }
 
   async function queryItunesRssTopSongs(country: string, limit = 30): Promise<WorldwideMusicTrack[]> {
-    const cc = /^[A-Z]{2}$/.test(country) ? country : 'US';
+    const cc = /^[A-Z]{2}$/.test(country) ? country : 'NG';
     const url = `https://itunes.apple.com/${cc.toLowerCase()}/rss/topsongs/limit=${limit}/json`;
     try {
       const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
@@ -3108,23 +3619,50 @@ async function startServer() {
     return out;
   }
 
+  function sortMusicTracksNigeriaFirst(
+    list: WorldwideMusicTrack[],
+    selectedCountry: string,
+    era: 'all' | 'latest' | 'classic',
+  ): WorldwideMusicTrack[] {
+    const tier = (t: WorldwideMusicTrack): number => {
+      if (t.country === 'NG') return selectedCountry === 'NG' ? 0 : 1;
+      if (t.country === selectedCountry) return 0;
+      return 2;
+    };
+    return list.slice().sort((a, b) => {
+      const ta = tier(a);
+      const tb = tier(b);
+      if (ta !== tb) return ta - tb;
+      if (era !== 'classic') {
+        const ya = a.releaseYear || 0;
+        const yb = b.releaseYear || 0;
+        if (ya !== yb) return yb - ya;
+      }
+      return 0;
+    });
+  }
+
+  const musicSearchCache = new Map<string, { ts: number; tracks: WorldwideMusicTrack[] }>();
+  const musicInflightMap = new Map<string, Promise<WorldwideMusicTrack[]>>();
+  const MUSIC_CACHE_TTL_MS = 1000;
+
   async function refreshLiveMusicFeed(): Promise<LiveMusicFeed> {
     const allRegions = Object.keys(COUNTRY_CHART_SEEDS);
     const prevCount = store.data.liveMusicFeed?.cycleCount || 0;
     const cycleCount = prevCount + 1;
     const startIdx = (prevCount * 3) % allRegions.length;
     const batchRegions = [
+      'NG',
       allRegions[startIdx],
       allRegions[(startIdx + 1) % allRegions.length],
-      allRegions[(startIdx + 2) % allRegions.length],
       'US',
-      'NG',
     ].filter((v, idx, arr) => arr.indexOf(v) === idx);
 
     const results = await Promise.allSettled([
-      queryDeezerGlobalChart(30),
+      queryItunesRssTopSongs('NG', 25),
       ...batchRegions.map((cc) => queryItunesRssTopSongs(cc, 15)),
-      queryItunesSongs(COUNTRY_CHART_SEEDS[batchRegions[0]]?.classic || 'greatest classic hits', batchRegions[0], 15),
+      queryDeezerGlobalChart(25),
+      queryItunesSongs(COUNTRY_CHART_SEEDS[batchRegions[0]]?.classic || '2baba fela kuti p-square', 'NG', 12),
     ]);
 
     const collected: WorldwideMusicTrack[] = [];
@@ -3133,7 +3671,11 @@ async function startServer() {
         collected.push(...r.value);
       }
     }
-    const merged = dedupeMusicTracks([...collected, ...FALLBACK_WORLDWIDE_TRACKS]).slice(0, 60);
+    const merged = sortMusicTracksNigeriaFirst(
+      dedupeMusicTracks([...collected, ...FALLBACK_WORLDWIDE_TRACKS]),
+      'NG',
+      'all',
+    ).slice(0, 60);
     const now = Date.now();
     const feed: LiveMusicFeed = {
       tracks: merged,
@@ -3166,73 +3708,102 @@ async function startServer() {
   app.get('/api/music/search', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
     const rawCountry = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : '';
-    const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : req.currentUser?.countryCode || 'US';
+    const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : req.currentUser?.countryCode || 'NG';
     const era = req.query.era === 'latest' || req.query.era === 'classic' ? req.query.era : 'all';
+    const cacheKey = `${country}:${era}:${q.toLowerCase()}`;
 
-    let tracks: WorldwideMusicTrack[] = [];
-    try {
-      if (q) {
-        const [itunesList, deezerList] = await Promise.all([
-          queryItunesSongs(q, country, 36),
-          queryDeezerTracks(q, 24),
-        ]);
-        tracks = dedupeMusicTracks([...itunesList, ...deezerList]);
-      } else {
-        const seed = COUNTRY_CHART_SEEDS[country] || { latest: 'top hits', classic: 'greatest classic hits' };
-        if (era === 'classic') {
-          const [itunesClassic, deezerClassic] = await Promise.all([
-            queryItunesSongs(seed.classic, country, 32),
-            queryDeezerTracks(seed.classic, 16),
-          ]);
-          tracks = dedupeMusicTracks([...itunesClassic, ...deezerClassic]);
-        } else if (era === 'latest') {
-          const [rssList, itunesLatest, deezerChart] = await Promise.all([
-            queryItunesRssTopSongs(country, 25),
-            queryItunesSongs(seed.latest, country, 24),
-            queryDeezerGlobalChart(20),
-          ]);
-          tracks = dedupeMusicTracks([...rssList, ...itunesLatest, ...deezerChart]);
-        } else {
-          const [rssList, latestList, classicList, deezerChart] = await Promise.all([
-            queryItunesRssTopSongs(country, 20),
-            queryItunesSongs(seed.latest, country, 20),
-            queryItunesSongs(seed.classic, country, 18),
-            queryDeezerGlobalChart(20),
-          ]);
-          tracks = dedupeMusicTracks([...rssList, ...latestList, ...classicList, ...deezerChart]);
+    const cached = musicSearchCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < MUSIC_CACHE_TTL_MS) {
+      res.json({ country, tracks: cached.tracks });
+      return;
+    }
+
+    let pending = musicInflightMap.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        let tracks: WorldwideMusicTrack[] = [];
+        try {
+          if (q) {
+            const [itunesNg, itunesCountry, deezerList] = await Promise.all([
+              country !== 'NG' ? queryItunesSongs(q, 'NG', 20) : Promise.resolve([]),
+              queryItunesSongs(q, country, 36),
+              queryDeezerTracks(q, 24),
+            ]);
+            tracks = dedupeMusicTracks([...itunesNg, ...itunesCountry, ...deezerList]);
+          } else {
+            const seed = COUNTRY_CHART_SEEDS[country] || COUNTRY_CHART_SEEDS.NG;
+            const ngSeed = COUNTRY_CHART_SEEDS.NG;
+            if (era === 'classic') {
+              const [ngClassic, itunesClassic, deezerClassic] = await Promise.all([
+                country !== 'NG' ? queryItunesSongs(ngSeed.classic, 'NG', 16) : Promise.resolve([]),
+                queryItunesSongs(seed.classic, country, 32),
+                queryDeezerTracks(seed.classic, 16),
+              ]);
+              tracks = dedupeMusicTracks([...ngClassic, ...itunesClassic, ...deezerClassic]);
+            } else if (era === 'latest') {
+              const [ngRss, rssList, itunesLatest, deezerChart] = await Promise.all([
+                country !== 'NG' ? queryItunesRssTopSongs('NG', 18) : Promise.resolve([]),
+                queryItunesRssTopSongs(country, 28),
+                queryItunesSongs(seed.latest, country, 26),
+                queryDeezerGlobalChart(20),
+              ]);
+              tracks = dedupeMusicTracks([...ngRss, ...rssList, ...itunesLatest, ...deezerChart]);
+            } else {
+              const [ngRss, rssList, latestList, classicList, deezerChart] = await Promise.all([
+                country !== 'NG' ? queryItunesRssTopSongs('NG', 18) : Promise.resolve([]),
+                queryItunesRssTopSongs(country, 24),
+                queryItunesSongs(seed.latest, country, 22),
+                queryItunesSongs(seed.classic, country, 14),
+                queryDeezerGlobalChart(18),
+              ]);
+              tracks = dedupeMusicTracks([...ngRss, ...rssList, ...latestList, ...classicList, ...deezerChart]);
+            }
+          }
+        } catch {
+          tracks = [];
         }
-      }
-    } catch {
-      tracks = [];
-    }
 
-    if (era !== 'all') {
-      const filtered = tracks.filter((t) =>
-        era === 'classic'
-          ? t.releaseYear
-            ? t.releaseYear < 2016
-            : t.era === 'classic'
-          : !t.releaseYear || t.releaseYear >= 2016,
-      );
-      if (filtered.length > 0) tracks = filtered;
-    }
-
-    if (tracks.length === 0) {
-      tracks = FALLBACK_WORLDWIDE_TRACKS.filter((t) => {
-        if (era !== 'all' && t.era !== era) return false;
-        if (q) {
-          const ql = q.toLowerCase();
-          return (
-            t.title.toLowerCase().includes(ql) ||
-            t.artist.toLowerCase().includes(ql) ||
-            (t.album || '').toLowerCase().includes(ql)
+        if (era !== 'all') {
+          const filtered = tracks.filter((t) =>
+            era === 'classic'
+              ? t.releaseYear
+                ? t.releaseYear < 2016
+                : t.era === 'classic'
+              : !t.releaseYear || t.releaseYear >= 2016,
           );
+          if (filtered.length > 0) tracks = filtered;
         }
-        return true;
-      }).sort((a, b) => (a.country === country ? -1 : b.country === country ? 1 : 0));
+
+        if (tracks.length === 0) {
+          tracks = FALLBACK_WORLDWIDE_TRACKS.filter((t) => {
+            if (era !== 'all' && t.era !== era) return false;
+            if (q) {
+              const ql = q.toLowerCase();
+              return (
+                t.title.toLowerCase().includes(ql) ||
+                t.artist.toLowerCase().includes(ql) ||
+                (t.album || '').toLowerCase().includes(ql)
+              );
+            }
+            return true;
+          });
+        }
+
+        const sorted = sortMusicTracksNigeriaFirst(tracks, country, era).slice(0, 60);
+        musicSearchCache.set(cacheKey, { ts: Date.now(), tracks: sorted });
+        if (musicSearchCache.size > 150) {
+          const oldest = musicSearchCache.keys().next().value;
+          if (oldest) musicSearchCache.delete(oldest);
+        }
+        return sorted;
+      })().finally(() => {
+        musicInflightMap.delete(cacheKey);
+      });
+      musicInflightMap.set(cacheKey, pending);
     }
 
-    res.json({ country, tracks: tracks.slice(0, 60) });
+    const resultTracks = await pending;
+    res.json({ country, tracks: resultTracks });
   });
 
   app.post('/api/music/resolve-link', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -3662,11 +4233,24 @@ async function startServer() {
         res.status(404).json({ error: 'Message not found.' });
         return;
       }
-      list.splice(idx, 1);
+      const [removed] = list.splice(idx, 1);
+      if (removed?.officialDropId) {
+        const drop = (store.data.officialBroadcastHistory || []).find((d) => d.id === removed.officialDropId);
+        if (drop) drop.deleted = true;
+      }
+      const lastRemaining = list[list.length - 1];
+      conv.lastMessageText = lastRemaining
+        ? lastRemaining.deletedForAll
+          ? 'This message was deleted'
+          : (lastRemaining.text || lastRemaining.mediaName || `[${lastRemaining.type}]`).slice(0, 90)
+        : '';
+      conv.lastMessageAt = lastRemaining?.createdAt || conv.createdAt;
+      conv.updatedAt = Date.now();
       addAuditLog(actor, 'FOUNDER_DELETE_MESSAGE', 'message', req.params.msgId, `Conversation ${conv.id}`);
       store.saveImmediate();
       for (const uid of Object.keys(conv.members || {})) {
         sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'reload' });
+        sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
       }
       res.json({ ok: true });
     },
@@ -3784,10 +4368,14 @@ async function startServer() {
       privateNumber,
       email: typeof body.email === 'string' ? body.email.trim().toLowerCase() : undefined,
       bio: typeof body.bio === 'string' ? body.bio.slice(0, 240) : '',
+      department: typeof body.department === 'string' ? body.department.trim().slice(0, 80) : '',
+      jobTitle: typeof body.jobTitle === 'string' ? body.jobTitle.trim().slice(0, 80) : '',
       photoURL: typeof body.photoURL === 'string' ? body.photoURL.slice(0, 500) : '',
       isOnline: false,
       lastSeen: now,
       verified: Boolean(body.verified),
+      canMessageOfficial:
+        typeof body.canMessageOfficial === 'boolean' ? body.canMessageOfficial : undefined,
       role: body.role === 'admin' || body.role === 'founder' ? body.role : 'user',
       accountStatus:
         body.accountStatus === 'suspended' || body.accountStatus === 'banned' || body.accountStatus === 'deactivated'
@@ -3803,6 +4391,7 @@ async function startServer() {
     };
 
     store.data.users[uid] = newUser;
+    seedOfficialDropsForUser(newUser);
     addAuditLog(actor, 'ADMIN_CREATE_USER', 'user', uid, `Created ${displayName} (${privateNumber})`);
     store.saveImmediate();
     res.status(201).json({ user: store.sanitizeUser(newUser) });
@@ -3847,8 +4436,15 @@ async function startServer() {
       target.email = body.email.trim().toLowerCase() || undefined;
     }
     if (typeof body.bio === 'string') target.bio = body.bio.slice(0, 240);
+    if (typeof body.department === 'string') target.department = body.department.trim().slice(0, 80);
+    if (typeof body.jobTitle === 'string') target.jobTitle = body.jobTitle.trim().slice(0, 80);
     if (typeof body.photoURL === 'string') target.photoURL = body.photoURL.slice(0, 500);
     if (typeof body.verified === 'boolean') target.verified = body.verified;
+    if (body.canMessageOfficial === null) {
+      delete target.canMessageOfficial;
+    } else if (typeof body.canMessageOfficial === 'boolean') {
+      target.canMessageOfficial = body.canMessageOfficial;
+    }
     if (body.role === 'user' || body.role === 'admin' || body.role === 'founder') {
       target.role = body.role;
     }
@@ -3963,6 +4559,8 @@ async function startServer() {
       account: store.sanitizeUser(official),
       totalDirectChats,
       activeRecipientCount,
+      allowOfficialUserMessages: store.data.siteConfig.allowOfficialUserMessages !== false,
+      broadcastDrops: (store.data.officialBroadcastHistory || []).filter((d) => !d.deleted).slice().reverse(),
       recentDispatches: recentDispatches.slice(0, 15),
     });
   });
@@ -3988,6 +4586,7 @@ async function startServer() {
   app.post('/api/admin/official-account/message-all', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.currentUser!;
     const official = ensureOfficialAccount();
+    ensureOfficialBroadcastHistory();
     const body = req.body || {};
     const cleanText = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
     const mediaUrl = typeof body.mediaUrl === 'string' ? body.mediaUrl.trim().slice(0, 600) : '';
@@ -4002,6 +4601,15 @@ async function startServer() {
       (u) => u.uid !== OFFICIAL_MEETYOU_UID && u.accountStatus === 'active',
     );
     const now = Date.now();
+    const dropId = `drop_${crypto.randomUUID().slice(0, 12)}`;
+    store.data.officialBroadcastHistory!.push({
+      id: dropId,
+      text: cleanText || undefined,
+      mediaUrl: mediaUrl || undefined,
+      mediaType,
+      createdAt: now,
+      deleted: false,
+    });
     const previewSnippet = (cleanText || (mediaType === 'video' ? 'Official Video' : 'Official Photo')).slice(0, 90);
     let deliveredCount = 0;
 
@@ -4010,7 +4618,7 @@ async function startServer() {
         (c) => c.type === 'direct' && c.status === 'active' && Boolean(c.members?.[OFFICIAL_MEETYOU_UID]) && Boolean(c.members?.[user.uid]),
       );
       if (!conv) {
-        const convId = crypto.randomUUID();
+        const convId = [OFFICIAL_MEETYOU_UID, user.uid].sort().join('__');
         const members: Record<string, ConversationMember> = {
           [OFFICIAL_MEETYOU_UID]: {
             uid: OFFICIAL_MEETYOU_UID,
@@ -4054,6 +4662,7 @@ async function startServer() {
         type: mediaUrl && mediaType ? mediaType : 'text',
         text: cleanText || undefined,
         mediaUrl: mediaUrl || undefined,
+        officialDropId: dropId,
         deliveryStatus: userSockets.has(user.uid) ? 'delivered' : 'sent',
         createdAt: now,
         updatedAt: now,
@@ -4106,7 +4715,7 @@ async function startServer() {
       'OFFICIAL_MESSAGE_ALL',
       'official_account',
       OFFICIAL_MEETYOU_UID,
-      `Sent official DM to ${deliveredCount} user(s): ${previewSnippet}`,
+      `Sent official DM (${dropId}) to ${deliveredCount} user(s): ${previewSnippet}`,
     );
     store.saveImmediate();
     res.json({
@@ -4114,7 +4723,67 @@ async function startServer() {
       deliveredCount,
       totalUsers: recipients.length,
       messageText: previewSnippet,
+      dropId,
     });
+  });
+
+  app.delete('/api/admin/official-account/drops/:dropId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    ensureOfficialBroadcastHistory();
+    const dropId = req.params.dropId;
+    const drop = (store.data.officialBroadcastHistory || []).find((d) => d.id === dropId);
+    if (!drop) {
+      res.status(404).json({ error: 'Official drop not found.' });
+      return;
+    }
+    drop.deleted = true;
+
+    let removedMessages = 0;
+    for (const conv of Object.values(store.data.conversations)) {
+      if (conv.type !== 'direct' || !conv.members?.[OFFICIAL_MEETYOU_UID]) continue;
+      const list = store.data.messages[conv.id];
+      if (!Array.isArray(list) || list.length === 0) continue;
+      const before = list.length;
+      const filtered = list.filter((m) => {
+        if (m.officialDropId === dropId) return false;
+        if (
+          !m.officialDropId &&
+          m.senderId === OFFICIAL_MEETYOU_UID &&
+          m.createdAt === drop.createdAt &&
+          (m.text || '') === (drop.text || '')
+        ) {
+          return false;
+        }
+        return true;
+      });
+      if (filtered.length !== before) {
+        removedMessages += before - filtered.length;
+        store.data.messages[conv.id] = filtered;
+        const lastRemaining = filtered[filtered.length - 1];
+        conv.lastMessageText = lastRemaining
+          ? lastRemaining.deletedForAll
+            ? 'This message was deleted'
+            : (lastRemaining.text || lastRemaining.mediaName || `[${lastRemaining.type}]`).slice(0, 90)
+          : '';
+        conv.lastMessageAt = lastRemaining?.createdAt || conv.createdAt;
+        conv.lastMessageSenderId = lastRemaining?.senderId || '';
+        conv.updatedAt = Date.now();
+        for (const uid of Object.keys(conv.members)) {
+          sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'reload' });
+          sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+        }
+      }
+    }
+
+    addAuditLog(
+      actor,
+      'OFFICIAL_DELETE_DROP',
+      'official_account',
+      dropId,
+      `Deleted official drop everywhere (${removedMessages} message copies removed)`,
+    );
+    store.saveImmediate();
+    res.json({ ok: true, removedMessages });
   });
 
   app.patch('/api/admin/conversations/:convId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
@@ -4217,6 +4886,19 @@ async function startServer() {
       allowStatusPosting: typeof body.allowStatusPosting === 'boolean' ? body.allowStatusPosting : current.allowStatusPosting ?? true,
       allowMediaUploads: typeof body.allowMediaUploads === 'boolean' ? body.allowMediaUploads : current.allowMediaUploads ?? true,
       allowStickers: typeof body.allowStickers === 'boolean' ? body.allowStickers : current.allowStickers ?? true,
+      allowOfficialUserMessages:
+        typeof body.allowOfficialUserMessages === 'boolean'
+          ? body.allowOfficialUserMessages
+          : current.allowOfficialUserMessages ?? true,
+      orgName: typeof body.orgName === 'string' ? body.orgName.trim().slice(0, 60) : current.orgName || current.appName,
+      orgComplianceNotice:
+        typeof body.orgComplianceNotice === 'string'
+          ? body.orgComplianceNotice.trim().slice(0, 400)
+          : current.orgComplianceNotice || '',
+      defaultDisappearingSec:
+        typeof body.defaultDisappearingSec === 'number' && Number.isFinite(body.defaultDisappearingSec)
+          ? Math.max(0, Math.min(90 * 24 * 3600, Math.floor(body.defaultDisappearingSec)))
+          : current.defaultDisappearingSec || 0,
       maxUploadMb: typeof body.maxUploadMb === 'number' ? Math.max(1, Math.min(150, body.maxUploadMb)) : current.maxUploadMb,
       spamRateLimitPerMin: typeof body.spamRateLimitPerMin === 'number' ? Math.max(5, Math.min(300, body.spamRateLimitPerMin)) : current.spamRateLimitPerMin,
       updatedBy: actor.displayName,
@@ -4654,6 +5336,14 @@ async function startServer() {
       void refreshLiveMusicFeed().catch(() => {});
     }, LIVE_MUSIC_INTERVAL_MS);
     musicTimer.unref?.();
+    const schedTimer = setInterval(() => {
+      try {
+        flushDueScheduledMessages();
+      } catch {
+        // ignore scheduled flush tick error
+      }
+    }, 5000);
+    schedTimer.unref?.();
   });
 }
 

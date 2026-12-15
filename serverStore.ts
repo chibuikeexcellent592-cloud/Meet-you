@@ -14,9 +14,11 @@ import type {
   DeviceSession,
   LiveMusicFeed,
   NotificationItem,
+  OfficialBroadcastDrop,
   PrivacySettings,
   ReportRecord,
   ScheduledCallItem,
+  ScheduledMessageItem,
   SiteConfig,
   StarredMessage,
   StatusUpdate,
@@ -80,6 +82,7 @@ export interface StoreSchema {
   statuses: Record<string, StatusUpdate>;
   calls: Record<string, CallRecord>;
   scheduledCalls: Record<string, ScheduledCallItem>;
+  scheduledMessages: Record<string, ScheduledMessageItem[]>;
   stickers: Record<string, StickerItem>;
   notifications: Record<string, NotificationItem[]>; // key: uid
   reports: Record<string, ReportRecord>;
@@ -89,6 +92,7 @@ export interface StoreSchema {
   founderCredential: FounderCredentialRecord | null;
   siteConfig: SiteConfig;
   liveMusicFeed?: LiveMusicFeed;
+  officialBroadcastHistory?: OfficialBroadcastDrop[];
 }
 
 export const DEFAULT_PRIVACY: PrivacySettings = {
@@ -109,7 +113,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   accentColor: '#0284C7',
   primarySkyColor: '#87CEEB',
   navLabels: {
-    updates: 'Updates',
+    updates: 'Groups',
     calls: 'Calls',
     chats: 'Chats',
     settings: 'Settings',
@@ -148,6 +152,10 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   allowStatusPosting: true,
   allowMediaUploads: true,
   allowStickers: true,
+  allowOfficialUserMessages: true,
+  orgName: 'MEET YOU',
+  orgComplianceNotice: '',
+  defaultDisappearingSec: 0,
   maxUploadMb: 100,
   spamRateLimitPerMin: 60,
   updatedBy: '',
@@ -165,6 +173,39 @@ function svgStickerUrl(bg: string, border: string, title: string, accent: string
     }
     <circle cx="110" cy="64" r="10" fill="${accent}" opacity="0.22"/>
     <text x="110" y="122" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="30" fill="${accent}">${title}</text>
+  </svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function animatedSvgStickerUrl(
+  bg: string,
+  border: string,
+  title: string,
+  accent: string,
+  motion: 'pulse' | 'bounce' | 'spin' | 'wave'
+): string {
+  const anim =
+    motion === 'pulse'
+      ? `<animateTransform attributeName="transform" type="scale" values="1;1.07;1" dur="1.1s" repeatCount="indefinite" additive="sum"/>`
+      : motion === 'bounce'
+        ? `<animateTransform attributeName="transform" type="translate" values="0,0;0,-9;0,0" dur="0.9s" repeatCount="indefinite"/>`
+        : motion === 'spin'
+          ? `<animateTransform attributeName="transform" type="rotate" values="-5 110 110;5 110 110;-5 110 110" dur="1.2s" repeatCount="indefinite"/>`
+          : `<animateTransform attributeName="transform" type="rotate" values="-8 110 110;8 110 110;-8 110 110" dur="0.8s" repeatCount="indefinite"/>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220" width="220" height="220">
+    <g transform-origin="110 110">
+      ${anim}
+      <rect x="18" y="34" width="184" height="152" rx="48" fill="${bg}" stroke="${border}" stroke-width="10"/>
+      <circle cx="48" cy="64" r="10" fill="${accent}" opacity="0.35">
+        <animate attributeName="opacity" values="0.2;0.85;0.2" dur="1.1s" repeatCount="indefinite"/>
+      </circle>
+      <circle cx="172" cy="156" r="8" fill="${accent}" opacity="0.35">
+        <animate attributeName="opacity" values="0.85;0.2;0.85" dur="1.1s" repeatCount="indefinite"/>
+      </circle>
+      <text x="110" y="122" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="30" fill="${accent}">${title}</text>
+      <rect x="74" y="144" width="72" height="18" rx="9" fill="${accent}" opacity="0.18"/>
+      <text x="110" y="157" text-anchor="middle" font-family="JetBrains Mono, monospace" font-weight="700" font-size="11" fill="${accent}">GIF</text>
+    </g>
   </svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
@@ -199,6 +240,33 @@ export function buildDefaultStickers(): Record<string, StickerItem> {
       createdAt: now,
     };
   }
+  const animatedDefs: Array<{
+    id: string;
+    name: string;
+    bg: string;
+    border: string;
+    text: string;
+    accent: string;
+    motion: 'pulse' | 'bounce' | 'spin' | 'wave';
+  }> = [
+    { id: 'stk_gif_wave', name: 'WAVE!', bg: '#0284C7', border: '#FFFFFF', text: 'WAVE!', accent: '#FFFFFF', motion: 'wave' },
+    { id: 'stk_gif_heart', name: 'HEART', bg: '#E11D48', border: '#FFFFFF', text: 'HEART', accent: '#FFFFFF', motion: 'pulse' },
+    { id: 'stk_gif_rocket', name: 'ROCKET', bg: '#102A43', border: '#87CEEB', text: 'ROCKET', accent: '#87CEEB', motion: 'bounce' },
+    { id: 'stk_gif_party', name: 'PARTY!', bg: '#7C3AED', border: '#FFFFFF', text: 'PARTY!', accent: '#FFFFFF', motion: 'spin' },
+  ];
+  for (const a of animatedDefs) {
+    map[a.id] = {
+      id: a.id,
+      name: a.name,
+      packName: 'Animated GIF',
+      imageUrl: animatedSvgStickerUrl(a.bg, a.border, a.text, a.accent, a.motion),
+      creatorUid: 'system',
+      creatorName: 'MEET YOU',
+      isPublic: true,
+      isBuiltIn: true,
+      createdAt: now,
+    };
+  }
   return map;
 }
 
@@ -216,6 +284,7 @@ function createInitialStore(): StoreSchema {
     statuses: {},
     calls: {},
     scheduledCalls: {},
+    scheduledMessages: {},
     stickers: buildDefaultStickers(),
     notifications: {},
     reports: {},
@@ -224,6 +293,7 @@ function createInitialStore(): StoreSchema {
     activityFeed: [],
     founderCredential: null,
     siteConfig: { ...DEFAULT_SITE_CONFIG, updatedAt: Date.now() },
+    officialBroadcastHistory: [],
   };
 }
 
@@ -262,6 +332,14 @@ class MeetYouStore {
         merged.maxUploadMb = 100;
         migrated = true;
       }
+      if (!merged.navLabels || merged.navLabels.updates === 'Updates') {
+        merged.navLabels = {
+          ...(DEFAULT_SITE_CONFIG.navLabels!),
+          ...(merged.navLabels || {}),
+          updates: 'Groups',
+        };
+        migrated = true;
+      }
       return { config: merged, migrated };
     };
 
@@ -279,7 +357,11 @@ class MeetYouStore {
           stickers: { ...(parsed.stickers || {}), ...buildDefaultStickers() },
           favourites: parsed.favourites || {},
           scheduledCalls: parsed.scheduledCalls || {},
+          scheduledMessages: parsed.scheduledMessages || {},
           activityFeed: Array.isArray(parsed.activityFeed) ? parsed.activityFeed : [],
+          officialBroadcastHistory: Array.isArray(parsed.officialBroadcastHistory)
+            ? parsed.officialBroadcastHistory
+            : [],
           siteConfig: config,
         },
       };

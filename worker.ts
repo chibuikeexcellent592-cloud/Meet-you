@@ -8,13 +8,16 @@ import type {
   ContactItem,
   Conversation,
   ConversationMember,
+  ConversationTopic,
   CustomChatList,
   DeviceSession,
   LiveMusicFeed,
   NotificationItem,
+  OfficialBroadcastDrop,
   PrivacySettings,
   ReportRecord,
   ScheduledCallItem,
+  ScheduledMessageItem,
   SiteConfig,
   StarredMessage,
   StatusUpdate,
@@ -156,7 +159,7 @@ const DEFAULT_SITE_CONFIG: SiteConfig = {
   accentColor: '#0284C7',
   primarySkyColor: '#87CEEB',
   navLabels: {
-    updates: 'Updates',
+    updates: 'Groups',
     calls: 'Calls',
     chats: 'Chats',
     settings: 'Settings',
@@ -173,15 +176,15 @@ const DEFAULT_SITE_CONFIG: SiteConfig = {
     '1. 10-Digit Private Number Identity: Your MEET YOU account is anchored to an automatically assigned 10-digit Private Number and your chosen display name. You are responsible for safeguarding your account password, optional 2-step verification PIN, and 4-digit Locked Chats vault code.',
     '2. Permanent Account Persistence: Every registered MEET YOU account and its associated profile settings remain saved permanently on the platform across sessions and server restarts. Accounts are never automatically purged; only an authorized Administrator or the Platform Founder may suspend, edit, delete, or wipe accounts.',
     '3. End-to-End Encryption & Vault Security: Direct 1-to-1 chats support device-level ECDH P-256 + AES-GCM-256 encryption. You acknowledge that locking a chat moves it exclusively into your private 4-digit PIN vault and that losing device keys or passwords without recovery setup may limit local decryption of older ciphertexts.',
-    '4. Status Media, Stickers & Worldwide Music: You retain ownership of photos, videos, text overlays, and custom stickers you upload, while granting MEET YOU a limited technical license to stream and deliver them to your permitted audience. Status updates automatically expire after 24 hours unless removed earlier.',
+    '4. Groups, Stickers & Worldwide Music: You retain ownership of photos, videos, documents, and custom stickers you upload, while granting MEET YOU a limited technical license to stream and deliver them to your permitted audience.',
     '5. Acceptable Use & Safety: Do not use MEET YOU for spam, harassment, impersonation, malware, or unlawful distribution. Administrators and the Founder may investigate user reports, pause features, or remove violating content and accounts.',
   ].join('\n\n'),
   privacyText: [
     'MEET YOU Privacy Policy (Zero-Phone / Zero-Email Architecture)',
     '1. Minimal Identity Collection: Standard registration requires only your display name and an optional password—MEET YOU never asks for your mobile phone number or email address to register or chat.',
     '2. Strict Number-Only Discovery: Other members cannot browse a public directory or receive unsolicited contact suggestions; they can initiate a new chat only by entering or pasting your exact 10-digit Private Number or opening your direct invite link.',
-    '3. Granular Privacy Controls: Under Settings -> Privacy, you control who can see your Last Seen & Online status, Profile Photo, About bio, Status updates, and Read Receipts, and you can enable Disappearing Message Timers or lock individual conversations behind a 4-digit code.',
-    '4. Encryption & Media Handling: Uploaded status videos, images, voice notes, and attachments are stored strictly for authenticated delivery and HTTP range streaming. Status stories auto-expire after 24 hours; custom stickers remain in your chosen library.',
+    '3. Granular Privacy Controls: Under Settings -> Privacy, you control who can see your Last Seen & Online status, Profile Photo, About bio, and Read Receipts, and you can enable Disappearing Message Timers or lock individual conversations behind a 4-digit code.',
+    '4. Encryption & Media Handling: Uploaded videos, images, voice notes, and attachments are stored strictly for authenticated delivery and HTTP range streaming.',
     '5. Worldwide Music Discovery: Location-aware music browsing uses only your chosen region/country selector to query public track previews and never shares your exact GPS coordinates or identity with third-party catalogs.',
     '6. Permanent Storage & Founder Governance: Registered accounts and chat history remain persistently stored until deleted by an Administrator or the Platform Founder.',
   ].join('\n\n'),
@@ -195,6 +198,10 @@ const DEFAULT_SITE_CONFIG: SiteConfig = {
   allowStatusPosting: true,
   allowMediaUploads: true,
   allowStickers: true,
+  allowOfficialUserMessages: true,
+  orgName: 'MEET YOU',
+  orgComplianceNotice: '',
+  defaultDisappearingSec: 0,
   maxUploadMb: 100,
   spamRateLimitPerMin: 60,
   updatedBy: '',
@@ -215,6 +222,25 @@ function svgStickerUrl(
         ? `<rect x="14" y="42" width="192" height="136" rx="44" fill="${bg}" stroke="${border}" stroke-width="10"/>`
         : `<polygon points="110,12 138,62 195,52 178,108 206,158 148,168 110,208 72,168 14,158 42,108 25,52 82,62" fill="${bg}" stroke="${border}" stroke-width="8" stroke-linejoin="round"/>`
   }<circle cx="110" cy="64" r="10" fill="${accent}" opacity="0.22"/><text x="110" y="122" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="30" fill="${accent}">${title}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function animatedSvgStickerUrl(
+  bg: string,
+  border: string,
+  title: string,
+  accent: string,
+  motion: 'pulse' | 'bounce' | 'spin' | 'wave',
+): string {
+  const anim =
+    motion === 'pulse'
+      ? `<animateTransform attributeName="transform" type="scale" values="1;1.07;1" dur="1.1s" repeatCount="indefinite" additive="sum"/>`
+      : motion === 'bounce'
+        ? `<animateTransform attributeName="transform" type="translate" values="0,0;0,-9;0,0" dur="0.9s" repeatCount="indefinite"/>`
+        : motion === 'spin'
+          ? `<animateTransform attributeName="transform" type="rotate" values="-5 110 110;5 110 110;-5 110 110" dur="1.2s" repeatCount="indefinite"/>`
+          : `<animateTransform attributeName="transform" type="rotate" values="-8 110 110;8 110 110;-8 110 110" dur="0.8s" repeatCount="indefinite"/>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220" width="220" height="220"><g transform-origin="110 110">${anim}<rect x="18" y="34" width="184" height="152" rx="48" fill="${bg}" stroke="${border}" stroke-width="10"/><circle cx="48" cy="64" r="10" fill="${accent}" opacity="0.35"><animate attributeName="opacity" values="0.2;0.85;0.2" dur="1.1s" repeatCount="indefinite"/></circle><circle cx="172" cy="156" r="8" fill="${accent}" opacity="0.35"><animate attributeName="opacity" values="0.85;0.2;0.85" dur="1.1s" repeatCount="indefinite"/></circle><text x="110" y="122" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="30" fill="${accent}">${title}</text><rect x="74" y="144" width="72" height="18" rx="9" fill="${accent}" opacity="0.18"/><text x="110" y="157" text-anchor="middle" font-family="JetBrains Mono, monospace" font-weight="700" font-size="11" fill="${accent}">GIF</text></g></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
@@ -250,6 +276,33 @@ function buildDefaultStickers(): Record<string, StickerItem> {
       name: d.name,
       packName: d.packName,
       imageUrl: svgStickerUrl(d.bg, d.border, d.text, d.accent, d.shape),
+      creatorUid: 'system',
+      creatorName: 'MEET YOU',
+      isPublic: true,
+      isBuiltIn: true,
+      createdAt: now,
+    };
+  }
+  const animatedDefs: Array<{
+    id: string;
+    name: string;
+    bg: string;
+    border: string;
+    text: string;
+    accent: string;
+    motion: 'pulse' | 'bounce' | 'spin' | 'wave';
+  }> = [
+    { id: 'stk_gif_wave', name: 'WAVE!', bg: '#0284C7', border: '#FFFFFF', text: 'WAVE!', accent: '#FFFFFF', motion: 'wave' },
+    { id: 'stk_gif_heart', name: 'HEART', bg: '#E11D48', border: '#FFFFFF', text: 'HEART', accent: '#FFFFFF', motion: 'pulse' },
+    { id: 'stk_gif_rocket', name: 'ROCKET', bg: '#102A43', border: '#87CEEB', text: 'ROCKET', accent: '#87CEEB', motion: 'bounce' },
+    { id: 'stk_gif_party', name: 'PARTY!', bg: '#7C3AED', border: '#FFFFFF', text: 'PARTY!', accent: '#FFFFFF', motion: 'spin' },
+  ];
+  for (const a of animatedDefs) {
+    map[a.id] = {
+      id: a.id,
+      name: a.name,
+      packName: 'Animated GIF',
+      imageUrl: animatedSvgStickerUrl(a.bg, a.border, a.text, a.accent, a.motion),
       creatorUid: 'system',
       creatorName: 'MEET YOU',
       isPublic: true,
@@ -778,6 +831,29 @@ function dedupeMusicTracks(list: WorldwideMusicTrack[]): WorldwideMusicTrack[] {
   return out;
 }
 
+function sortMusicTracksNigeriaFirst(
+  list: WorldwideMusicTrack[],
+  selectedCountry: string,
+  era: 'all' | 'latest' | 'classic',
+): WorldwideMusicTrack[] {
+  const tier = (t: WorldwideMusicTrack): number => {
+    if (t.country === 'NG') return selectedCountry === 'NG' ? 0 : 1;
+    if (t.country === selectedCountry) return 0;
+    return 2;
+  };
+  return list.slice().sort((a, b) => {
+    const ta = tier(a);
+    const tb = tier(b);
+    if (ta !== tb) return ta - tb;
+    if (era !== 'classic') {
+      const ya = a.releaseYear || 0;
+      const yb = b.releaseYear || 0;
+      if (ya !== yb) return yb - ya;
+    }
+    return 0;
+  });
+}
+
 // --- Durable Object Persistent State + WebSocket Hub ---
 export class MeetYouStoreDO {
   private state: DOState;
@@ -799,14 +875,17 @@ export class MeetYouStoreDO {
   private statuses: Record<string, StatusUpdate> = {};
   private calls: Record<string, CallRecord> = {};
   private scheduledCalls: Record<string, ScheduledCallItem> = {};
+  private scheduledMessages: Record<string, ScheduledMessageItem[]> = {};
   private stickers: Record<string, StickerItem> = buildDefaultStickers();
   private notifications: Record<string, NotificationItem[]> = {};
   private reports: Record<string, ReportRecord> = {};
   private announcements: Record<string, Announcement> = {};
   private auditLogs: AuditLog[] = [];
   private activityFeed: ActivityEvent[] = [];
+  private officialBroadcastHistory: OfficialBroadcastDrop[] = [];
   private liveMusicFeed: LiveMusicFeed | null = null;
   private messagesCache: Map<string, ChatMessage[]> = new Map();
+  private musicSearchCache: Map<string, { ts: number; tracks: WorldwideMusicTrack[] }> = new Map();
 
   private userSockets = new Map<string, Set<ClientSocketRecord>>();
   private callMetrics = { activeCalls: 0, totalSignaled: 0, failedSignals: 0 };
@@ -930,7 +1009,7 @@ export class MeetYouStoreDO {
     await this.state.blockConcurrencyWhile(async () => {
       if (this.initialized) return;
       const st = this.state.storage;
-      const [
+    const [
         cfg,
         founder,
         secret,
@@ -945,6 +1024,7 @@ export class MeetYouStoreDO {
         statuses,
         calls,
         scheduledCalls,
+        scheduledMessages,
         stickers,
         notifications,
         reports,
@@ -952,6 +1032,7 @@ export class MeetYouStoreDO {
         auditLogs,
         activityFeed,
         liveMusic,
+        officialDrops,
       ] = await Promise.all([
         st.get<SiteConfig>('meta:cfg'),
         st.get<FounderCredentialRecord | null>('meta:founder'),
@@ -967,6 +1048,7 @@ export class MeetYouStoreDO {
         st.get<Record<string, StatusUpdate>>('statuses'),
         st.get<Record<string, CallRecord>>('calls'),
         st.get<Record<string, ScheduledCallItem>>('scheduledCalls'),
+        st.get<Record<string, ScheduledMessageItem[]>>('scheduledMessages'),
         st.get<Record<string, StickerItem>>('stickers'),
         st.get<Record<string, NotificationItem[]>>('notifications'),
         st.get<Record<string, ReportRecord>>('reports'),
@@ -974,9 +1056,17 @@ export class MeetYouStoreDO {
         st.get<AuditLog[]>('auditLogs'),
         st.get<ActivityEvent[]>('activityFeed'),
         st.get<LiveMusicFeed>('meta:liveMusic'),
+        st.get<OfficialBroadcastDrop[]>('meta:officialDrops'),
       ]);
 
       this.siteConfig = { ...DEFAULT_SITE_CONFIG, ...(cfg || {}) };
+      if (!this.siteConfig.navLabels || this.siteConfig.navLabels.updates === 'Updates') {
+        this.siteConfig.navLabels = {
+          ...(DEFAULT_SITE_CONFIG.navLabels!),
+          ...(this.siteConfig.navLabels || {}),
+          updates: 'Groups',
+        };
+      }
       this.founderCredential = founder || null;
       this.sessionSecret =
         this.env.SESSION_SECRET ||
@@ -998,6 +1088,7 @@ export class MeetYouStoreDO {
       this.statuses = statuses || {};
       this.calls = calls || {};
       this.scheduledCalls = scheduledCalls || {};
+      this.scheduledMessages = scheduledMessages || {};
       this.stickers = { ...(stickers || {}), ...buildDefaultStickers() };
       this.notifications = notifications || {};
       this.reports = reports || {};
@@ -1005,9 +1096,231 @@ export class MeetYouStoreDO {
       this.auditLogs = Array.isArray(auditLogs) ? auditLogs : [];
       this.activityFeed = Array.isArray(activityFeed) ? activityFeed : [];
       this.liveMusicFeed = liveMusic || null;
+      this.officialBroadcastHistory = Array.isArray(officialDrops) ? officialDrops : [];
       await this.ensureOfficialAccount(true);
+      await this.ensureOfficialBroadcastHistory();
       this.initialized = true;
     });
+  }
+
+  private async ensureOfficialBroadcastHistory(): Promise<OfficialBroadcastDrop[]> {
+    if (this.officialBroadcastHistory.length === 0) {
+      const reconstructed: OfficialBroadcastDrop[] = [];
+      const seenKey = new Set<string>();
+      for (const conv of Object.values(this.conversations)) {
+        if (conv.type !== 'direct' || !conv.members?.[OFFICIAL_MEETYOU_UID]) continue;
+        const msgs = await this.getMessages(conv.id);
+        for (const m of msgs) {
+          if (m.senderId !== OFFICIAL_MEETYOU_UID || m.deletedForAll) continue;
+          const k = `${m.createdAt || 0}__${m.text || ''}__${m.mediaUrl || ''}`;
+          if (seenKey.has(k)) continue;
+          seenKey.add(k);
+          const dropId = m.officialDropId || `drop_${randomHex(5)}`;
+          m.officialDropId = dropId;
+          reconstructed.push({
+            id: dropId,
+            text: m.text || undefined,
+            mediaUrl: m.mediaUrl || undefined,
+            mediaType: m.type === 'video' ? 'video' : m.type === 'image' ? 'image' : undefined,
+            createdAt: m.createdAt || Date.now(),
+            deleted: false,
+          });
+        }
+      }
+      if (reconstructed.length > 0) {
+        reconstructed.sort((a, b) => a.createdAt - b.createdAt);
+        this.officialBroadcastHistory = reconstructed;
+        await this.state.storage.put('meta:officialDrops', this.officialBroadcastHistory);
+      }
+    }
+    return this.officialBroadcastHistory;
+  }
+
+  private async seedOfficialDropsForUser(user: StoredUser): Promise<void> {
+    if (!user || user.uid === OFFICIAL_MEETYOU_UID || user.accountStatus !== 'active') return;
+    const official = await this.ensureOfficialAccount(true);
+    const drops = (await this.ensureOfficialBroadcastHistory()).filter((d) => !d.deleted);
+    if (drops.length === 0) return;
+
+    let conv = Object.values(this.conversations).find(
+      (c) =>
+        c.type === 'direct' &&
+        c.status === 'active' &&
+        Boolean(c.members?.[OFFICIAL_MEETYOU_UID]) &&
+        Boolean(c.members?.[user.uid]),
+    );
+    const firstTs = drops[0].createdAt || Date.now();
+    if (!conv) {
+      const convId = [OFFICIAL_MEETYOU_UID, user.uid].sort().join('__');
+      conv = {
+        id: convId,
+        type: 'direct',
+        members: {
+          [OFFICIAL_MEETYOU_UID]: {
+            uid: OFFICIAL_MEETYOU_UID,
+            role: 'member',
+            displayName: official.displayName,
+            privateNumber: official.privateNumber,
+            photoURL: official.photoURL || '',
+            joinedAt: firstTs,
+          },
+          [user.uid]: {
+            uid: user.uid,
+            role: 'member',
+            displayName: user.displayName,
+            privateNumber: user.privateNumber,
+            photoURL: user.photoURL || '',
+            joinedAt: firstTs,
+          },
+        },
+        memberCount: 2,
+        status: 'active',
+        createdBy: OFFICIAL_MEETYOU_UID,
+        lastMessageText: '',
+        lastMessageSenderId: OFFICIAL_MEETYOU_UID,
+        lastMessageAt: firstTs,
+        createdAt: firstTs,
+        updatedAt: firstTs,
+      };
+      this.conversations[convId] = conv;
+    }
+
+    const list = await this.getMessages(conv.id);
+    const existingDropIds = new Set(list.map((m) => m.officialDropId).filter((v): v is string => Boolean(v)));
+    let seededCount = 0;
+    let lastPreview = conv.lastMessageText || '';
+    let lastTs = conv.lastMessageAt || firstTs;
+
+    for (const drop of drops) {
+      if (existingDropIds.has(drop.id)) continue;
+      list.push({
+        id: crypto.randomUUID(),
+        convId: conv.id,
+        senderId: OFFICIAL_MEETYOU_UID,
+        senderName: official.displayName,
+        type: drop.mediaUrl && drop.mediaType ? drop.mediaType : 'text',
+        text: drop.text || undefined,
+        mediaUrl: drop.mediaUrl || undefined,
+        officialDropId: drop.id,
+        deliveryStatus: 'sent',
+        createdAt: drop.createdAt,
+        updatedAt: drop.createdAt,
+      });
+      lastPreview = (drop.text || (drop.mediaType === 'video' ? 'Official Video' : 'Official Photo')).slice(0, 90);
+      lastTs = drop.createdAt;
+      seededCount++;
+    }
+
+    if (seededCount > 0) {
+      conv.lastMessageText = lastPreview;
+      conv.lastMessageSenderId = OFFICIAL_MEETYOU_UID;
+      conv.lastMessageAt = lastTs;
+      conv.updatedAt = lastTs;
+      const prefKey = `${user.uid}__${conv.id}`;
+      const existingPref = this.chatPrefs[prefKey] || {
+        pinned: false,
+        archived: false,
+        muted: false,
+        unreadCount: 0,
+      };
+      this.chatPrefs[prefKey] = {
+        ...existingPref,
+        archived: false,
+        unreadCount: (existingPref.unreadCount || 0) + seededCount,
+      };
+      await Promise.all([
+        this.saveMessages(conv.id, list),
+        this.state.storage.put('conversations', this.conversations),
+        this.state.storage.put('chatPrefs', this.chatPrefs),
+      ]);
+    }
+  }
+
+  private async flushDueScheduledMessages(filterConvId?: string): Promise<number> {
+    const now = Date.now();
+    const convIds = filterConvId ? [filterConvId] : Object.keys(this.scheduledMessages);
+    let delivered = 0;
+
+    for (const cid of convIds) {
+      const queue = this.scheduledMessages[cid];
+      if (!Array.isArray(queue) || queue.length === 0) continue;
+      const due = queue.filter((q) => q.scheduledAt <= now).sort((a, b) => a.scheduledAt - b.scheduledAt);
+      if (due.length === 0) continue;
+      this.scheduledMessages[cid] = queue.filter((q) => q.scheduledAt > now);
+
+      const conv = this.conversations[cid];
+      if (!conv || conv.status !== 'active') continue;
+      const msgs = await this.getMessages(cid);
+
+      for (const item of due) {
+        const sender = this.users[item.senderId];
+        const timerSec = conv.disappearingSec || sender?.defaultDisappearingSec || this.siteConfig.defaultDisappearingSec || 0;
+        const msg: ChatMessage = {
+          id: crypto.randomUUID(),
+          convId: cid,
+          senderId: item.senderId,
+          senderName: item.senderName || sender?.displayName || 'Member',
+          type: item.type || 'text',
+          text: item.text,
+          mediaUrl: item.mediaUrl,
+          mediaName: item.mediaName,
+          mediaMime: item.mediaMime,
+          mediaSize: item.mediaSize,
+          durationSec: item.durationSec,
+          silent: Boolean(item.silent),
+          topicId: item.topicId,
+          topicTitle: item.topicTitle,
+          expiresAt: timerSec > 0 ? now + timerSec * 1000 : null,
+          reactions: {},
+          pinned: false,
+          deletedForAll: false,
+          deliveryStatus: 'sent',
+          createdAt: now,
+          updatedAt: now,
+        };
+        msgs.push(msg);
+
+        const preview = (msg.text || msg.mediaName || `[${msg.type}]`).slice(0, 90);
+        conv.lastMessageText = preview;
+        conv.lastMessageSenderId = item.senderId;
+        conv.lastMessageAt = now;
+        conv.updatedAt = now;
+
+        const recipients = Object.keys(conv.members || {}).filter((u) => u !== item.senderId);
+        for (const targetUid of recipients) {
+          const prefKey = `${targetUid}__${cid}`;
+          const existing = this.chatPrefs[prefKey] || { pinned: false, archived: false, muted: false, unreadCount: 0 };
+          this.chatPrefs[prefKey] = {
+            ...existing,
+            archived: false,
+            unreadCount: (existing.unreadCount || 0) + 1,
+          };
+          this.sendToUser(targetUid, { event: 'chat:message', convId: cid, message: msg, senderId: item.senderId });
+          if (!existing.muted && !msg.silent) {
+            await this.pushUserNotification(targetUid, {
+              senderId: item.senderId,
+              type: 'message',
+              title: conv.type === 'group' ? `${conv.title}: ${msg.senderName}` : msg.senderName || 'Message',
+              body: preview,
+              refId: cid,
+            });
+          }
+        }
+        this.sendToUser(item.senderId, { event: 'chat:message', convId: cid, message: msg, senderId: item.senderId });
+        this.sendToUser(item.senderId, { event: 'chat:scheduled-updated', convId: cid });
+        delivered++;
+      }
+      await this.saveMessages(cid, msgs);
+    }
+
+    if (delivered > 0) {
+      await Promise.all([
+        this.state.storage.put('scheduledMessages', this.scheduledMessages),
+        this.state.storage.put('conversations', this.conversations),
+        this.state.storage.put('chatPrefs', this.chatPrefs),
+      ]);
+    }
+    return delivered;
   }
 
   private async getMessages(convId: string): Promise<ChatMessage[]> {
@@ -1182,19 +1495,26 @@ export class MeetYouStoreDO {
         if (otherUid) {
           peerUid = otherUid;
           const peer = this.users[otherUid];
-          if (peer) {
-            title = peer.displayName;
-            photoURL = peer.photoURL || '';
-            peerNumber = peer.privateNumber;
-            peerVerified = Boolean(peer.verified);
-          } else {
-            const memberMeta = conv.members[otherUid];
-            title = memberMeta?.displayName || 'Deleted Account';
-            photoURL = memberMeta?.photoURL || '';
-            peerNumber = memberMeta?.privateNumber;
+            if (peer) {
+              title = peer.displayName;
+              photoURL = peer.photoURL || '';
+              peerNumber = peer.privateNumber;
+              peerVerified = Boolean(peer.verified);
+            } else {
+              const memberMeta = conv.members[otherUid];
+              title = memberMeta?.displayName || 'Deleted Account';
+              photoURL = memberMeta?.photoURL || '';
+              peerNumber = memberMeta?.privateNumber;
+            }
+          } else if (conv.members[uid]) {
+            const self = this.users[uid];
+            peerUid = uid;
+            title = 'Saved Messages';
+            photoURL = self?.photoURL || '';
+            peerNumber = self?.privateNumber;
+            peerVerified = Boolean(self?.verified);
           }
         }
-      }
       const convMsgs = await this.getMessages(conv.id);
       const lastMsg = convMsgs.length > 0 ? convMsgs[convMsgs.length - 1] : null;
       list.push({
@@ -1684,6 +2004,7 @@ export class MeetYouStoreDO {
 
         this.users[uid] = newUser;
         await this.state.storage.put('users', this.users);
+        await this.seedOfficialDropsForUser(newUser);
         await this.recordActivity(
           'auth',
           uid,
@@ -1772,6 +2093,7 @@ export class MeetYouStoreDO {
           ...(user.sessions || []),
         ].slice(0, 10);
         await this.state.storage.put('users', this.users);
+        await this.seedOfficialDropsForUser(user);
         await this.recordActivity('auth', user.uid, user.displayName, `Signed in (${user.privateNumber})`, user.uid);
         const token = await signHmacToken(this.sessionSecret, user.uid, user.role);
         return jsonResponse(
@@ -1918,7 +2240,7 @@ export class MeetYouStoreDO {
       }
 
       // --- Public Media Read (DO Storage) ---
-      if (method === 'GET' && (rawPath.startsWith('/api/media/') || rawPath.startsWith('/uploads/'))) {
+      if ((method === 'GET' || method === 'HEAD') && (rawPath.startsWith('/api/media/') || rawPath.startsWith('/uploads/'))) {
         const fileId = decodeURIComponent(rawPath.split('/').pop() || '');
         if (!fileId || !/^[a-zA-Z0-9_\-]+\.[a-z0-9]+$/.test(fileId)) {
           return jsonResponse(req, { error: 'Invalid media identifier' }, 400);
@@ -1940,14 +2262,23 @@ export class MeetYouStoreDO {
         }
         const range = req.headers.get('range');
         if (range) {
-          const parts = range.replace(/bytes=/, '').split('-');
-          const start = parseInt(parts[0], 10);
-          const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
-          if (Number.isNaN(start) || start >= total || end >= total) {
+          const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+          if (!match) {
             return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}`, ...corsHeaders(req) } });
           }
+          let start = match[1] ? parseInt(match[1], 10) : 0;
+          let end = match[2] ? parseInt(match[2], 10) : total - 1;
+          if (!match[1] && match[2]) {
+            const suffixLen = parseInt(match[2], 10);
+            start = Math.max(0, total - suffixLen);
+            end = total - 1;
+          }
+          if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= total) {
+            return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}`, ...corsHeaders(req) } });
+          }
+          end = Math.min(total - 1, Math.max(start, end));
           const slice = bytes.slice(start, end + 1);
-          return new Response(slice, {
+          return new Response(method === 'HEAD' ? null : slice, {
             status: 206,
             headers: {
               ...headers,
@@ -1956,7 +2287,10 @@ export class MeetYouStoreDO {
             },
           });
         }
-        return new Response(bytes, { status: 200, headers: { ...headers, 'Content-Length': String(total) } });
+        return new Response(method === 'HEAD' ? null : bytes, {
+          status: 200,
+          headers: { ...headers, 'Content-Length': String(total) },
+        });
       }
 
       // --- Authenticated Routes Below ---
@@ -2548,6 +2882,7 @@ export class MeetYouStoreDO {
 
       // --- Chats & Conversations ---
       if (method === 'GET' && rawPath === '/api/chats') {
+        await this.seedOfficialDropsForUser(me);
         return jsonResponse(req, { chats: await this.buildUserChatPointers(me.uid) });
       }
 
@@ -2555,44 +2890,62 @@ export class MeetYouStoreDO {
         const body = await readJsonBody(req);
         const peerUid = typeof body.peerUid === 'string' ? body.peerUid : '';
         const peer = this.users[peerUid];
-        if (!peer || peer.uid === me.uid) {
+        if (!peer) {
           return jsonResponse(req, { error: 'Valid recipient user required.' }, 400);
         }
+        const isSelfChat = peer.uid === me.uid;
+        let conv: StoredConversation | undefined;
+        if (isSelfChat) {
+          conv = this.conversations[`${me.uid}__${me.uid}`];
+        } else {
+          conv = Object.values(this.conversations).find(
+            (c) =>
+              c.type === 'direct' &&
+              c.status === 'active' &&
+              Boolean(c.members?.[me.uid]) &&
+              Boolean(c.members?.[peer.uid]) &&
+              Object.keys(c.members).length === 2,
+          );
+        }
         const sorted = [me.uid, peer.uid].sort();
-        const convId = `${sorted[0]}__${sorted[1]}`;
+        const convId = conv?.id || `${sorted[0]}__${sorted[1]}`;
         const now = Date.now();
-        let conv = this.conversations[convId];
+        if (!conv) conv = this.conversations[convId];
         if (!conv) {
+          const members: Record<string, ConversationMember> = {
+            [me.uid]: {
+              uid: me.uid,
+              displayName: me.displayName,
+              privateNumber: me.privateNumber,
+              photoURL: me.photoURL || '',
+              role: 'member',
+              joinedAt: now,
+            },
+          };
+          if (!isSelfChat) {
+            members[peer.uid] = {
+              uid: peer.uid,
+              displayName: peer.displayName,
+              privateNumber: peer.privateNumber,
+              photoURL: peer.photoURL || '',
+              role: 'member',
+              joinedAt: now,
+            };
+          }
           conv = {
             id: convId,
             type: 'direct',
+            title: isSelfChat ? 'Saved Messages' : undefined,
             createdBy: me.uid,
-            e2eeEnabled: true,
-            memberCount: 2,
+            e2eeEnabled: !isSelfChat,
+            memberCount: Object.keys(members).length,
             lastMessageText: '',
             lastMessageSenderId: '',
             lastMessageAt: now,
             status: 'active',
             createdAt: now,
             updatedAt: now,
-            members: {
-              [me.uid]: {
-                uid: me.uid,
-                displayName: me.displayName,
-                privateNumber: me.privateNumber,
-                photoURL: me.photoURL || '',
-                role: 'member',
-                joinedAt: now,
-              },
-              [peer.uid]: {
-                uid: peer.uid,
-                displayName: peer.displayName,
-                privateNumber: peer.privateNumber,
-                photoURL: peer.photoURL || '',
-                role: 'member',
-                joinedAt: now,
-              },
-            },
+            members,
           };
           this.conversations[convId] = conv;
         } else {
@@ -2608,7 +2961,7 @@ export class MeetYouStoreDO {
               joinedAt: now,
             };
           }
-          if (!conv.members[peer.uid]) {
+          if (!isSelfChat && !conv.members[peer.uid]) {
             conv.members[peer.uid] = {
               uid: peer.uid,
               displayName: peer.displayName,
@@ -2622,7 +2975,11 @@ export class MeetYouStoreDO {
           conv.updatedAt = now;
         }
         await this.state.storage.put('conversations', this.conversations);
-        this.sendToUser(peer.uid, { event: 'chats:refresh', convId });
+        if (!isSelfChat) {
+          this.sendToUser(peer.uid, { event: 'chats:refresh', convId });
+        } else {
+          this.sendToUser(me.uid, { event: 'chats:refresh', convId });
+        }
         return jsonResponse(req, { convId, conversation: conv });
       }
 
@@ -2895,27 +3252,146 @@ export class MeetYouStoreDO {
 
         if (segs.length === 1 && method === 'PATCH') {
           if (!conv || !conv.members[me.uid]) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
+          const memberRole = conv.members[me.uid].role;
+          const isAdmin = memberRole === 'owner' || memberRole === 'admin' || me.role !== 'user';
+          if (conv.onlyAdminsEditInfo && !isAdmin) {
+            return jsonResponse(req, { error: 'Only group admins can edit group details.' }, 403);
+          }
           const body = await readJsonBody(req);
           if (typeof body.title === 'string' && body.title.trim()) conv.title = body.title.trim().slice(0, 60);
           if (typeof body.description === 'string') conv.description = body.description.trim().slice(0, 240);
-          if (typeof body.onlyAdminsPost === 'boolean') conv.onlyAdminsPost = body.onlyAdminsPost;
-          if (typeof body.onlyAdminsEditInfo === 'boolean') conv.onlyAdminsEditInfo = body.onlyAdminsEditInfo;
-          if (typeof body.allowMemberInvites === 'boolean') conv.allowMemberInvites = body.allowMemberInvites;
+          if (typeof body.photoURL === 'string') conv.photoURL = body.photoURL.slice(0, 500);
+          if (isAdmin) {
+            if (typeof body.onlyAdminsPost === 'boolean') conv.onlyAdminsPost = body.onlyAdminsPost;
+            if (typeof body.onlyAdminsEditInfo === 'boolean') conv.onlyAdminsEditInfo = body.onlyAdminsEditInfo;
+            if (typeof body.allowMemberInvites === 'boolean') conv.allowMemberInvites = body.allowMemberInvites;
+            if (typeof body.disappearingSec === 'number' && Number.isFinite(body.disappearingSec)) {
+              conv.disappearingSec = Math.max(0, Math.min(90 * 24 * 3600, Math.floor(body.disappearingSec)));
+            }
+            if (body.topicAction === 'add' && typeof body.topicTitle === 'string' && body.topicTitle.trim()) {
+              if (!Array.isArray(conv.topics)) conv.topics = [];
+              const cleanTopic = body.topicTitle.trim().slice(0, 36);
+              if (!conv.topics.some((t) => t.title.toLowerCase() === cleanTopic.toLowerCase())) {
+                const nextTopic: ConversationTopic = {
+                  id: `top_${randomHex(4)}`,
+                  title: cleanTopic,
+                  createdBy: me.uid,
+                  createdAt: Date.now(),
+                };
+                conv.topics.push(nextTopic);
+              }
+            } else if (body.topicAction === 'delete' && typeof body.topicId === 'string') {
+              conv.topics = (conv.topics || []).filter((t) => t.id !== body.topicId);
+            }
+            if (body.regenerateInvite) {
+              if (conv.inviteCode && this.groupInvites[conv.inviteCode]) {
+                this.groupInvites[conv.inviteCode].active = false;
+              }
+              const newCode = randomHex(4).toUpperCase();
+              conv.inviteCode = newCode;
+              this.groupInvites[newCode] = {
+                inviteCode: newCode,
+                convId: conv.id,
+                title: conv.title || 'Group',
+                description: conv.description,
+                createdBy: me.uid,
+                active: true,
+                createdAt: Date.now(),
+              };
+              await this.state.storage.put('groupInvites', this.groupInvites);
+            }
+          }
           conv.updatedAt = Date.now();
           await this.state.storage.put('conversations', this.conversations);
+          for (const uid of Object.keys(conv.members)) {
+            this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+          }
           return jsonResponse(req, { conversation: conv });
+        }
+
+        if (segs.length === 2 && segs[1] === 'members' && method === 'POST') {
+          if (!conv || !conv.members[me.uid] || conv.type !== 'group') {
+            return jsonResponse(req, { error: 'Group not found.' }, 404);
+          }
+          const body = await readJsonBody(req);
+          const targetUid = typeof body.uid === 'string' ? body.uid : '';
+          const target = this.users[targetUid];
+          if (!target) return jsonResponse(req, { error: 'User not found.' }, 404);
+          const now = Date.now();
+          conv.members[target.uid] = {
+            uid: target.uid,
+            displayName: target.displayName,
+            privateNumber: target.privateNumber,
+            photoURL: target.photoURL || '',
+            role: 'member',
+            joinedAt: now,
+          };
+          conv.memberCount = Object.keys(conv.members).length;
+          conv.updatedAt = now;
+          await this.state.storage.put('conversations', this.conversations);
+          this.sendToUser(target.uid, { event: 'chats:refresh', convId: conv.id });
+          return jsonResponse(req, { ok: true, memberCount: conv.memberCount });
+        }
+
+        if (segs.length === 3 && segs[1] === 'members' && method === 'PATCH') {
+          if (!conv || !conv.members[me.uid]) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
+          const myRole = conv.members[me.uid].role;
+          if (myRole !== 'owner' && myRole !== 'admin' && me.role === 'user') {
+            return jsonResponse(req, { error: 'Only group admins can update member roles.' }, 403);
+          }
+          const targetUid = decodeURIComponent(segs[2]);
+          const targetMember = conv.members[targetUid];
+          if (!targetMember) return jsonResponse(req, { error: 'Member not found.' }, 404);
+          const body = await readJsonBody(req);
+          const nextRole = body.role === 'admin' ? 'admin' : 'member';
+          if (targetMember.role !== 'owner') {
+            targetMember.role = nextRole;
+            targetMember.updatedAt = Date.now();
+            await this.state.storage.put('conversations', this.conversations);
+          }
+          return jsonResponse(req, { ok: true, member: targetMember });
+        }
+
+        if (segs.length === 3 && segs[1] === 'members' && method === 'DELETE') {
+          if (!conv || !conv.members[me.uid]) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
+          const targetUid = decodeURIComponent(segs[2]);
+          const isSelf = targetUid === me.uid;
+          const myRole = conv.members[me.uid].role;
+          if (!isSelf && myRole !== 'owner' && myRole !== 'admin' && me.role === 'user') {
+            return jsonResponse(req, { error: 'Permission denied.' }, 403);
+          }
+          delete conv.members[targetUid];
+          conv.memberCount = Object.keys(conv.members).length;
+          if (conv.memberCount === 0) conv.status = 'removed';
+          conv.updatedAt = Date.now();
+          await this.state.storage.put('conversations', this.conversations);
+          this.sendToUser(targetUid, { event: 'chats:refresh', convId: conv.id });
+          return jsonResponse(req, { ok: true });
         }
 
         if (segs.length === 2 && segs[1] === 'messages' && method === 'GET') {
           if (!conv) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
           if (!conv.members[me.uid] && me.role === 'user') return jsonResponse(req, { error: 'Access denied.' }, 403);
-          const msgs = await this.getMessages(conv.id);
+          await this.flushDueScheduledMessages(conv.id);
+          const now = Date.now();
+          const rawMsgs = await this.getMessages(conv.id);
+          const activeMsgs = rawMsgs.filter(
+            (m) => (!m.expiresAt || m.expiresAt > now) && !(m.deletedForUids || []).includes(me.uid),
+          );
+          const prunedGlobal = rawMsgs.filter((m) => !m.expiresAt || m.expiresAt > now);
+          const topicFilter = (url.searchParams.get('topicId') || '').trim();
+          const msgs = topicFilter
+            ? activeMsgs.filter((m) =>
+                topicFilter === 'general' ? !m.topicId || m.topicId === 'general' : m.topicId === topicFilter,
+              )
+            : activeMsgs;
+
           const prefKey = `${me.uid}__${conv.id}`;
           if (this.chatPrefs[prefKey]) {
             this.chatPrefs[prefKey].unreadCount = 0;
             await this.state.storage.put('chatPrefs', this.chatPrefs);
           }
-          let changed = false;
+          let changed = prunedGlobal.length < rawMsgs.length;
           const readSenders = new Set<string>();
           if (me.privacy?.readReceipts !== false) {
             for (const m of msgs) {
@@ -2934,15 +3410,34 @@ export class MeetYouStoreDO {
             }
             for (const senderUid of readSenders) this.sendToUser(senderUid, { event: 'chats:refresh', convId: conv.id });
           }
-          if (changed) await this.saveMessages(conv.id, msgs);
+          if (changed) await this.saveMessages(conv.id, prunedGlobal);
           return jsonResponse(req, { messages: msgs });
         }
 
         if (segs.length === 2 && segs[1] === 'messages' && method === 'POST') {
           if (!conv || !conv.members[me.uid]) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
+          if (conv.type === 'group' && conv.onlyAdminsPost) {
+            const memberRole = conv.members[me.uid].role;
+            if (memberRole !== 'owner' && memberRole !== 'admin' && me.role === 'user') {
+              return jsonResponse(req, { error: 'Only group admins can send messages in this group.' }, 403);
+            }
+          }
           const recipientUids = Object.keys(conv.members).filter((uid) => uid !== me.uid);
           if (conv.type === 'direct' && recipientUids.length === 1) {
             const peerUid = recipientUids[0];
+            if (peerUid === OFFICIAL_MEETYOU_UID && me.role === 'user') {
+              const allowed =
+                typeof me.canMessageOfficial === 'boolean'
+                  ? me.canMessageOfficial
+                  : this.siteConfig.allowOfficialUserMessages !== false;
+              if (!allowed) {
+                return jsonResponse(
+                  req,
+                  { error: `Sending messages to ${this.siteConfig.appName} is currently disabled by the administrator.` },
+                  403,
+                );
+              }
+            }
             const iBlockedPeer = (this.blocked[me.uid] || []).some((b) => b.blockedUid === peerUid);
             const peerBlockedMe = (this.blocked[peerUid] || []).some((b) => b.blockedUid === me.uid);
             if (iBlockedPeer || peerBlockedMe) {
@@ -2950,7 +3445,10 @@ export class MeetYouStoreDO {
             }
           }
           const body = await readJsonBody(req);
+          const isViewOnceMedia = Boolean(body.viewOnce && (body.type === 'image' || body.type === 'video'));
           const now = Date.now();
+          const effectiveTimerSec =
+            conv.disappearingSec || me.defaultDisappearingSec || this.siteConfig.defaultDisappearingSec || 0;
           const msg: ChatMessage = {
             id: typeof body.id === 'string' && body.id ? body.id : crypto.randomUUID(),
             convId: conv.id,
@@ -2987,8 +3485,14 @@ export class MeetYouStoreDO {
                 : undefined,
             reactions: {},
             pinned: false,
+            silent: Boolean(body.silent),
+            viewOnce: isViewOnceMedia,
+            viewedByUids: isViewOnceMedia ? [] : undefined,
+            topicId: typeof body.topicId === 'string' && body.topicId.trim() ? body.topicId.trim().slice(0, 48) : undefined,
+            topicTitle: typeof body.topicTitle === 'string' && body.topicTitle.trim() ? body.topicTitle.trim().slice(0, 48) : undefined,
+            expiresAt: effectiveTimerSec > 0 ? now + effectiveTimerSec * 1000 : null,
             deletedForAll: false,
-            deliveryStatus: 'sent',
+            deliveryStatus: recipientUids.length === 0 ? 'read' : 'sent',
             createdAt: now,
             updatedAt: now,
           };
@@ -2998,25 +3502,29 @@ export class MeetYouStoreDO {
 
           const preview = msg.e2ee
             ? 'Encrypted message'
-            : msg.type === 'sticker'
-              ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
-              : msg.type === 'image'
-                ? 'Photo'
-                : msg.type === 'video'
-                  ? 'Video'
-                  : msg.type === 'audio'
-                    ? 'Voice note'
-                    : msg.type === 'document'
-                      ? msg.mediaName || 'Document'
-                      : msg.type === 'location'
-                        ? 'Location'
-                        : msg.type === 'poll'
-                          ? `Poll: ${msg.poll?.question || 'Vote now'}`
-                          : msg.type === 'event'
-                            ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
-                            : msg.type === 'contact'
-                              ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
-                              : (msg.text || '').slice(0, 90);
+            : msg.viewOnce
+              ? msg.type === 'video'
+                ? 'View-once video'
+                : 'View-once photo'
+              : msg.type === 'sticker'
+                ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
+                : msg.type === 'image'
+                  ? 'Photo'
+                  : msg.type === 'video'
+                    ? 'Video'
+                    : msg.type === 'audio'
+                      ? 'Voice note'
+                      : msg.type === 'document'
+                        ? msg.mediaName || 'Document'
+                        : msg.type === 'location'
+                          ? 'Location'
+                          : msg.type === 'poll'
+                            ? `Poll: ${msg.poll?.question || 'Vote now'}`
+                            : msg.type === 'event'
+                              ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
+                              : msg.type === 'contact'
+                                ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
+                                : (msg.text || '').slice(0, 90);
 
           conv.lastMessageText = preview;
           conv.lastMessageSenderId = me.uid;
@@ -3032,7 +3540,7 @@ export class MeetYouStoreDO {
               unreadCount: (existing.unreadCount || 0) + 1,
             };
             this.sendToUser(targetUid, { event: 'chat:message', convId: conv.id, message: msg, senderId: me.uid });
-            if (!existing.muted) {
+            if (!existing.muted && !msg.silent) {
               await this.pushUserNotification(targetUid, {
                 senderId: me.uid,
                 type: 'message',
@@ -3071,6 +3579,11 @@ export class MeetYouStoreDO {
             if (msg.senderId !== me.uid && me.role === 'user') {
               return jsonResponse(req, { error: 'You can only edit your own messages.' }, 403);
             }
+            if (typeof msg.text === 'string' && msg.text.trim()) {
+              if (!Array.isArray(msg.editHistory)) msg.editHistory = [];
+              msg.editHistory.push({ text: msg.text, editedAt: now });
+              if (msg.editHistory.length > 15) msg.editHistory = msg.editHistory.slice(-15);
+            }
             msg.text = body.editText;
             msg.e2ee = false;
             msg.ciphertext = undefined;
@@ -3078,6 +3591,15 @@ export class MeetYouStoreDO {
             msg.editedAt = now;
             syncAction = 'edit';
             syncData.text = msg.text;
+            syncData.editHistory = msg.editHistory;
+          }
+          if (body.deleteForMe === true) {
+            if (!Array.isArray(msg.deletedForUids)) msg.deletedForUids = [];
+            if (!msg.deletedForUids.includes(me.uid)) msg.deletedForUids.push(me.uid);
+            msg.updatedAt = now;
+            await this.saveMessages(conv.id, msgs);
+            this.sendToUser(me.uid, { event: 'chat:sync', convId: conv.id, action: 'deleteForMe', msgId: msg.id, byUid: me.uid });
+            return jsonResponse(req, { ok: true, deletedForMe: true });
           }
           if (body.deleteForAll === true) {
             if (msg.senderId !== me.uid && me.role === 'user') {
@@ -3088,6 +3610,13 @@ export class MeetYouStoreDO {
             msg.ciphertext = undefined;
             msg.mediaUrl = undefined;
             syncAction = 'deleteForAll';
+            if (msg.officialDropId && (me.uid === OFFICIAL_MEETYOU_UID || me.role !== 'user')) {
+              const drop = this.officialBroadcastHistory.find((d) => d.id === msg.officialDropId);
+              if (drop) {
+                drop.deleted = true;
+                await this.state.storage.put('meta:officialDrops', this.officialBroadcastHistory);
+              }
+            }
             if (msgs[msgs.length - 1]?.id === msg.id) {
               conv.lastMessageText = 'This message was deleted';
             }
@@ -3141,6 +3670,98 @@ export class MeetYouStoreDO {
           msg.updatedAt = Date.now();
           await this.saveMessages(conv.id, msgs);
           return jsonResponse(req, { message: msg });
+        }
+
+        if (segs.length === 4 && segs[1] === 'messages' && segs[3] === 'view-once' && method === 'POST') {
+          if (!conv || !conv.members[me.uid]) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
+          const msgId = decodeURIComponent(segs[2]);
+          const msgs = await this.getMessages(conv.id);
+          const msg = msgs.find((m) => m.id === msgId);
+          if (!msg || !msg.viewOnce) return jsonResponse(req, { error: 'View-once message not found.' }, 404);
+          if (!Array.isArray(msg.viewedByUids)) msg.viewedByUids = [];
+          if (!msg.viewedByUids.includes(me.uid)) msg.viewedByUids.push(me.uid);
+          if (me.uid !== msg.senderId) {
+            msg.mediaUrl = undefined;
+            msg.text = undefined;
+          }
+          msg.updatedAt = Date.now();
+          await this.saveMessages(conv.id, msgs);
+          for (const uid of Object.keys(conv.members)) {
+            this.sendToUser(uid, {
+              event: 'chat:sync',
+              convId: conv.id,
+              action: 'update',
+              msgId: msg.id,
+              message: msg,
+              byUid: me.uid,
+            });
+          }
+          return jsonResponse(req, { message: msg });
+        }
+
+        if (segs.length === 2 && segs[1] === 'scheduled' && method === 'GET') {
+          if (!conv || !conv.members[me.uid]) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
+          await this.flushDueScheduledMessages(conv.id);
+          const items = (this.scheduledMessages[conv.id] || [])
+            .filter((s) => s.senderId === me.uid)
+            .slice()
+            .sort((a, b) => a.scheduledAt - b.scheduledAt);
+          return jsonResponse(req, { scheduled: items });
+        }
+
+        if (segs.length === 2 && segs[1] === 'scheduled' && method === 'POST') {
+          if (!conv || !conv.members[me.uid]) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
+          if (conv.type === 'group' && conv.onlyAdminsPost) {
+            const role = conv.members[me.uid].role;
+            if (role !== 'owner' && role !== 'admin' && me.role === 'user') {
+              return jsonResponse(req, { error: 'Only group admins can send messages in this group.' }, 403);
+            }
+          }
+          const body = await readJsonBody(req);
+          const scheduledAt = Number(body.scheduledAt || 0);
+          if (!Number.isFinite(scheduledAt) || scheduledAt < Date.now() - 5000) {
+            return jsonResponse(req, { error: 'Choose a valid future date and time to schedule your message.' }, 400);
+          }
+          const cleanText = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
+          const mediaUrl = typeof body.mediaUrl === 'string' ? body.mediaUrl.trim() : undefined;
+          if (!cleanText && !mediaUrl) {
+            return jsonResponse(req, { error: 'Enter a message or attach media to schedule.' }, 400);
+          }
+          if (!this.scheduledMessages[conv.id]) this.scheduledMessages[conv.id] = [];
+          const item: ScheduledMessageItem = {
+            id: `sched_${randomHex(6)}`,
+            convId: conv.id,
+            senderId: me.uid,
+            senderName: me.displayName,
+            type: (body.type as ChatMessage['type']) || 'text',
+            text: cleanText || undefined,
+            mediaUrl,
+            mediaName: typeof body.mediaName === 'string' ? body.mediaName : undefined,
+            mediaMime: typeof body.mediaMime === 'string' ? body.mediaMime : undefined,
+            mediaSize: typeof body.mediaSize === 'number' ? body.mediaSize : undefined,
+            durationSec: typeof body.durationSec === 'number' ? body.durationSec : undefined,
+            silent: Boolean(body.silent),
+            topicId: typeof body.topicId === 'string' && body.topicId ? body.topicId : undefined,
+            topicTitle: typeof body.topicTitle === 'string' && body.topicTitle ? body.topicTitle : undefined,
+            scheduledAt,
+            createdAt: Date.now(),
+          };
+          this.scheduledMessages[conv.id].push(item);
+          await this.state.storage.put('scheduledMessages', this.scheduledMessages);
+          return jsonResponse(req, { item }, 201);
+        }
+
+        if (segs.length === 3 && segs[1] === 'scheduled' && method === 'DELETE') {
+          const schedId = decodeURIComponent(segs[2]);
+          const queue = this.scheduledMessages[convId] || [];
+          const target = queue.find((s) => s.id === schedId);
+          if (!target) return jsonResponse(req, { error: 'Scheduled message not found.' }, 404);
+          if (target.senderId !== me.uid && me.role === 'user') {
+            return jsonResponse(req, { error: 'Only the sender can cancel this scheduled message.' }, 403);
+          }
+          this.scheduledMessages[convId] = queue.filter((s) => s.id !== schedId);
+          await this.state.storage.put('scheduledMessages', this.scheduledMessages);
+          return jsonResponse(req, { ok: true });
         }
 
         if (segs.length === 3 && segs[1] === 'media' && method === 'DELETE') {
@@ -3305,48 +3926,83 @@ export class MeetYouStoreDO {
       if (method === 'GET' && rawPath === '/api/music/search') {
         const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
         const rawCountry = (url.searchParams.get('country') || '').trim().toUpperCase();
-        const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : me.countryCode || 'US';
-        const era = url.searchParams.get('era') === 'latest' || url.searchParams.get('era') === 'classic' ? url.searchParams.get('era') : 'all';
+        const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : me.countryCode || 'NG';
+        const eraRaw = url.searchParams.get('era');
+        const era: 'all' | 'latest' | 'classic' = eraRaw === 'latest' || eraRaw === 'classic' ? eraRaw : 'all';
+        const cacheKey = `${country}:${era}:${q.toLowerCase()}`;
+        const cached = this.musicSearchCache.get(cacheKey);
+        if (cached && Date.now() - cached.ts < 1000) {
+          return jsonResponse(req, { country, tracks: cached.tracks });
+        }
+
         let tracks: WorldwideMusicTrack[] = [];
         try {
           if (q) {
-            const [itunesList, deezerList] = await Promise.all([
+            const [itunesNg, itunesList, deezerList] = await Promise.all([
+              country !== 'NG' ? queryItunesSongs(q, 'NG', 20) : Promise.resolve([]),
               queryItunesSongs(q, country, 36),
               queryDeezerTracks(q, 24),
             ]);
-            tracks = dedupeMusicTracks([...itunesList, ...deezerList]);
+            tracks = dedupeMusicTracks([...itunesNg, ...itunesList, ...deezerList]);
           } else {
-            const seed = COUNTRY_CHART_SEEDS[country] || { latest: 'top hits', classic: 'greatest classic hits' };
+            const seed = COUNTRY_CHART_SEEDS[country] || COUNTRY_CHART_SEEDS.NG;
+            const ngSeed = COUNTRY_CHART_SEEDS.NG;
             if (era === 'classic') {
-              const [itunesClassic, deezerClassic] = await Promise.all([
+              const [ngClassic, itunesClassic, deezerClassic] = await Promise.all([
+                country !== 'NG' ? queryItunesSongs(ngSeed.classic, 'NG', 16) : Promise.resolve([]),
                 queryItunesSongs(seed.classic, country, 32),
                 queryDeezerTracks(seed.classic, 16),
               ]);
-              tracks = dedupeMusicTracks([...itunesClassic, ...deezerClassic]);
+              tracks = dedupeMusicTracks([...ngClassic, ...itunesClassic, ...deezerClassic]);
             } else if (era === 'latest') {
-              const [rssList, itunesLatest, deezerChart] = await Promise.all([
+              const [ngRss, rssList, itunesLatest, deezerChart] = await Promise.all([
+                country !== 'NG' ? queryItunesRssTopSongs('NG', 18) : Promise.resolve([]),
                 queryItunesRssTopSongs(country, 25),
                 queryItunesSongs(seed.latest, country, 24),
                 queryDeezerGlobalChart(20),
               ]);
-              tracks = dedupeMusicTracks([...rssList, ...itunesLatest, ...deezerChart]);
+              tracks = dedupeMusicTracks([...ngRss, ...rssList, ...itunesLatest, ...deezerChart]);
             } else {
-              const [rssList, l, c, deezerChart] = await Promise.all([
+              const [ngRss, rssList, l, c, deezerChart] = await Promise.all([
+                country !== 'NG' ? queryItunesRssTopSongs('NG', 18) : Promise.resolve([]),
                 queryItunesRssTopSongs(country, 20),
                 queryItunesSongs(seed.latest, country, 20),
                 queryItunesSongs(seed.classic, country, 18),
                 queryDeezerGlobalChart(20),
               ]);
-              tracks = dedupeMusicTracks([...rssList, ...l, ...c, ...deezerChart]);
+              tracks = dedupeMusicTracks([...ngRss, ...rssList, ...l, ...c, ...deezerChart]);
             }
           }
         } catch {
           tracks = [];
         }
-        if (tracks.length === 0) {
-          tracks = FALLBACK_WORLDWIDE_TRACKS.filter((t) => (era === 'all' ? true : t.era === era));
+        if (era !== 'all') {
+          const filtered = tracks.filter((t) =>
+            era === 'classic'
+              ? t.releaseYear
+                ? t.releaseYear < 2016
+                : t.era === 'classic'
+              : !t.releaseYear || t.releaseYear >= 2016,
+          );
+          if (filtered.length > 0) tracks = filtered;
         }
-        return jsonResponse(req, { country, tracks: tracks.slice(0, 60) });
+        if (tracks.length === 0) {
+          tracks = FALLBACK_WORLDWIDE_TRACKS.filter((t) => {
+            if (era !== 'all' && t.era !== era) return false;
+            if (q) {
+              const ql = q.toLowerCase();
+              return (
+                t.title.toLowerCase().includes(ql) ||
+                t.artist.toLowerCase().includes(ql) ||
+                (t.album || '').toLowerCase().includes(ql)
+              );
+            }
+            return true;
+          });
+        }
+        const sorted = sortMusicTracksNigeriaFirst(tracks, country, era).slice(0, 60);
+        this.musicSearchCache.set(cacheKey, { ts: Date.now(), tracks: sorted });
+        return jsonResponse(req, { country, tracks: sorted });
       }
 
       if (method === 'POST' && rawPath === '/api/music/resolve-link') {
@@ -3671,6 +4327,8 @@ export class MeetYouStoreDO {
             account: sanitizeUser(official),
             totalDirectChats,
             activeRecipientCount,
+            allowOfficialUserMessages: this.siteConfig.allowOfficialUserMessages !== false,
+            broadcastDrops: this.officialBroadcastHistory.filter((d) => !d.deleted).slice().reverse(),
             recentDispatches: recentDispatches.slice(0, 15),
           });
         }
@@ -3694,6 +4352,7 @@ export class MeetYouStoreDO {
 
         if (method === 'POST' && rawPath === '/api/admin/official-account/message-all') {
           const official = await this.ensureOfficialAccount(true);
+          await this.ensureOfficialBroadcastHistory();
           const body = await readJsonBody(req);
           const cleanText = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
           const mediaUrl = typeof body.mediaUrl === 'string' ? body.mediaUrl.trim().slice(0, 600) : '';
@@ -3706,6 +4365,15 @@ export class MeetYouStoreDO {
             (u) => u.uid !== OFFICIAL_MEETYOU_UID && u.accountStatus === 'active',
           );
           const now = Date.now();
+          const dropId = `drop_${randomHex(6)}`;
+          this.officialBroadcastHistory.push({
+            id: dropId,
+            text: cleanText || undefined,
+            mediaUrl: mediaUrl || undefined,
+            mediaType,
+            createdAt: now,
+            deleted: false,
+          });
           const previewSnippet = (cleanText || (mediaType === 'video' ? 'Official Video' : 'Official Photo')).slice(0, 90);
           let deliveredCount = 0;
 
@@ -3718,7 +4386,7 @@ export class MeetYouStoreDO {
                 Boolean(c.members?.[user.uid]),
             );
             if (!conv) {
-              const convId = crypto.randomUUID();
+              const convId = [OFFICIAL_MEETYOU_UID, user.uid].sort().join('__');
               const members: Record<string, ConversationMember> = {
                 [OFFICIAL_MEETYOU_UID]: {
                   uid: OFFICIAL_MEETYOU_UID,
@@ -3762,6 +4430,7 @@ export class MeetYouStoreDO {
               type: mediaUrl && mediaType ? mediaType : 'text',
               text: cleanText || undefined,
               mediaUrl: mediaUrl || undefined,
+              officialDropId: dropId,
               deliveryStatus: this.userSockets.has(user.uid) ? 'delivered' : 'sent',
               createdAt: now,
               updatedAt: now,
@@ -3810,6 +4479,7 @@ export class MeetYouStoreDO {
           }
 
           await Promise.all([
+            this.state.storage.put('meta:officialDrops', this.officialBroadcastHistory),
             this.state.storage.put('conversations', this.conversations),
             this.state.storage.put('chatPrefs', this.chatPrefs),
           ]);
@@ -3818,14 +4488,58 @@ export class MeetYouStoreDO {
             'OFFICIAL_MESSAGE_ALL',
             'official_account',
             OFFICIAL_MEETYOU_UID,
-            `Sent official DM to ${deliveredCount} user(s): ${previewSnippet}`,
+            `Sent official DM (${dropId}) to ${deliveredCount} user(s): ${previewSnippet}`,
           );
           return jsonResponse(req, {
             ok: true,
             deliveredCount,
             totalUsers: recipients.length,
             messageText: previewSnippet,
+            dropId,
           });
+        }
+
+        if (method === 'DELETE' && rawPath.startsWith('/api/admin/official-account/drops/')) {
+          const dropId = decodeURIComponent(rawPath.slice('/api/admin/official-account/drops/'.length));
+          await this.ensureOfficialBroadcastHistory();
+          const drop = this.officialBroadcastHistory.find((d) => d.id === dropId);
+          if (!drop) return jsonResponse(req, { error: 'Official drop not found.' }, 404);
+          drop.deleted = true;
+          let removedMessages = 0;
+          for (const conv of Object.values(this.conversations)) {
+            if (conv.type !== 'direct' || !conv.members?.[OFFICIAL_MEETYOU_UID]) continue;
+            const list = await this.getMessages(conv.id);
+            const filtered = list.filter((m) => {
+              if (m.officialDropId === dropId) return false;
+              if (!m.officialDropId && m.senderId === OFFICIAL_MEETYOU_UID && m.createdAt === drop.createdAt && (m.text || '') === (drop.text || '')) {
+                return false;
+              }
+              return true;
+            });
+            if (filtered.length !== list.length) {
+              removedMessages += list.length - filtered.length;
+              await this.saveMessages(conv.id, filtered);
+              const lastRemaining = filtered[filtered.length - 1];
+              conv.lastMessageText = lastRemaining
+                ? lastRemaining.deletedForAll
+                  ? 'This message was deleted'
+                  : (lastRemaining.text || lastRemaining.mediaName || `[${lastRemaining.type}]`).slice(0, 90)
+                : '';
+              conv.lastMessageAt = lastRemaining?.createdAt || conv.createdAt;
+              conv.lastMessageSenderId = lastRemaining?.senderId || '';
+              conv.updatedAt = Date.now();
+              for (const uid of Object.keys(conv.members)) {
+                this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'reload' });
+                this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+              }
+            }
+          }
+          await Promise.all([
+            this.state.storage.put('meta:officialDrops', this.officialBroadcastHistory),
+            this.state.storage.put('conversations', this.conversations),
+          ]);
+          await this.addAuditLog(me, 'OFFICIAL_DELETE_DROP', 'official_account', dropId, `Deleted drop everywhere (${removedMessages})`);
+          return jsonResponse(req, { ok: true, removedMessages });
         }
 
         if (method === 'POST' && rawPath === '/api/admin/users') {
@@ -3860,10 +4574,14 @@ export class MeetYouStoreDO {
             privateNumber,
             email: typeof body.email === 'string' ? body.email.trim().toLowerCase() : undefined,
             bio: typeof body.bio === 'string' ? body.bio.slice(0, 240) : '',
+            department: typeof body.department === 'string' ? body.department.trim().slice(0, 80) : '',
+            jobTitle: typeof body.jobTitle === 'string' ? body.jobTitle.trim().slice(0, 80) : '',
             photoURL: typeof body.photoURL === 'string' ? body.photoURL.slice(0, 500) : '',
             isOnline: false,
             lastSeen: now,
             verified: Boolean(body.verified),
+            canMessageOfficial:
+              typeof body.canMessageOfficial === 'boolean' ? body.canMessageOfficial : undefined,
             role: body.role === 'admin' || body.role === 'founder' ? body.role : 'user',
             accountStatus:
               body.accountStatus === 'suspended' || body.accountStatus === 'banned' || body.accountStatus === 'deactivated'
@@ -3879,6 +4597,7 @@ export class MeetYouStoreDO {
           };
           this.users[uid] = newUser;
           await this.state.storage.put('users', this.users);
+          await this.seedOfficialDropsForUser(newUser);
           await this.addAuditLog(me, 'ADMIN_CREATE_USER', 'user', uid, `Created ${displayName} (${privateNumber})`);
           return jsonResponse(req, { user: sanitizeUser(newUser) }, 201);
         }
@@ -3926,8 +4645,15 @@ export class MeetYouStoreDO {
             }
             if (typeof body.email === 'string') target.email = body.email.trim().toLowerCase() || undefined;
             if (typeof body.bio === 'string') target.bio = body.bio.slice(0, 240);
+            if (typeof body.department === 'string') target.department = body.department.trim().slice(0, 80);
+            if (typeof body.jobTitle === 'string') target.jobTitle = body.jobTitle.trim().slice(0, 80);
             if (typeof body.photoURL === 'string') target.photoURL = body.photoURL.slice(0, 500);
             if (typeof body.verified === 'boolean') target.verified = body.verified;
+            if (body.canMessageOfficial === null) {
+              delete target.canMessageOfficial;
+            } else if (typeof body.canMessageOfficial === 'boolean') {
+              target.canMessageOfficial = body.canMessageOfficial;
+            }
             if (body.role === 'user' || body.role === 'admin' || body.role === 'founder') target.role = body.role;
             if (
               body.accountStatus === 'active' ||
@@ -4178,6 +4904,20 @@ export class MeetYouStoreDO {
                 : current.allowMediaUploads ?? true,
             allowStickers:
               typeof body.allowStickers === 'boolean' ? body.allowStickers : current.allowStickers ?? true,
+            allowOfficialUserMessages:
+              typeof body.allowOfficialUserMessages === 'boolean'
+                ? body.allowOfficialUserMessages
+                : current.allowOfficialUserMessages ?? true,
+            orgName:
+              typeof body.orgName === 'string' ? body.orgName.trim().slice(0, 60) : current.orgName || current.appName,
+            orgComplianceNotice:
+              typeof body.orgComplianceNotice === 'string'
+                ? body.orgComplianceNotice.trim().slice(0, 400)
+                : current.orgComplianceNotice || '',
+            defaultDisappearingSec:
+              typeof body.defaultDisappearingSec === 'number' && Number.isFinite(body.defaultDisappearingSec)
+                ? Math.max(0, Math.min(90 * 24 * 3600, Math.floor(body.defaultDisappearingSec)))
+                : current.defaultDisappearingSec || 0,
             maxUploadMb:
               typeof body.maxUploadMb === 'number' ? Math.max(1, Math.min(150, body.maxUploadMb)) : current.maxUploadMb,
             spamRateLimitPerMin:

@@ -79,6 +79,7 @@ import {
   type ChatWallpaperPreset,
   type MessageFontSize,
 } from '../lib/appearance';
+import { safeCopyText } from '../lib/browserCompat';
 import { formatFileSize, uploadMediaFile } from '../lib/media';
 import { requestBrowserNotificationPermission } from '../lib/notifications';
 import { wsClient } from '../lib/wsClient';
@@ -281,7 +282,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Privacy sub-page states (IMG_7020)
   const [privacySubView, setPrivacySubView] = useState<
-    'main' | 'checkup' | 'lastSeen' | 'photo' | 'about' | 'links' | 'status' | 'calls' | 'blocked' | 'disappearing'
+    'main' | 'checkup' | 'lastSeen' | 'photo' | 'about' | 'links' | 'groupInvites' | 'calls' | 'blocked' | 'disappearing'
   >('main');
 
   // Linked devices sub-page states (IMG_7021)
@@ -443,12 +444,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleCopyNumber = async () => {
-    try {
-      await navigator.clipboard.writeText(currentUser.privateNumber);
+    const ok = await safeCopyText(currentUser.privateNumber);
+    if (ok) {
       setCopiedNumber(true);
       window.setTimeout(() => setCopiedNumber(false), 1800);
-    } catch {
-      // ignore
     }
   };
 
@@ -457,10 +456,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const textToCopy = linkOnly
       ? inviteUrl
       : `Join me on ${appTitle}! Tap my personal invite link: ${inviteUrl} (or enter my 10-digit Private Number: ${formatPrivateNumber(currentUser.privateNumber)})`;
-    try {
-      await navigator.clipboard.writeText(textToCopy);
+    const ok = await safeCopyText(textToCopy);
+    if (ok) {
       flash(linkOnly ? 'Invite link copied to clipboard.' : 'Invite link & message copied.');
-    } catch {
+    } else {
       flash(`Share link: ${inviteUrl}`);
     }
   };
@@ -1247,10 +1246,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(qrShareUri);
+                            const ok = await safeCopyText(qrShareUri);
+                            if (ok) {
                               flash('Profile QR link copied.');
-                            } catch {
+                            } else {
                               await handleCopyNumber();
                             }
                           }}
@@ -2197,19 +2196,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             id: 'strict',
                             title: 'Maximum Privacy',
                             desc: 'Hide last seen, photo, about, and links from strangers.',
-                            settings: { lastSeen: 'nobody', online: 'nobody', photo: 'contacts', about: 'contacts', links: 'contacts', status: 'contacts' } as Partial<PrivacySettings>,
+                            settings: { lastSeen: 'nobody', online: 'nobody', photo: 'contacts', about: 'contacts', links: 'contacts', groupInvites: 'contacts' } as Partial<PrivacySettings>,
                           },
                           {
                             id: 'balanced',
                             title: 'Contacts Only (Balanced)',
                             desc: 'Share profile info only with saved contacts.',
-                            settings: { lastSeen: 'contacts', online: 'contacts', photo: 'contacts', about: 'contacts', links: 'contacts', status: 'contacts' } as Partial<PrivacySettings>,
+                            settings: { lastSeen: 'contacts', online: 'contacts', photo: 'contacts', about: 'contacts', links: 'contacts', groupInvites: 'contacts' } as Partial<PrivacySettings>,
                           },
                           {
                             id: 'open',
                             title: 'Standard Open',
                             desc: 'Let everyone you chat with see your profile details.',
-                            settings: { lastSeen: 'everyone', online: 'everyone', photo: 'everyone', about: 'everyone', links: 'everyone', status: 'everyone' } as Partial<PrivacySettings>,
+                            settings: { lastSeen: 'everyone', online: 'everyone', photo: 'everyone', about: 'everyone', links: 'everyone', groupInvites: 'everyone' } as Partial<PrivacySettings>,
                           },
                         ] as const
                       ).map((preset) => (
@@ -2236,10 +2235,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 privacySubView === 'photo' ||
                 privacySubView === 'about' ||
                 privacySubView === 'links' ||
-                privacySubView === 'status'
+                privacySubView === 'groupInvites'
               ) {
                 const options: Array<{ val: 'everyone' | 'contacts' | 'nobody'; label: string }> =
-                  privacySubView === 'status'
+                  privacySubView === 'groupInvites'
                     ? [
                         { val: 'everyone', label: 'Everyone' },
                         { val: 'contacts', label: 'My contacts' },
@@ -2253,7 +2252,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 return (
                   <div className="space-y-4">
                     <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
-                      Who can see my {privacySubView === 'lastSeen' ? 'last seen & online' : privacySubView}
+                      {privacySubView === 'groupInvites'
+                        ? 'Who can add me to groups'
+                        : `Who can see my ${privacySubView === 'lastSeen' ? 'last seen & online' : privacySubView}`}
                     </div>
                     <div className="bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-200/70 dark:divide-slate-800 overflow-hidden">
                       {options.map((opt) => (
@@ -2444,7 +2445,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   )}
 
-                  {/* Card 1: Last seen & online, Profile picture, About, Links, Status (NO Groups) */}
+                  {/* Card 1: Last seen & online, Profile picture, About, Links, Groups */}
                   <div className="bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-200/70 dark:divide-slate-800 overflow-hidden">
                     {(
                       [
@@ -2452,7 +2453,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ['photo', 'Profile picture', formatVis(privacy.photo)],
                         ['about', 'About', formatVis(privacy.about)],
                         ['links', 'Links', formatVis(privacy.links || 'contacts')],
-                        ['status', 'Status', formatVis(privacy.status)],
+                        ['groupInvites', 'Groups', formatVis(privacy.groupInvites || 'everyone')],
                       ] as const
                     ).map(([key, label, valueLabel]) => (
                       <button
@@ -2955,7 +2956,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     {item.type === 'image' ? (
                                       <img src={item.mediaUrl} alt="" className="w-full h-full object-cover" />
                                     ) : item.type === 'video' ? (
-                                      <video src={item.mediaUrl} className="w-full h-full object-cover" />
+                                      <video src={item.mediaUrl} playsInline muted preload="metadata" className="w-full h-full object-cover" />
                                     ) : (
                                       <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-white p-1 text-center">
                                         {item.mediaName}

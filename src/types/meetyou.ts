@@ -54,6 +54,9 @@ export interface UserProfile {
   lastSeen?: number | null;
   verified: boolean;
   isOfficialSystemAccount?: boolean;
+  canMessageOfficial?: boolean;
+  department?: string;
+  jobTitle?: string;
   role: UserRole;
   accountStatus: AccountStatus;
   e2eePublicKey?: string;
@@ -122,6 +125,13 @@ export interface UserChatPointer {
   updatedAt?: number | null;
 }
 
+export interface ConversationTopic {
+  id: string;
+  title: string;
+  createdBy: string;
+  createdAt: number;
+}
+
 export interface Conversation {
   id: string;
   type: 'direct' | 'group';
@@ -134,6 +144,8 @@ export interface Conversation {
   onlyAdminsPost?: boolean;
   onlyAdminsEditInfo?: boolean;
   allowMemberInvites?: boolean;
+  disappearingSec?: number;
+  topics?: ConversationTopic[];
   memberCount?: number;
   lastMessageText?: string;
   lastMessageSenderId?: string;
@@ -242,13 +254,50 @@ export interface ChatMessage {
   eventPayload?: EventPayload;
   reactions?: Record<string, string>;
   pinned?: boolean;
+  silent?: boolean;
+  viewOnce?: boolean;
+  viewedByUids?: string[];
+  officialDropId?: string;
   editedAt?: number | null;
+  editHistory?: Array<{ text: string; editedAt: number }>;
   deletedForAll?: boolean;
+  deletedForUids?: string[];
+  topicId?: string;
+  topicTitle?: string;
+  expiresAt?: number | null;
   deliveryStatus: 'sent' | 'delivered' | 'read';
   createdAt?: number | null;
   updatedAt?: number | null;
   decryptedText?: string;
   decryptionError?: boolean;
+}
+
+export interface ScheduledMessageItem {
+  id: string;
+  convId: string;
+  senderId: string;
+  senderName?: string;
+  type: MessageType;
+  text?: string;
+  mediaUrl?: string;
+  mediaName?: string;
+  mediaMime?: string;
+  mediaSize?: number;
+  durationSec?: number;
+  silent?: boolean;
+  topicId?: string;
+  topicTitle?: string;
+  scheduledAt: number;
+  createdAt: number;
+}
+
+export interface OfficialBroadcastDrop {
+  id: string;
+  text?: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video';
+  createdAt: number;
+  deleted?: boolean;
 }
 
 export interface ScheduledCallItem {
@@ -466,6 +515,10 @@ export interface SiteConfig {
   allowStatusPosting?: boolean;
   allowMediaUploads?: boolean;
   allowStickers?: boolean;
+  allowOfficialUserMessages?: boolean;
+  orgName?: string;
+  orgComplianceNotice?: string;
+  defaultDisappearingSec?: number;
   maxUploadMb: number;
   spamRateLimitPerMin: number;
   updatedBy?: string;

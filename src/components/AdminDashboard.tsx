@@ -46,7 +46,7 @@ import {
   adminDeleteCall,
   adminDeleteConversationApi,
   adminDeleteMessage,
-  adminDeleteStatus,
+  adminDeleteOfficialDropApi,
   adminDeleteUserApi,
   adminEnterOfficialAccountApi,
   adminExportBackupApi,
@@ -56,7 +56,6 @@ import {
   adminInjectMessage,
   adminInspectUser,
   adminOfficialMessageAllApi,
-  adminPurgeExpiredStatusesApi,
   adminSaveSiteConfigApi,
   adminUpdateConversationApi,
   adminUpdateReportApi,
@@ -87,7 +86,6 @@ import {
   type ReportRecord,
   type ScheduledCallItem,
   type SiteConfig,
-  type StatusUpdate,
   type StickerItem,
   type UserProfile,
   type UserRole,
@@ -163,7 +161,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [statuses, setStatuses] = useState<StatusUpdate[]>([]);
   const [calls, setCalls] = useState<CallRecord[]>([]);
   const [stickers, setStickers] = useState<StickerItem[]>([]);
   const [scheduledCalls, setScheduledCalls] = useState<ScheduledCallItem[]>([]);
@@ -182,7 +179,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [eyesSearch, setEyesSearch] = useState('');
 
   // Content Monitor Sub-tab
-  const [contentSubTab, setContentSubTab] = useState<'statuses' | 'calls' | 'stickers'>('statuses');
+  const [contentSubTab, setContentSubTab] = useState<'groups' | 'calls' | 'stickers'>('groups');
 
   // User Search, Filter Pills & Inline Confirmations
   const [userSearch, setUserSearch] = useState('');
@@ -211,10 +208,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     privateNumber: string;
     email: string;
     bio: string;
+    department: string;
+    jobTitle: string;
     photoURL: string;
     role: UserRole;
     accountStatus: AccountStatus;
     verified: boolean;
+    canMessageOfficial: 'inherit' | 'allow' | 'block';
     newPassword: string;
     clearPassword: boolean;
   }>({
@@ -223,10 +223,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     privateNumber: '',
     email: '',
     bio: '',
+    department: '',
+    jobTitle: '',
     photoURL: '',
     role: 'user',
     accountStatus: 'active',
     verified: false,
+    canMessageOfficial: 'inherit',
     newPassword: '',
     clearPassword: false,
   });
@@ -241,9 +244,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     privateNumber: '',
     email: '',
     bio: '',
+    department: '',
+    jobTitle: '',
     role: 'user' as UserRole,
     accountStatus: 'active' as AccountStatus,
     verified: false,
+    canMessageOfficial: 'inherit' as 'inherit' | 'allow' | 'block',
   });
 
   // Website CMS Editor State
@@ -282,6 +288,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [officialSummary, setOfficialSummary] = useState<AdminOfficialAccountSummary | null>(null);
   const [officialMsgText, setOfficialMsgText] = useState('');
   const [officialSending, setOfficialSending] = useState(false);
+  const [deletingDropId, setDeletingDropId] = useState<string | null>(null);
 
   useEffect(() => {
     setCmsDraft(siteConfig);
@@ -305,7 +312,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setConversations(overview.conversations);
       setReports(overview.reports);
       setAnnouncements(overview.announcements);
-      setStatuses(overview.statuses || []);
       setCalls(overview.calls || []);
       setStickers(overview.stickers || []);
       setScheduledCalls(overview.scheduledCalls || []);
@@ -341,11 +347,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (!evt || !evt.id) return;
       setActivityFeed((prev) => [evt, ...prev.filter((item) => item.id !== evt.id)].slice(0, 200));
     });
-    const unsubStatus = wsClient.on('status:new', () => {
-      void fetchAdminOverview()
-        .then((ov) => setStatuses(ov.statuses || []))
-        .catch(() => {});
-    });
     const unsubSticker = wsClient.on('sticker:created', (payload) => {
       const st = payload.sticker as StickerItem | undefined;
       if (!st) return;
@@ -353,7 +354,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
     return () => {
       unsubActivity();
-      unsubStatus();
       unsubSticker();
     };
   }, []);
@@ -367,10 +367,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       privateNumber: u.privateNumber || '',
       email: u.email || '',
       bio: u.bio || '',
+      department: u.department || '',
+      jobTitle: u.jobTitle || '',
       photoURL: u.photoURL || '',
       role: u.role || 'user',
       accountStatus: u.accountStatus || 'active',
       verified: Boolean(u.verified),
+      canMessageOfficial:
+        u.canMessageOfficial === true ? 'allow' : u.canMessageOfficial === false ? 'block' : 'inherit',
       newPassword: '',
       clearPassword: false,
     });
@@ -415,16 +419,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (cleanDigits && cleanDigits.length !== 10) {
         throw new Error('Private Number must be exactly 10 digits.');
       }
-      const payload: Partial<UserProfile> & { newPassword?: string; clearPassword?: boolean } = {
+      const payload: Omit<Partial<UserProfile>, 'canMessageOfficial'> & {
+        canMessageOfficial?: boolean | null;
+        newPassword?: string;
+        clearPassword?: boolean;
+      } = {
         displayName: editForm.displayName.trim(),
         username: editForm.username.trim(),
         privateNumber: cleanDigits || editingUser.privateNumber,
         email: editForm.email.trim(),
         bio: editForm.bio,
+        department: editForm.department.trim(),
+        jobTitle: editForm.jobTitle.trim(),
         photoURL: editForm.photoURL.trim(),
         role: editForm.role,
         accountStatus: editForm.accountStatus,
         verified: editForm.verified,
+        canMessageOfficial:
+          editForm.canMessageOfficial === 'allow'
+            ? true
+            : editForm.canMessageOfficial === 'block'
+              ? false
+              : null,
       };
       if (editForm.clearPassword && editForm.role === 'user') {
         payload.clearPassword = true;
@@ -480,9 +496,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         privateNumber: createForm.privateNumber.replace(/\D/g, '') || undefined,
         email: createForm.email.trim() || undefined,
         bio: createForm.bio.trim() || undefined,
+        department: createForm.department.trim() || undefined,
+        jobTitle: createForm.jobTitle.trim() || undefined,
         role: createForm.role,
         accountStatus: createForm.accountStatus,
         verified: createForm.verified,
+        canMessageOfficial:
+          createForm.canMessageOfficial === 'allow'
+            ? true
+            : createForm.canMessageOfficial === 'block'
+              ? false
+              : undefined,
       });
       setShowCreateUser(false);
       setCreateForm({
@@ -492,9 +516,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         privateNumber: '',
         email: '',
         bio: '',
+        department: '',
+        jobTitle: '',
         role: 'user',
         accountStatus: 'active',
         verified: false,
+        canMessageOfficial: 'inherit',
       });
       flash(`Created ${created.displayName} with number ${formatPrivateNumber(created.privateNumber)}`);
       void refreshData();
@@ -507,7 +534,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleQuickPatchUser = async (
     target: UserProfile,
-    patch: Partial<UserProfile>,
+    patch: Omit<Partial<UserProfile>, 'canMessageOfficial'> & { canMessageOfficial?: boolean | null },
     msg: string,
   ) => {
     setError(null);
@@ -656,16 +683,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   // --- Content Monitor Actions ---
-  const handleDeleteStatus = async (statusId: string) => {
-    setError(null);
-    try {
-      await adminDeleteStatus(statusId);
-      setStatuses((prev) => prev.filter((s) => s.id !== statusId));
-      flash('Status update removed.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to delete status.');
-    }
-  };
 
   const handleDeleteCall = async (callId: string) => {
     setError(null);
@@ -747,18 +764,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handlePurgeExpiredStatuses = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await adminPurgeExpiredStatusesApi();
-      flash(`Purged ${res.removed} expired status update(s).`);
-      await refreshData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to purge expired statuses.');
-    } finally {
-      setSaving(false);
+  const handleExportDirectory = (format: 'csv' | 'json') => {
+    const rows = filteredUsers.map((u) => ({
+      uid: u.uid,
+      displayName: u.displayName,
+      username: u.username,
+      privateNumber: u.privateNumber,
+      email: u.email || '',
+      department: u.department || '',
+      jobTitle: u.jobTitle || '',
+      role: u.role,
+      accountStatus: u.accountStatus,
+      verified: Boolean(u.verified),
+      canMessageOfficial:
+        typeof u.canMessageOfficial === 'boolean'
+          ? u.canMessageOfficial
+            ? 'Allowed'
+            : 'Blocked'
+          : 'Default',
+      createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : '',
+    }));
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    let blob: Blob;
+    let filename: string;
+    if (format === 'json') {
+      blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
+      filename = `meetyou-directory-${stamp}.json`;
+    } else {
+      const headers = Object.keys(rows[0] || {
+        uid: '',
+        displayName: '',
+        username: '',
+        privateNumber: '',
+        email: '',
+        department: '',
+        jobTitle: '',
+        role: '',
+        accountStatus: '',
+        verified: '',
+        canMessageOfficial: '',
+        createdAt: '',
+      });
+      const csvEscape = (v: unknown) => {
+        const s = String(v ?? '');
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const lines = [
+        headers.join(','),
+        ...rows.map((row) => headers.map((h) => csvEscape((row as Record<string, unknown>)[h])).join(',')),
+      ];
+      blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      filename = `meetyou-directory-${stamp}.csv`;
     }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    flash(`Exported ${rows.length} directory record(s) as ${format.toUpperCase()}.`);
   };
 
   const handleCreateOfficialSticker = async (e: React.FormEvent) => {
@@ -848,6 +915,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       u.displayName.toLowerCase().includes(q) ||
       u.username.toLowerCase().includes(q) ||
       (u.email || '').toLowerCase().includes(q) ||
+      (u.department || '').toLowerCase().includes(q) ||
+      (u.jobTitle || '').toLowerCase().includes(q) ||
       u.uid.toLowerCase().includes(q) ||
       (digits ? u.privateNumber.includes(digits) : u.privateNumber.includes(q))
     );
@@ -887,12 +956,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       const res = await adminOfficialMessageAllApi({ text: officialMsgText.trim() });
       setOfficialMsgText('');
-      flash(`Official ${siteConfig.appName} DM delivered directly to ${res.deliveredCount} user(s).`);
+      flash(`Official ${siteConfig.appName} DM delivered directly to ${res.deliveredCount} user(s) & new sign-ups.`);
       void refreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send official message to users.');
     } finally {
       setOfficialSending(false);
+    }
+  };
+
+  const handleToggleGlobalOfficialReplies = async () => {
+    const nextValue = !(officialSummary?.allowOfficialUserMessages ?? siteConfig.allowOfficialUserMessages ?? true);
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await adminSaveSiteConfigApi({ allowOfficialUserMessages: nextValue });
+      setCmsDraft(saved);
+      onSiteConfigUpdated(saved);
+      setOfficialSummary((prev) => (prev ? { ...prev, allowOfficialUserMessages: nextValue } : prev));
+      flash(
+        nextValue
+          ? `Users can now send replies to Official ${siteConfig.appName}.`
+          : `User replies to Official ${siteConfig.appName} are now disabled globally.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update official messaging policy.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteOfficialDrop = async (dropId: string) => {
+    setDeletingDropId(dropId);
+    setError(null);
+    try {
+      const res = await adminDeleteOfficialDropApi(dropId);
+      setOfficialSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              broadcastDrops: (prev.broadcastDrops || []).filter((d) => d.id !== dropId),
+            }
+          : prev,
+      );
+      flash(`Removed official drop everywhere (${res.removedMessages} chat message(s) deleted).`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete official drop.');
+    } finally {
+      setDeletingDropId(null);
     }
   };
 
@@ -903,7 +1015,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'eyes', label: 'Live Eyes Feed', icon: <Eye className="w-4 h-4" />, badge: activityFeed.length },
     { id: 'users', label: 'Accounts & X-Ray', icon: <Users className="w-4 h-4" />, badge: users.length },
     { id: 'conversations', label: 'Chats & Messages', icon: <Layers className="w-4 h-4" />, badge: conversations.length },
-    { id: 'content', label: 'Statuses, Calls & Stickers', icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'content', label: 'Groups, Calls & Stickers', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'website', label: 'Website Editor', icon: <Globe className="w-4 h-4" /> },
     { id: 'moderation', label: 'Safety & Reports', icon: <Flag className="w-4 h-4" />, badge: openReportsCount },
     { id: 'announcements', label: `Official ${siteConfig.appName} & Notices`, icon: <Megaphone className="w-4 h-4" /> },
@@ -971,7 +1083,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {navItems.find((i) => i.id === section)?.label}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Founder session: {currentUser.displayName} ({currentUser.role}) — full visibility and live authority across every account, chat, call, status, and sticker.
+                Founder session: {currentUser.displayName} ({currentUser.role}) — full visibility and live authority across every account, chat, group, call, and sticker.
               </p>
             </div>
             <button
@@ -1012,7 +1124,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   { label: 'Online Right Now', val: health?.onlineUsers ?? users.filter((u) => u.isOnline).length },
                   { label: 'Chats & Groups', val: conversations.length },
                   { label: 'Total Messages', val: totalMessages },
-                  { label: 'Active Statuses (24h)', val: statuses.length },
+                  { label: 'Active Groups', val: conversations.filter((c) => c.type === 'group').length },
                   { label: 'Calls Logged', val: calls.length },
                   { label: 'Stickers Library', val: stickers.length },
                   { label: 'Open Reports', val: openReportsCount },
@@ -1048,7 +1160,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 {activityFeed.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Waiting for live events — every sign-up, login, message, sticker, status, group, and call appears here instantaneously.
+                    Waiting for live events — every sign-up, login, message, sticker, group, and call appears here instantaneously.
                   </p>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1083,7 +1195,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       Platform Infrastructure &amp; Live Diagnostics
                     </h2>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Probe live backend endpoints or download a complete JSON backup of accounts, chats, statuses, and stickers.
+                      Probe live backend endpoints or download a complete JSON backup of accounts, chats, groups, and stickers.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1185,7 +1297,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       { id: 'message', label: 'Messages' },
                       { id: 'sticker', label: 'Stickers' },
                       { id: 'call', label: 'Calls' },
-                      { id: 'status', label: 'Statuses' },
                       { id: 'group', label: 'Groups' },
                       { id: 'moderation', label: 'Moderation' },
                     ] as const
@@ -1277,11 +1388,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="text"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Search by name, 10-digit number, username, email, or UID..."
+                    placeholder="Search by name, 10-digit number, department, title, username, email, or UID..."
                     className="flex-1 bg-transparent text-sm text-[#102A43] dark:text-white focus:outline-none"
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleExportDirectory('csv')}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-[#102A43] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-[#16324F]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportDirectory('json')}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-[#102A43] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-[#16324F]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export JSON</span>
+                  </button>
                   <button
                     type="button"
                     disabled={saving}
@@ -1363,7 +1490,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
                           <div className="text-xs text-slate-500 dark:text-slate-400">
                             @{u.username} · {u.role} · <span className="capitalize">{u.accountStatus}</span>
+                            {u.department || u.jobTitle ? ` · ${[u.jobTitle, u.department].filter(Boolean).join(' @ ')}` : ''}
                             {u.email ? ` · ${u.email}` : ''}
+                            {u.canMessageOfficial === false ? ' · Official DM Blocked' : u.canMessageOfficial === true ? ' · Official DM Allowed' : ''}
                           </div>
                         </div>
                       </div>
@@ -1413,6 +1542,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         >
                           {u.verified ? 'Unverify' : 'Verify'}
                         </button>
+
+                        {!u.isOfficialSystemAccount && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextOfficial = u.canMessageOfficial === false ? true : false;
+                              void handleQuickPatchUser(
+                                u,
+                                { canMessageOfficial: nextOfficial },
+                                nextOfficial
+                                  ? `${u.displayName} can now message Official ${siteConfig.appName}`
+                                  : `Blocked ${u.displayName} from messaging Official ${siteConfig.appName}`,
+                              );
+                            }}
+                            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-medium ${
+                              u.canMessageOfficial === false
+                                ? 'border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                                : 'border-slate-200 dark:border-slate-700 text-[#102A43] dark:text-slate-200'
+                            }`}
+                          >
+                            {u.canMessageOfficial === false ? 'Unblock Official DM' : 'Block Official DM'}
+                          </button>
+                        )}
 
                         {u.uid !== currentUser.uid && (
                           <>
@@ -1614,12 +1766,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           )}
 
-          {/* STATUSES, CALLS & STICKERS MONITOR */}
+          {/* GROUPS, CALLS & STICKERS MONITOR */}
           {section === 'content' && (
             <div className="space-y-5">
               <div className="flex flex-wrap gap-2">
                 {[
-                  { id: 'statuses' as const, label: `Statuses (${statuses.length})`, icon: <Eye className="w-3.5 h-3.5" /> },
+                  {
+                    id: 'groups' as const,
+                    label: `Groups (${conversations.filter((c) => c.type === 'group').length})`,
+                    icon: <Users className="w-3.5 h-3.5" />,
+                  },
                   { id: 'calls' as const, label: `Calls (${calls.length + scheduledCalls.length})`, icon: <Phone className="w-3.5 h-3.5" /> },
                   { id: 'stickers' as const, label: `Stickers (${stickers.length})`, icon: <Sticker className="w-3.5 h-3.5" /> },
                 ].map((tab) => (
@@ -1639,64 +1795,52 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ))}
               </div>
 
-              {contentSubTab === 'statuses' && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      Showing active 24-hour status stories across the platform.
-                    </span>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void handlePurgeExpiredStatuses()}
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Purge Expired Statuses</span>
-                    </button>
-                  </div>
-                  <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
-                    {statuses.length === 0 ? (
-                      <div className="p-10 text-center text-xs text-slate-500">No active 24h status updates.</div>
-                    ) : (
-                      statuses.map((st) => (
-                      <div key={st.id} className="p-4 flex flex-wrap items-center justify-between gap-4">
-                        <div className="flex items-center gap-3 min-w-0">
-                          {st.type === 'image' && st.mediaUrl ? (
-                            <img src={st.mediaUrl} alt="" className="w-12 h-16 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700" />
-                          ) : (
-                            <div
-                              className="w-12 h-16 rounded-xl flex items-center justify-center text-[10px] font-bold text-white p-1 text-center shrink-0"
-                              style={{ backgroundColor: st.bgColor || '#0284C7' }}
-                            >
-                              {st.type.toUpperCase()}
-                            </div>
-                          )}
+              {contentSubTab === 'groups' && (
+                <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+                  {conversations.filter((c) => c.type === 'group').length === 0 ? (
+                    <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No active groups created yet.
+                    </div>
+                  ) : (
+                    conversations
+                      .filter((c) => c.type === 'group')
+                      .map((g) => (
+                        <div key={g.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="font-semibold text-sm text-[#102A43] dark:text-white">
-                              {st.authorName}{' '}
-                              <span className="text-xs font-normal text-slate-400">({st.visibility})</span>
+                            <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate">
+                              {g.title || 'Untitled Group'}
                             </div>
-                            <div className="text-xs text-slate-600 dark:text-slate-300 truncate max-w-lg mt-0.5">
-                              {st.text || st.caption || 'Media story'}
+                            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              Members: {g.memberCount ?? 0} · Status: {g.status}
+                              {g.onlyAdminsPost ? ' · Admin-only posting' : ''}
+                              {g.topics?.length ? ` · ${g.topics.length} topic(s)` : ''}
                             </div>
-                            <div className="text-[11px] font-mono-tabular text-slate-400 mt-0.5">
-                              Views: {st.viewCount ?? st.viewers?.length ?? 0} · Posted {formatTimestampShort(st.createdAt)}
-                            </div>
+                            {g.description && (
+                              <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-lg mt-0.5">
+                                {g.description}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void openInspectConv(g.id)}
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold flex items-center gap-1.5"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              <span>Inspect</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditConv(g)}
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold"
+                            >
+                              Settings
+                            </button>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteStatus(st.id)}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold flex items-center gap-1.5"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Remove</span>
-                        </button>
-                      </div>
-                    ))
+                      ))
                   )}
-                  </div>
                 </div>
               )}
 
@@ -2058,7 +2202,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                         {(
                           [
-                            { key: 'updates', fallback: 'Updates' },
+                            { key: 'updates', fallback: 'Groups' },
                             { key: 'calls', fallback: 'Calls' },
                             { key: 'chats', fallback: 'Chats' },
                             { key: 'settings', fallback: 'Settings' },
@@ -2076,7 +2220,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 setCmsDraft({
                                   ...cmsDraft,
                                   navLabels: {
-                                    updates: cmsDraft.navLabels?.updates ?? 'Updates',
+                                    updates: cmsDraft.navLabels?.updates ?? 'Groups',
                                     calls: cmsDraft.navLabels?.calls ?? 'Calls',
                                     chats: cmsDraft.navLabels?.chats ?? 'Chats',
                                     settings: cmsDraft.navLabels?.settings ?? 'Settings',
@@ -2238,11 +2382,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         />
                       </label>
                       <label className="flex items-center justify-between p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] cursor-pointer">
-                        <span className="font-semibold text-[#102A43] dark:text-white">Allow Status Updates</span>
+                        <span className="font-semibold text-[#102A43] dark:text-white">Allow Replies to Official {cmsDraft.appName}</span>
                         <input
                           type="checkbox"
-                          checked={cmsDraft.allowStatusPosting !== false}
-                          onChange={(e) => setCmsDraft({ ...cmsDraft, allowStatusPosting: e.target.checked })}
+                          checked={cmsDraft.allowOfficialUserMessages !== false}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, allowOfficialUserMessages: e.target.checked })}
                           className="w-4 h-4 accent-[#0284C7]"
                         />
                       </label>
@@ -2264,6 +2408,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           className="w-4 h-4 accent-[#0284C7]"
                         />
                       </label>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
+                      <div className="text-xs font-bold text-[#102A43] dark:text-white uppercase tracking-wider">
+                        Organization Governance &amp; Defaults
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold mb-1.5 text-[#102A43] dark:text-slate-200">
+                            Organization Name
+                          </label>
+                          <input
+                            type="text"
+                            value={cmsDraft.orgName || ''}
+                            onChange={(e) => setCmsDraft({ ...cmsDraft, orgName: e.target.value })}
+                            placeholder={cmsDraft.appName}
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1.5 text-[#102A43] dark:text-slate-200">
+                            Default Disappearing Messages Timer
+                          </label>
+                          <select
+                            value={cmsDraft.defaultDisappearingSec ?? 0}
+                            onChange={(e) =>
+                              setCmsDraft({ ...cmsDraft, defaultDisappearingSec: Number(e.target.value) })
+                            }
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                          >
+                            <option value={0}>Off</option>
+                            <option value={86400}>24 Hours</option>
+                            <option value={604800}>7 Days</option>
+                            <option value={7776000}>90 Days</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold mb-1.5 text-[#102A43] dark:text-slate-200">
+                          Organization Compliance &amp; Messaging Notice
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={cmsDraft.orgComplianceNotice || ''}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, orgComplianceNotice: e.target.value })}
+                          placeholder="Optional compliance or workplace policy banner shown to members..."
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                        />
+                      </div>
                     </div>
 
                     <div className="grid sm:grid-cols-2 gap-4">
@@ -2421,32 +2614,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleEnterOfficialAccount()}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-bold flex items-center gap-2 hover:opacity-95 shrink-0"
-                  >
-                    <LogIn className="w-4 h-4" />
-                    <span>Enter Official {siteConfig.appName} Account</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleToggleGlobalOfficialReplies()}
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                        (officialSummary?.allowOfficialUserMessages ?? siteConfig.allowOfficialUserMessages ?? true)
+                          ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                          : 'border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>
+                        {(officialSummary?.allowOfficialUserMessages ?? siteConfig.allowOfficialUserMessages ?? true)
+                          ? 'User Replies: Allowed'
+                          : 'User Replies: Blocked'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleEnterOfficialAccount()}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-bold flex items-center gap-2 hover:opacity-95 shrink-0"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>Enter Official {siteConfig.appName} Account</span>
+                    </button>
+                  </div>
                 </div>
 
                 <form onSubmit={handleOfficialMessageAll} className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <label className="block text-xs font-bold text-[#102A43] dark:text-white">
-                    Send Direct Official Chat Message to All Users
+                    Send Direct Official Chat Drop to All Users (Existing &amp; New Registrations)
                   </label>
                   <textarea
                     rows={3}
                     required
                     value={officialMsgText}
                     onChange={(e) => setOfficialMsgText(e.target.value)}
-                    placeholder={`Write a verified message from ${siteConfig.appName} to appear in every user's Chats list...`}
+                    placeholder={`Write a verified message from ${siteConfig.appName} to appear in every existing and newly registered user's Chats list...`}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
                   />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Delivers inside verified 1-to-1 chats with unread badge and live notification.
+                      Persisted globally: new sign-ups automatically receive active drops unless deleted below.
                     </span>
                     <button
                       type="submit"
@@ -2458,6 +2670,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </button>
                   </div>
                 </form>
+
+                {officialSummary?.broadcastDrops && officialSummary.broadcastDrops.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Official Broadcast Drops ({officialSummary.broadcastDrops.length})
+                    </div>
+                    <div className="max-h-56 overflow-y-auto space-y-2">
+                      {officialSummary.broadcastDrops.map((drop) => (
+                        <div
+                          key={drop.id}
+                          className="flex items-start justify-between gap-3 text-xs px-3 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[#102A43] dark:text-slate-100 break-words">
+                              {drop.text || (drop.mediaType === 'video' ? 'Official Video Drop' : 'Official Photo Drop')}
+                            </div>
+                            <div className="text-[10px] font-mono-tabular text-slate-400 mt-0.5">
+                              {formatTimestampShort(drop.createdAt)} · Visible to all &amp; new users
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={deletingDropId === drop.id}
+                            onClick={() => void handleDeleteOfficialDrop(drop.id)}
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-[11px] font-semibold flex items-center gap-1 shrink-0 disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{deletingDropId === drop.id ? 'Removing...' : 'Delete Everywhere'}</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {officialSummary && officialSummary.recentDispatches.length > 0 && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
@@ -2969,7 +3215,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </div>
 
-              <div className="grid sm:grid-cols-3 gap-3">
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Department / Team</label>
+                  <input
+                    type="text"
+                    value={editForm.department}
+                    onChange={(e) => setEditForm({ ...editForm, department: e.target.value })}
+                    placeholder="e.g. Operations, Engineering"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Job Title / Role Label</label>
+                  <input
+                    type="text"
+                    value={editForm.jobTitle}
+                    onChange={(e) => setEditForm({ ...editForm, jobTitle: e.target.value })}
+                    placeholder="e.g. Regional Lead"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold mb-1">Role</label>
                   <select
@@ -2993,6 +3262,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <option value="suspended">Suspended</option>
                     <option value="banned">Banned</option>
                     <option value="deactivated">Deactivated</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Messaging Official {siteConfig.appName}</label>
+                  <select
+                    value={editForm.canMessageOfficial}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, canMessageOfficial: e.target.value as 'inherit' | 'allow' | 'block' })
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                  >
+                    <option value="inherit">Use Global Policy</option>
+                    <option value="allow">Always Allowed</option>
+                    <option value="block">Blocked</option>
                   </select>
                 </div>
                 <label className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs font-semibold mt-5 cursor-pointer">
@@ -3121,6 +3404,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
               <div className="grid sm:grid-cols-2 gap-3">
                 <div>
+                  <label className="block text-xs font-semibold mb-1">Department / Team</label>
+                  <input
+                    type="text"
+                    value={createForm.department}
+                    onChange={(e) => setCreateForm({ ...createForm, department: e.target.value })}
+                    placeholder="Optional department"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Job Title</label>
+                  <input
+                    type="text"
+                    value={createForm.jobTitle}
+                    onChange={(e) => setCreateForm({ ...createForm, jobTitle: e.target.value })}
+                    placeholder="Optional job title"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
                   <label className="block text-xs font-semibold mb-1">Role</label>
                   <select
                     value={createForm.role}
@@ -3132,16 +3437,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <option value="founder">Founder</option>
                   </select>
                 </div>
-                <label className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs font-semibold mt-5 cursor-pointer">
-                  <span>Verified Badge</span>
-                  <input
-                    type="checkbox"
-                    checked={createForm.verified}
-                    onChange={(e) => setCreateForm({ ...createForm, verified: e.target.checked })}
-                    className="w-4 h-4 accent-[#0284C7]"
-                  />
-                </label>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Official {siteConfig.appName} DM</label>
+                  <select
+                    value={createForm.canMessageOfficial}
+                    onChange={(e) =>
+                      setCreateForm({
+                        ...createForm,
+                        canMessageOfficial: e.target.value as 'inherit' | 'allow' | 'block',
+                      })
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs"
+                  >
+                    <option value="inherit">Use Global Policy</option>
+                    <option value="allow">Allowed</option>
+                    <option value="block">Blocked</option>
+                  </select>
+                </div>
               </div>
+              <label className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs font-semibold cursor-pointer">
+                <span>Verified Badge</span>
+                <input
+                  type="checkbox"
+                  checked={createForm.verified}
+                  onChange={(e) => setCreateForm({ ...createForm, verified: e.target.checked })}
+                  className="w-4 h-4 accent-[#0284C7]"
+                />
+              </label>
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"

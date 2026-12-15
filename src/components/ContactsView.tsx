@@ -21,6 +21,7 @@ import {
   removeContactApi,
   toggleFavouriteApi,
 } from '../lib/apiClient';
+import { safeCopyText } from '../lib/browserCompat';
 import { Avatar } from './Avatar';
 import { VerifiedBadge } from './VerifiedBadge';
 import {
@@ -83,22 +84,18 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
 
   const handleCopyInvite = async () => {
     const text = `Join me on MEET YOU! Add my 10-digit Private Number: ${formatPrivateNumber(currentUser.privateNumber)}`;
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await safeCopyText(text);
+    if (ok) {
       setCopiedInvite(true);
       window.setTimeout(() => setCopiedInvite(false), 2000);
-    } catch {
-      // ignore
     }
   };
 
   const handleCopyMyNumber = async () => {
-    try {
-      await navigator.clipboard.writeText(currentUser.privateNumber);
+    const ok = await safeCopyText(currentUser.privateNumber);
+    if (ok) {
       setCopiedNum(true);
       window.setTimeout(() => setCopiedNum(false), 1800);
-    } catch {
-      // ignore
     }
   };
 

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Clock,
+  Film,
   Heart,
   Laugh,
   Plus,
@@ -58,7 +59,7 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
   const [recentIds, setRecentIds] = useState<string[]>(readRecentIds);
 
   const categoryTabs = useMemo(() => {
-    const base = ['All', 'Hi', 'Haha', 'Love', 'Sad', 'Wow', 'My Stickers'];
+    const base = ['All', 'Animated GIF', 'Hi', 'Haha', 'Love', 'Sad', 'Wow', 'My Stickers'];
     const extras = Array.from(
       new Set(stickers.map((s) => s.packName).filter((p) => Boolean(p) && !base.includes(p))),
     );
@@ -73,6 +74,13 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
       list = recentIds.map((id) => map.get(id)).filter((x): x is StickerItem => Boolean(x));
     } else if (packFilter === 'My Stickers') {
       list = stickers.filter((s) => s.creatorUid === currentUser.uid || s.packName === 'My Stickers');
+    } else if (packFilter === 'Animated GIF') {
+      list = stickers.filter(
+        (s) =>
+          (s.packName || '').toLowerCase() === 'animated gif' ||
+          s.imageUrl.toLowerCase().includes('.gif') ||
+          s.imageUrl.includes('<animate'),
+      );
     } else if (packFilter !== 'All') {
       list = stickers.filter(
         (s) =>
@@ -202,19 +210,28 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
             {visibleStickers.map((stk) => {
               const canDelete =
                 !stk.isBuiltIn && (stk.creatorUid === currentUser.uid || currentUser.role !== 'user');
+              const isAnimatedGif =
+                (stk.packName || '').toLowerCase() === 'animated gif' ||
+                stk.imageUrl.toLowerCase().includes('.gif') ||
+                stk.imageUrl.includes('<animate');
               return (
                 <div key={stk.id} className="relative group">
                   <button
                     type="button"
                     onClick={() => handlePickSticker(stk)}
                     title={stk.name}
-                    className="w-full aspect-square rounded-2xl p-1.5 bg-[#F4F6F8]/60 dark:bg-[#1A252D] hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] transition-colors flex items-center justify-center"
+                    className="w-full aspect-square rounded-2xl p-1.5 bg-[#F4F6F8]/60 dark:bg-[#1A252D] hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] transition-colors flex items-center justify-center relative"
                   >
                     <img
                       src={stk.imageUrl}
                       alt={stk.name}
                       className="w-full h-full object-contain drop-shadow-xs"
                     />
+                    {isAnimatedGif && (
+                      <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/65 text-[9px] font-bold text-white leading-tight">
+                        GIF
+                      </span>
+                    )}
                   </button>
                   {canDelete && (
                     <button
@@ -262,6 +279,18 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                 }`}
               >
                 <Star className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPackFilter('Animated GIF')}
+                title="Animated GIF Stickers"
+                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                  packFilter === 'Animated GIF'
+                    ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
+                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                }`}
+              >
+                <Film className="w-4 h-4" />
               </button>
               <button
                 type="button"

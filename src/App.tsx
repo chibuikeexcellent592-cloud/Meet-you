@@ -3,13 +3,11 @@ import {
   AlertTriangle,
   Archive,
   Ban,
-  Bell,
   BellOff,
-  Camera,
+  Bookmark,
   Check,
   CheckCheck,
   ChevronLeft,
-  CircleDot,
   Contact2,
   Flag,
   Heart,
@@ -30,6 +28,7 @@ import {
   Sticker,
   Sun,
   Trash2,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -43,14 +42,12 @@ import {
   fetchBlockedUsers,
   fetchContacts,
   fetchFavouritesApi,
-  fetchNotificationsApi,
   fetchSiteConfig,
   fetchUserChats,
   getAdminReturnSession,
   getSessionToken,
   logoutAccount,
   lookupUserByNumberApi,
-  markNotificationReadApi,
   restoreAdminReturnSession,
   restoreSession,
   toggleFavouriteApi,
@@ -59,6 +56,7 @@ import {
   updateMyProfile,
 } from './lib/apiClient';
 import { saveChatAppearance } from './lib/appearance';
+import { safeRandomUUID, safeStorageGet, safeStorageSet } from './lib/browserCompat';
 import { ensureIdentityKeypair } from './lib/crypto';
 import {
   registerNotificationServiceWorker,
@@ -75,10 +73,10 @@ import { CallsHistoryView } from './components/CallsHistoryView';
 import { ChatPanel } from './components/ChatPanel';
 import { ContactsView } from './components/ContactsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GroupsView } from './components/GroupsView';
 import { NewChatModal } from './components/NewChatModal';
 import { ReportModal } from './components/ReportModal';
 import { SettingsView } from './components/SettingsView';
-import { UpdatesView } from './components/UpdatesView';
 import { VerifiedBadge } from './components/VerifiedBadge';
 import {
   formatPrivateNumber,
@@ -87,13 +85,12 @@ import {
   type BlockedUser,
   type ContactItem,
   type CustomChatList,
-  type NotificationItem,
   type SiteConfig,
   type UserChatPointer,
   type UserProfile,
 } from './types/meetyou';
 
-type MainNav = 'updates' | 'calls' | 'chats' | 'settings' | 'contacts' | 'admin';
+type MainNav = 'groups' | 'calls' | 'chats' | 'settings' | 'contacts' | 'admin';
 
 const FALLBACK_SITE_CONFIG: SiteConfig = {
   appName: 'MEET YOU',
@@ -102,7 +99,7 @@ const FALLBACK_SITE_CONFIG: SiteConfig = {
   accentColor: '#0284C7',
   primarySkyColor: '#87CEEB',
   navLabels: {
-    updates: 'Updates',
+    updates: 'Groups',
     calls: 'Calls',
     chats: 'Chats',
     settings: 'Settings',
@@ -132,11 +129,7 @@ const FALLBACK_SITE_CONFIG: SiteConfig = {
 
 function MeetYouApp() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('meetyou_theme') === 'dark';
-    } catch {
-      return false;
-    }
+    return safeStorageGet('meetyou_theme', 'local') === 'dark';
   });
 
   const [booting, setBooting] = useState(true);
@@ -153,11 +146,9 @@ function MeetYouApp() {
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [favourites, setFavourites] = useState<string[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUser[]>([]);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [, setAnnouncements] = useState<Announcement[]>([]);
   const [onlineUids, setOnlineUids] = useState<Set<string>>(new Set());
 
-  // IMG_7008 & IMG_7009 Interactive states
   const [swipedConvId, setSwipedConvId] = useState<string>('');
   const [actionSheetChat, setActionSheetChat] = useState<UserChatPointer | null>(null);
   const [showCreateListModal, setShowCreateListModal] = useState(false);
@@ -167,7 +158,6 @@ function MeetYouApp() {
   const [confirmDeleteChat, setConfirmDeleteChat] = useState<UserChatPointer | null>(null);
   const [reportChatUser, setReportChatUser] = useState<{ uid: string; name: string } | null>(null);
   const [openInfoConvId, setOpenInfoConvId] = useState<string>('');
-  const [openStatusComposerFlag, setOpenStatusComposerFlag] = useState(false);
   const [openStorageInSettings, setOpenStorageInSettings] = useState(false);
   const [openAppearanceInSettings, setOpenAppearanceInSettings] = useState(false);
   const [lockedVaultUnlocked, setLockedVaultUnlocked] = useState(false);
@@ -194,9 +184,17 @@ function MeetYouApp() {
 
   const [showNewModal, setShowNewModal] = useState(false);
   const [openKeypadOnCalls, setOpenKeypadOnCalls] = useState(false);
-  const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const [liveBanner, setLiveBanner] = useState<{ title: string; body: string } | null>(null);
+  const [pendingJoinGroupCode, setPendingJoinGroupCode] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const code = (params.get('joinGroup') || '').trim().toUpperCase();
+      return code || null;
+    } catch {
+      return null;
+    }
+  });
   const [pendingInvite, setPendingInvite] = useState<{ number: string; refName?: string } | null>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -227,11 +225,7 @@ function MeetYouApp() {
     else root.classList.remove('dark');
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', darkMode ? '#0B141A' : '#FFFFFF');
-    try {
-      localStorage.setItem('meetyou_theme', darkMode ? 'dark' : 'light');
-    } catch {
-      // ignore
-    }
+    safeStorageSet('meetyou_theme', darkMode ? 'dark' : 'light', 'local');
   }, [darkMode]);
 
   useEffect(() => {
@@ -258,7 +252,8 @@ function MeetYouApp() {
     void registerNotificationServiceWorker();
     try {
       const params = new URLSearchParams(window.location.search);
-      if (params.has('invite')) {
+      if (params.has('invite') || params.has('joinGroup')) {
+        if (params.has('joinGroup')) setNav('groups');
         window.history.replaceState({}, '', window.location.pathname);
       }
     } catch {
@@ -307,18 +302,16 @@ function MeetYouApp() {
   const refreshWorkspaceData = useCallback(async () => {
     if (!profile) return;
     try {
-      const [c, ct, favs, blk, notifs] = await Promise.all([
+      const [c, ct, favs, blk] = await Promise.all([
         fetchUserChats(),
         fetchContacts(),
         fetchFavouritesApi().catch(() => []),
         fetchBlockedUsers(),
-        fetchNotificationsApi(),
       ]);
       setChats(c);
       setContacts(ct);
       setFavourites(favs);
       setBlockedUsers(blk);
-      setNotifications(notifs);
     } catch {
       // ignore transient errors
     }
@@ -396,11 +389,8 @@ function MeetYouApp() {
       if (cfg) setSiteConfig(cfg);
     });
 
-    const unsubNotif = wsClient.on('notification:new', (data) => {
-      const item = data.notification as NotificationItem | undefined;
-      if (item) {
-        setNotifications((prev) => [item, ...prev.filter((n) => n.id !== item.id)]);
-      }
+    const unsubNotif = wsClient.on('notification:new', () => {
+      void refreshWorkspaceData();
     });
 
     const unsubCallOffer = wsClient.on('call:offer', (data) => {
@@ -428,7 +418,7 @@ function MeetYouApp() {
 
     const unsubAnn = wsClient.on('platform:announcement', (data) => {
       const ann: Announcement = {
-        id: String(data.id || crypto.randomUUID()),
+        id: String(data.id || safeRandomUUID()),
         title: String(data.title || 'Announcement'),
         body: String(data.body || ''),
         type: (data.type as Announcement['type']) || 'announcement',
@@ -457,14 +447,12 @@ function MeetYouApp() {
 
   const blockedUids = useMemo(() => new Set(blockedUsers.map((b) => b.blockedUid)), [blockedUsers]);
   const favSet = useMemo(() => new Set(favourites), [favourites]);
-  const directChats = useMemo(() => chats.filter((c) => c.type !== 'group'), [chats]);
-  const lockedChats = useMemo(() => directChats.filter((c) => Boolean(c.locked)), [directChats]);
-  const unreadNotifCount = notifications.filter((n) => !n.read).length;
-  const unreadChatsCount = directChats.reduce(
+  const lockedChats = useMemo(() => chats.filter((c) => Boolean(c.locked)), [chats]);
+  const unreadChatsCount = chats.reduce(
     (acc, c) => acc + ((c.unreadCount || 0) > 0 && !c.archived && !c.locked ? 1 : 0),
     0,
   );
-  const archivedCount = directChats.filter((c) => c.archived && !c.locked).length;
+  const archivedCount = chats.filter((c) => c.archived && !c.locked).length;
   const lockedCount = lockedChats.length;
 
   const isFounder = profile?.role === 'founder';
@@ -478,13 +466,14 @@ function MeetYouApp() {
     const activeCustomList = customLists.find((l) => l.id === chatFilter);
     const listSet = activeCustomList ? new Set(activeCustomList.convIds) : null;
 
-    return directChats
+    return chats
       .filter((c) => {
         if (chatFilter === 'locked') return Boolean(c.locked);
         if (c.locked) return false;
         if (chatFilter === 'archived') return Boolean(c.archived);
         if (c.archived) return false;
         if (chatFilter === 'unread') return (c.unreadCount || 0) > 0;
+        if (chatFilter === 'groups') return c.type === 'group';
         if (chatFilter === 'favourites') return Boolean(c.peerUid && favSet.has(c.peerUid));
         if (listSet) return listSet.has(c.convId);
         return true;
@@ -495,7 +484,7 @@ function MeetYouApp() {
         if (digits && c.peerNumber?.includes(digits)) return true;
         return false;
       });
-  }, [directChats, chatFilter, favSet, customLists, sidebarSearch]);
+  }, [chats, chatFilter, favSet, customLists, sidebarSearch]);
 
   const handleToggleDarkMode = () => {
     setDarkMode((prev) => {
@@ -700,7 +689,7 @@ function MeetYouApp() {
 
   if (booting) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#0B1929]">
+      <div className="min-h-app-screen flex items-center justify-center bg-white dark:bg-[#0B1929]">
         <BrandLogo
           size="lg"
           appName={siteConfig.appName}
@@ -739,7 +728,7 @@ function MeetYouApp() {
 
   if (profile.accountStatus === 'suspended' || profile.accountStatus === 'banned') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F4F6F8] dark:bg-[#0B1929] p-6">
+      <div className="min-h-app-screen flex items-center justify-center bg-[#F4F6F8] dark:bg-[#0B1929] p-6">
         <div className="max-w-md w-full bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-4">
           <AlertTriangle className="w-10 h-10 text-red-500 mx-auto" />
           <h1 className="font-display text-xl font-bold text-[#102A43] dark:text-white">
@@ -795,15 +784,16 @@ function MeetYouApp() {
   };
 
   const navLabels = siteConfig.navLabels || {
-    updates: 'Updates',
+    updates: 'Groups',
     calls: 'Calls',
     chats: 'Chats',
     settings: 'Settings',
   };
+  const groupsLabel = navLabels.updates === 'Updates' ? 'Groups' : navLabels.updates || 'Groups';
 
-  // Bottom tabs: Updates, Calls, Chats, Settings (IMG_7017 highlight style)
+  // Bottom tabs: Groups, Calls, Chats, Settings
   const mobileTabs: Array<{ id: MainNav; label: string; badge?: number; icon: React.ReactNode }> = [
-    { id: 'updates', label: navLabels.updates || 'Updates', icon: <CircleDot className="w-5 h-5" /> },
+    { id: 'groups', label: groupsLabel, icon: <Users className="w-5 h-5" /> },
     { id: 'calls', label: navLabels.calls || 'Calls', icon: <Phone className="w-5 h-5" /> },
     { id: 'chats', label: navLabels.chats || 'Chats', badge: unreadChatsCount, icon: <MessageSquare className="w-5 h-5" /> },
     { id: 'settings', label: navLabels.settings || 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
@@ -811,7 +801,7 @@ function MeetYouApp() {
 
   const desktopRailItems: Array<{ id: MainNav; label: string; icon: React.ReactNode }> = [
     { id: 'chats', label: navLabels.chats || 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
-    { id: 'updates', label: navLabels.updates || 'Updates', icon: <CircleDot className="w-5 h-5" /> },
+    { id: 'groups', label: groupsLabel, icon: <Users className="w-5 h-5" /> },
     { id: 'calls', label: navLabels.calls || 'Calls', icon: <Phone className="w-5 h-5" /> },
     { id: 'contacts', label: 'Contacts', icon: <Contact2 className="w-5 h-5" /> },
     { id: 'settings', label: navLabels.settings || 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
@@ -820,7 +810,7 @@ function MeetYouApp() {
   const showMobileChatPane = nav === 'chats' && Boolean(selectedConvId);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-white dark:bg-[#0B141A] overflow-hidden">
+    <div className="h-app-screen w-full flex flex-col bg-white dark:bg-[#0B141A] overflow-hidden">
       {adminReturnSession && (
         <div className="px-4 py-2 bg-[#102A43] dark:bg-[#16324F] border-b border-[#0284C7]/40 text-white text-xs flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -1004,19 +994,6 @@ function MeetYouApp() {
           <div className="flex flex-col items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowNotifDrawer((v) => !v)}
-              title="Notifications"
-              className="relative w-11 h-11 rounded-xl hover:bg-white/70 dark:hover:bg-[#16324F] text-[#102A43] dark:text-slate-200 flex items-center justify-center"
-            >
-              <Bell className="w-5 h-5" />
-              {unreadNotifCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#0284C7] text-white text-[10px] font-bold flex items-center justify-center">
-                  {unreadNotifCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
               onClick={handleToggleDarkMode}
               title="Toggle theme"
               className="w-11 h-11 rounded-xl hover:bg-white/70 dark:hover:bg-[#16324F] text-[#102A43] dark:text-slate-200 flex items-center justify-center"
@@ -1129,7 +1106,37 @@ function MeetYouApp() {
                         <MoreHorizontal className="w-4.5 h-4.5" />
                       </button>
                       {showChatsMenu && (
-                        <div className="absolute left-0 top-11 z-30 w-52 bg-white dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-lg p-1.5 space-y-1">
+                        <div className="absolute left-0 top-11 z-30 w-56 bg-white dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-lg p-1.5 space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatsMenu(false);
+                              void createOrOpenDirectChatApi(profile.uid)
+                                .then(async (cid) => {
+                                  await refreshWorkspaceData();
+                                  setSelectedConvId(cid);
+                                })
+                                .catch((err) =>
+                                  setLiveBanner({
+                                    title: 'Saved Messages',
+                                    body: err instanceof Error ? err.message : 'Unable to open Saved Messages.',
+                                  }),
+                                );
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43]"
+                          >
+                            <Bookmark className="w-4 h-4 text-[#0284C7]" /> Saved Messages
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChatsMenu(false);
+                              setNav('groups');
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43]"
+                          >
+                            <Users className="w-4 h-4 text-[#0284C7]" /> Groups & New Group
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -1186,30 +1193,12 @@ function MeetYouApp() {
                       )}
                       <button
                         type="button"
-                        onClick={() => setShowNotifDrawer((v) => !v)}
-                        title="Notifications"
-                        className="md:hidden relative w-9 h-9 rounded-full bg-[#F4F6F8] dark:bg-[#1C2A33] flex items-center justify-center text-[#102A43] dark:text-white"
+                        onClick={handleToggleDarkMode}
+                        title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+                        className="md:hidden w-9 h-9 rounded-full bg-[#F4F6F8] dark:bg-[#1C2A33] flex items-center justify-center text-[#102A43] dark:text-white"
                       >
-                        <Bell className="w-4.5 h-4.5" />
-                        {unreadNotifCount > 0 && (
-                          <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0284C7] text-white text-[10px] font-bold flex items-center justify-center">
-                            {unreadNotifCount}
-                          </span>
-                        )}
+                        {darkMode ? <Sun className="w-4.5 h-4.5" /> : <Moon className="w-4.5 h-4.5" />}
                       </button>
-                      {siteConfig.allowStatusPosting !== false && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenStatusComposerFlag(true);
-                            setNav('updates');
-                          }}
-                          title="Create Status"
-                          className="w-9 h-9 rounded-full bg-[#F4F6F8] dark:bg-[#1C2A33] flex items-center justify-center text-[#102A43] dark:text-white"
-                        >
-                          <Camera className="w-4.5 h-4.5" />
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => setShowNewModal(true)}
@@ -1238,12 +1227,13 @@ function MeetYouApp() {
                     />
                   </div>
 
-                  {/* Filter Bar matching IMG_7009 without Groups: All | Unread | Favourites | Custom Lists | + */}
+                  {/* Filter Bar: All | Unread | Groups | Favourites | Custom Lists | + */}
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                     {(
                       [
                         { id: 'all', label: 'All' },
                         { id: 'unread', label: 'Unread' },
+                        { id: 'groups', label: 'Groups' },
                         { id: 'favourites', label: 'Favourites' },
                       ] as const
                     ).map((f) => (
@@ -1375,11 +1365,7 @@ function MeetYouApp() {
                     const isDeletedSnippet = c.lastMessageText === 'This message was deleted';
                     let draftText = '';
                     if (!active && !(c.locked && !lockedVaultUnlocked) && draftVersion >= 0) {
-                      try {
-                        draftText = (localStorage.getItem(`meetyou_draft_${profile.uid}_${c.convId}`) || '').trim();
-                      } catch {
-                        draftText = '';
-                      }
+                      draftText = (safeStorageGet(`meetyou_draft_${profile.uid}_${c.convId}`, 'local') || '').trim();
                     }
                     return (
                       <div key={c.convId} className="relative overflow-hidden">
@@ -1587,7 +1573,7 @@ function MeetYouApp() {
                 <ChatPanel
                   currentUser={profile}
                   convId={selectedConvId}
-                  chats={directChats}
+                  chats={chats}
                   contacts={contacts}
                   blockedUids={blockedUids}
                   onlineUids={onlineUids}
@@ -1627,7 +1613,7 @@ function MeetYouApp() {
                       {siteConfig.heroSubtitle}
                     </p>
                     <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 text-xs">
-                      <span className="text-slate-500">Your Private Number:</span>
+                      <span className="text-slate-500 dark:text-slate-400">Your Private Number:</span>
                       <span className="font-mono-tabular font-bold text-[#0284C7] dark:text-[#87CEEB]">
                         {formatPrivateNumber(profile.privateNumber)}
                       </span>
@@ -1648,20 +1634,20 @@ function MeetYouApp() {
           </>
         )}
 
-        {nav === 'updates' && (
-          <UpdatesView
+        {nav === 'groups' && (
+          <GroupsView
             currentUser={profile}
+            chats={chats}
             contacts={contacts}
-            announcements={announcements}
-            allowStatusPosting={siteConfig.allowStatusPosting !== false}
-            initialOpenComposer={openStatusComposerFlag}
-            onConsumedInitialComposer={() => setOpenStatusComposerFlag(false)}
-            onProfileUpdated={setProfile}
-            onOpenChat={(convId) => {
+            allowGroupCreation={siteConfig.allowGroupCreation !== false}
+            pendingJoinCode={pendingJoinGroupCode}
+            onConsumedPendingJoinCode={() => setPendingJoinGroupCode(null)}
+            onOpenGroupChat={(convId) => {
               setSelectedConvId(convId);
               setNav('chats');
               void refreshWorkspaceData();
             }}
+            onDataChanged={() => void refreshWorkspaceData()}
           />
         )}
 
@@ -1753,7 +1739,7 @@ function MeetYouApp() {
       {!showMobileChatPane && (
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden h-17 bg-white/95 dark:bg-[#111B21]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center shrink-0 px-2"
+          className="md:hidden min-h-[68px] pt-1 pb-safe bg-white/95 dark:bg-[#111B21]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center shrink-0 px-2"
         >
           {mobileTabs.map((item) => {
             const isActive = nav === item.id;
@@ -1793,52 +1779,6 @@ function MeetYouApp() {
         </nav>
       )}
 
-      {/* Notifications Drawer */}
-      {showNotifDrawer && (
-        <div className="fixed inset-0 z-40 bg-black/30 flex justify-end" onClick={() => setShowNotifDrawer(false)}>
-          <div
-            className="w-80 bg-white dark:bg-[#102A43] h-full border-l border-slate-200 dark:border-slate-800 flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="h-16 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <span className="font-display font-bold text-sm text-[#102A43] dark:text-white">Notifications</span>
-              <button type="button" onClick={() => setShowNotifDrawer(false)}>
-                <X className="w-4 h-4 text-slate-500" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-              {notifications.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500">All caught up.</div>
-              ) : (
-                notifications.map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => {
-                      if (n.id) {
-                        void markNotificationReadApi(n.id)
-                          .then(refreshWorkspaceData)
-                          .catch(() => {});
-                      }
-                      if (n.type === 'message' && n.refId) {
-                        setSelectedConvId(n.refId);
-                        setNav('chats');
-                        setShowNotifDrawer(false);
-                      }
-                    }}
-                    className={`w-full text-left p-4 hover:bg-[#F4F6F8] dark:hover:bg-[#16324F] ${
-                      !n.read ? 'bg-[#EAF7FC]/60 dark:bg-[#16324F]/60' : ''
-                    }`}
-                  >
-                    <div className="text-xs font-bold text-[#102A43] dark:text-white">{n.title}</div>
-                    <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">{n.body}</div>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* IMG_7008 Chat More / Long-Press Action Sheet */}
       {actionSheetChat && (
