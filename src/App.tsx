@@ -29,6 +29,7 @@ import {
   Sun,
   Trash2,
   Users,
+  WifiOff,
   X,
   XCircle,
 } from 'lucide-react';
@@ -218,6 +219,10 @@ function MeetYouApp() {
   );
   const [returningToAdmin, setReturningToAdmin] = useState(false);
   const [draftVersion, setDraftVersion] = useState(0);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  );
+  const refreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -230,6 +235,8 @@ function MeetYouApp() {
 
   useEffect(() => {
     const handleDraftChanged = () => setDraftVersion((v) => v + 1);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -237,9 +244,13 @@ function MeetYouApp() {
       }
     };
     window.addEventListener('meetyou:draft-changed', handleDraftChanged);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('meetyou:draft-changed', handleDraftChanged);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [profile?.uid]);
@@ -317,6 +328,14 @@ function MeetYouApp() {
     }
   }, [profile?.uid]);
 
+  const scheduleWorkspaceRefresh = useCallback(() => {
+    if (refreshTimerRef.current) return;
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void refreshWorkspaceData();
+    }, 120);
+  }, [refreshWorkspaceData]);
+
   useEffect(() => {
     if (!profile) return;
     void refreshWorkspaceData();
@@ -328,6 +347,10 @@ function MeetYouApp() {
     const unsubAuthOk = wsClient.on('auth:ok', (data) => {
       const uids = Array.isArray(data.onlineUids) ? (data.onlineUids as string[]) : [];
       setOnlineUids(new Set(uids));
+    });
+
+    const unsubReconnected = wsClient.on('ws:reconnected', () => {
+      scheduleWorkspaceRefresh();
     });
 
     const unsubPresence = wsClient.on('presence:update', (data) => {
@@ -344,7 +367,7 @@ function MeetYouApp() {
     const unsubMsg = wsClient.on('chat:message', (data) => {
       const senderId = String(data.senderId || '');
       const convId = String(data.convId || '');
-      void refreshWorkspaceData();
+      scheduleWorkspaceRefresh();
       if (senderId !== profile.uid && convId !== selectedConvId) {
         toneEngine.playMessageChime();
         const msg = data.message as { senderName?: string; text?: string } | undefined;
@@ -357,16 +380,16 @@ function MeetYouApp() {
     });
 
     const unsubChatsRefresh = wsClient.on('chats:refresh', () => {
-      void refreshWorkspaceData();
+      scheduleWorkspaceRefresh();
     });
 
     const unsubReceipt = wsClient.on('chat:receipt', () => {
-      void refreshWorkspaceData();
+      scheduleWorkspaceRefresh();
     });
 
     const unsubSync = wsClient.on('chat:sync', (data) => {
       if (data.action === 'deleteForAll' || data.action === 'edit' || data.action === 'pin') {
-        void refreshWorkspaceData();
+        scheduleWorkspaceRefresh();
       }
     });
 
@@ -381,7 +404,7 @@ function MeetYouApp() {
           saveChatAppearance(updated.chatAppearance, updated.uid);
         }
       }
-      void refreshWorkspaceData();
+      scheduleWorkspaceRefresh();
     });
 
     const unsubSiteConfig = wsClient.on('site:config-updated', (data) => {
@@ -390,7 +413,7 @@ function MeetYouApp() {
     });
 
     const unsubNotif = wsClient.on('notification:new', () => {
-      void refreshWorkspaceData();
+      scheduleWorkspaceRefresh();
     });
 
     const unsubCallOffer = wsClient.on('call:offer', (data) => {
@@ -431,7 +454,12 @@ function MeetYouApp() {
     });
 
     return () => {
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
       unsubAuthOk();
+      unsubReconnected();
       unsubPresence();
       unsubMsg();
       unsubChatsRefresh();
@@ -443,7 +471,7 @@ function MeetYouApp() {
       unsubCallOffer();
       unsubAnn();
     };
-  }, [profile?.uid, selectedConvId, refreshWorkspaceData]);
+  }, [profile?.uid, selectedConvId, refreshWorkspaceData, scheduleWorkspaceRefresh]);
 
   const blockedUids = useMemo(() => new Set(blockedUsers.map((b) => b.blockedUid)), [blockedUsers]);
   const favSet = useMemo(() => new Set(favourites), [favourites]);
@@ -849,6 +877,12 @@ function MeetYouApp() {
           >
             {returningToAdmin ? 'Returning...' : `Return to ${adminReturnSession.label}`}
           </button>
+        </div>
+      )}
+      {!isOnline && (
+        <div className="px-4 py-1.5 bg-amber-500/95 text-[#102A43] text-xs font-semibold flex items-center justify-center gap-2 shrink-0">
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>Offline mode — messages and updates will sync automatically when reconnected.</span>
         </div>
       )}
       {siteConfig.maintenanceMode && !hasAdminAccess && (

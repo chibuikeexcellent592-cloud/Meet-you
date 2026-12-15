@@ -144,6 +144,14 @@ export interface Conversation {
   onlyAdminsPost?: boolean;
   onlyAdminsEditInfo?: boolean;
   allowMemberInvites?: boolean;
+  approveNewMembers?: boolean;
+  allowMediaSharing?: boolean;
+  allowPollsAndEvents?: boolean;
+  topicsEnabled?: boolean;
+  slowModeSec?: number;
+  groupColor?: string;
+  pendingMemberUids?: string[];
+  mutedMemberUids?: string[];
   disappearingSec?: number;
   topics?: ConversationTopic[];
   memberCount?: number;
@@ -155,6 +163,14 @@ export interface Conversation {
   status: 'active' | 'removed';
   createdAt?: number | null;
   updatedAt?: number | null;
+}
+
+export interface PendingGroupMember {
+  uid: string;
+  displayName: string;
+  privateNumber?: string;
+  photoURL?: string;
+  verified?: boolean;
 }
 
 export interface ConversationMember {
@@ -348,28 +364,6 @@ export interface StatusTextOverlay {
   size: 'sm' | 'md' | 'lg';
 }
 
-export interface WorldwideMusicTrack {
-  id: string;
-  title: string;
-  artist: string;
-  album?: string;
-  country?: string;
-  releaseYear?: number;
-  era?: 'latest' | 'classic';
-  artworkUrl?: string;
-  previewUrl?: string;
-  sourceUrl?: string;
-  provider?: 'itunes' | 'deezer' | 'spotify' | 'apple_music' | 'soundcloud' | 'upload' | 'catalog';
-}
-
-export interface LiveMusicFeed {
-  tracks: WorldwideMusicTrack[];
-  lastUpdatedAt: number;
-  nextRefreshAt: number;
-  cycleCount: number;
-  regionsSynced: string[];
-}
-
 export interface StatusUpdate {
   id: string;
   uid: string;
@@ -382,11 +376,6 @@ export interface StatusUpdate {
   mediaUrl?: string;
   caption?: string;
   filter?: string;
-  musicTrack?: string;
-  musicArtist?: string;
-  musicArtwork?: string;
-  musicPreviewUrl?: string;
-  musicSourceUrl?: string;
   textOverlay?: StatusTextOverlay;
   stickerOverlay?: { imageUrl: string; name: string };
   textStyle?: 'sans' | 'serif' | 'mono';

@@ -10,6 +10,8 @@ class MeetYouWsClient {
   private heartbeatTimer: number | null = null;
   private reconnectAttempt = 0;
   private shouldConnect = false;
+  private hasAuthenticatedOnce = false;
+  private lastPongAt = 0;
   private deviceId: string;
   public connected = false;
   public onlineUids = new Set<string>();
@@ -28,6 +30,13 @@ class MeetYouWsClient {
         if (this.shouldConnect && getSessionToken() && (!this.ws || this.ws.readyState === WebSocket.CLOSED)) {
           this.reconnectAttempt = 0;
           void this.connect();
+        } else if (this.shouldConnect && this.ws && this.ws.readyState === WebSocket.OPEN) {
+          try {
+            this.ws.send(JSON.stringify({ event: 'ping' }));
+          } catch {
+            // ignore
+          }
+          this.emitLocal('ws:reconnected', {});
         }
       };
       window.addEventListener('online', handleWake);
@@ -57,6 +66,7 @@ class MeetYouWsClient {
 
     ws.onopen = () => {
       this.reconnectAttempt = 0;
+      this.lastPongAt = Date.now();
       const latestToken = explicitToken || getSessionToken();
       if (!latestToken) {
         ws.close();
@@ -66,19 +76,34 @@ class MeetYouWsClient {
       if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = window.setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
+          if (Date.now() - this.lastPongAt > 65000) {
+            try {
+              ws.close();
+            } catch {
+              // ignore
+            }
+            return;
+          }
           ws.send(JSON.stringify({ event: 'ping' }));
         }
-      }, 25000);
+      }, 22000);
     };
 
     ws.onmessage = (evt) => {
       try {
         const data = JSON.parse(String(evt.data)) as Record<string, unknown>;
         const eventName = String(data.event || '');
-        if (eventName === 'auth:ok') {
+        if (eventName === 'pong') {
+          this.lastPongAt = Date.now();
+        } else if (eventName === 'auth:ok') {
           this.connected = true;
+          this.lastPongAt = Date.now();
           const uids = Array.isArray(data.onlineUids) ? (data.onlineUids as string[]) : [];
           this.onlineUids = new Set(uids);
+          if (this.hasAuthenticatedOnce) {
+            this.emitLocal('ws:reconnected', data);
+          }
+          this.hasAuthenticatedOnce = true;
         } else if (eventName === 'presence:update') {
           const uid = String(data.uid || '');
           if (uid) {
@@ -104,7 +129,7 @@ class MeetYouWsClient {
       }
       this.emitLocal('ws:disconnected', {});
       if (this.shouldConnect && getSessionToken()) {
-        const delay = Math.min(15000, 1000 * Math.pow(1.6, this.reconnectAttempt++));
+        const delay = Math.min(12000, 700 * Math.pow(1.5, this.reconnectAttempt++));
         this.reconnectTimer = window.setTimeout(() => void this.connect(), delay);
       }
     };
@@ -113,6 +138,7 @@ class MeetYouWsClient {
   disconnect(): void {
     this.shouldConnect = false;
     this.connected = false;
+    this.hasAuthenticatedOnce = false;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

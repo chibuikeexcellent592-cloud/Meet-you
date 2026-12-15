@@ -25,7 +25,6 @@ import type {
   ConversationMember,
   ConversationTopic,
   CustomChatList,
-  LiveMusicFeed,
   NotificationItem,
   OfficialBroadcastDrop,
   ReportRecord,
@@ -38,7 +37,6 @@ import type {
   StoragePerChatItem,
   StorageSummaryResponse,
   UserChatPointer,
-  WorldwideMusicTrack,
 } from './src/types/meetyou.ts';
 
 dotenv.config();
@@ -632,7 +630,7 @@ function removeUserEverywhere(uid: string): void {
 
 const OFFICIAL_MEETYOU_UID = 'meetyou_official';
 const OFFICIAL_MEETYOU_NUMBER = '1000000000';
-const LIVE_MUSIC_INTERVAL_MS = 10 * 60 * 1000;
+const groupSlowModeLastPost = new Map<string, number>();
 
 function ensureOfficialAccount(): StoredUser {
   const existing = store.data.users[OFFICIAL_MEETYOU_UID];
@@ -2268,7 +2266,21 @@ async function startServer() {
       res.status(403).json({ error: 'Group creation is temporarily disabled by the administrator.' });
       return;
     }
-    const { title, description, memberUids } = req.body || {};
+    const {
+      title,
+      description,
+      photoURL,
+      memberUids,
+      onlyAdminsPost,
+      onlyAdminsEditInfo,
+      allowMemberInvites,
+      approveNewMembers,
+      allowMediaSharing,
+      allowPollsAndEvents,
+      topicsEnabled,
+      slowModeSec,
+      disappearingSec,
+    } = req.body || {};
     const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 60) : '';
     if (cleanTitle.length < 2) {
       res.status(400).json({ error: 'Group name must be at least 2 characters.' });
@@ -2309,13 +2321,27 @@ async function startServer() {
       type: 'group',
       title: cleanTitle,
       description: typeof description === 'string' ? description.trim().slice(0, 240) : '',
-      photoURL: '',
+      photoURL: typeof photoURL === 'string' ? photoURL.slice(0, 500) : '',
       createdBy: me.uid,
       e2eeEnabled: false,
       inviteCode,
-      onlyAdminsPost: false,
-      onlyAdminsEditInfo: true,
-      allowMemberInvites: true,
+      onlyAdminsPost: Boolean(onlyAdminsPost),
+      onlyAdminsEditInfo: typeof onlyAdminsEditInfo === 'boolean' ? onlyAdminsEditInfo : true,
+      allowMemberInvites: typeof allowMemberInvites === 'boolean' ? allowMemberInvites : true,
+      approveNewMembers: Boolean(approveNewMembers),
+      allowMediaSharing: typeof allowMediaSharing === 'boolean' ? allowMediaSharing : true,
+      allowPollsAndEvents: typeof allowPollsAndEvents === 'boolean' ? allowPollsAndEvents : true,
+      topicsEnabled: typeof topicsEnabled === 'boolean' ? topicsEnabled : true,
+      slowModeSec:
+        typeof slowModeSec === 'number' && Number.isFinite(slowModeSec)
+          ? Math.max(0, Math.min(900, Math.floor(slowModeSec)))
+          : 0,
+      disappearingSec:
+        typeof disappearingSec === 'number' && Number.isFinite(disappearingSec)
+          ? Math.max(0, Math.min(90 * 24 * 3600, Math.floor(disappearingSec)))
+          : 0,
+      pendingMemberUids: [],
+      mutedMemberUids: [],
       memberCount: Object.keys(members).length,
       lastMessageText: `Group "${cleanTitle}" created`,
       lastMessageSenderId: me.uid,
@@ -2372,6 +2398,23 @@ async function startServer() {
     }
     const now = Date.now();
     if (!conv.members[me.uid]) {
+      if (conv.approveNewMembers) {
+        if (!Array.isArray(conv.pendingMemberUids)) conv.pendingMemberUids = [];
+        if (!conv.pendingMemberUids.includes(me.uid)) {
+          conv.pendingMemberUids.push(me.uid);
+          conv.updatedAt = now;
+          store.save();
+          for (const m of Object.values(conv.members)) {
+            if (m.role === 'owner' || m.role === 'admin') {
+              sendToUser(m.uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+              sendToUser(m.uid, { event: 'chats:refresh', convId: conv.id });
+            }
+          }
+        }
+        res.json({ convId: conv.id, title: conv.title, pendingApproval: true });
+        return;
+      }
+
       conv.members[me.uid] = {
         uid: me.uid,
         displayName: me.displayName,
@@ -2395,6 +2438,9 @@ async function startServer() {
         createdAt: now,
       });
       store.save();
+      for (const uid of Object.keys(conv.members)) {
+        sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+      }
     }
     res.json({ convId: conv.id, title: conv.title });
   });
@@ -2418,10 +2464,25 @@ async function startServer() {
             displayName: liveUser.displayName,
             privateNumber: liveUser.privateNumber,
             photoURL: liveUser.photoURL || '',
+            verified: Boolean(liveUser.verified),
           }
         : m;
     });
-    res.json({ conversation: conv, members });
+    const myRole = conv.members[me.uid]?.role;
+    const isAdmin = myRole === 'owner' || myRole === 'admin' || me.role !== 'user';
+    const pendingMembers = isAdmin
+      ? (conv.pendingMemberUids || [])
+          .map((uid) => store.data.users[uid])
+          .filter((u): u is StoredUser => Boolean(u))
+          .map((u) => ({
+            uid: u.uid,
+            displayName: u.displayName,
+            privateNumber: u.privateNumber,
+            photoURL: u.photoURL || '',
+            verified: Boolean(u.verified),
+          }))
+      : [];
+    res.json({ conversation: conv, members, pendingMembers });
   });
 
   app.patch('/api/conversations/:convId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -2445,8 +2506,56 @@ async function startServer() {
       if (typeof body.onlyAdminsPost === 'boolean') conv.onlyAdminsPost = body.onlyAdminsPost;
       if (typeof body.onlyAdminsEditInfo === 'boolean') conv.onlyAdminsEditInfo = body.onlyAdminsEditInfo;
       if (typeof body.allowMemberInvites === 'boolean') conv.allowMemberInvites = body.allowMemberInvites;
+      if (typeof body.approveNewMembers === 'boolean') conv.approveNewMembers = body.approveNewMembers;
+      if (typeof body.allowMediaSharing === 'boolean') conv.allowMediaSharing = body.allowMediaSharing;
+      if (typeof body.allowPollsAndEvents === 'boolean') conv.allowPollsAndEvents = body.allowPollsAndEvents;
+      if (typeof body.topicsEnabled === 'boolean') conv.topicsEnabled = body.topicsEnabled;
+      if (typeof body.groupColor === 'string') conv.groupColor = body.groupColor.slice(0, 32);
+      if (typeof body.slowModeSec === 'number' && Number.isFinite(body.slowModeSec)) {
+        conv.slowModeSec = Math.max(0, Math.min(900, Math.floor(body.slowModeSec)));
+      }
       if (typeof body.disappearingSec === 'number' && Number.isFinite(body.disappearingSec)) {
         conv.disappearingSec = Math.max(0, Math.min(90 * 24 * 3600, Math.floor(body.disappearingSec)));
+      }
+      if ((body.pendingAction === 'approve' || body.pendingAction === 'reject') && typeof body.targetUid === 'string') {
+        const targetUid = body.targetUid;
+        conv.pendingMemberUids = (conv.pendingMemberUids || []).filter((id) => id !== targetUid);
+        if (body.pendingAction === 'approve') {
+          const target = store.data.users[targetUid];
+          if (target && !conv.members[targetUid]) {
+            const now = Date.now();
+            conv.members[targetUid] = {
+              uid: target.uid,
+              displayName: target.displayName,
+              privateNumber: target.privateNumber,
+              photoURL: target.photoURL || '',
+              role: 'member',
+              joinedAt: now,
+            };
+            conv.memberCount = Object.keys(conv.members).length;
+            if (!store.data.messages[conv.id]) store.data.messages[conv.id] = [];
+            store.data.messages[conv.id].push({
+              id: crypto.randomUUID(),
+              convId: conv.id,
+              senderId: target.uid,
+              senderName: target.displayName,
+              type: 'system',
+              text: `${target.displayName} joined the group`,
+              deliveryStatus: 'read',
+              createdAt: now,
+            });
+          }
+        }
+      }
+      if ((body.memberMuteAction === 'mute' || body.memberMuteAction === 'unmute') && typeof body.targetUid === 'string') {
+        const targetUid = body.targetUid;
+        const targetMem = conv.members[targetUid];
+        if (targetMem && targetMem.role !== 'owner' && targetUid !== me.uid) {
+          const muted = new Set(conv.mutedMemberUids || []);
+          if (body.memberMuteAction === 'mute') muted.add(targetUid);
+          else muted.delete(targetUid);
+          conv.mutedMemberUids = Array.from(muted);
+        }
       }
       if (body.topicAction === 'add' && typeof body.topicTitle === 'string' && body.topicTitle.trim()) {
         if (!Array.isArray(conv.topics)) conv.topics = [];
@@ -2484,9 +2593,41 @@ async function startServer() {
     store.save();
 
     for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
       sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
     }
+    if (typeof body.targetUid === 'string') {
+      sendToUser(body.targetUid, { event: 'chats:refresh', convId: conv.id });
+    }
     res.json({ conversation: conv });
+  });
+
+  app.delete('/api/conversations/:convId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const conv = store.data.conversations[req.params.convId];
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    const myRole = conv.members[me.uid]?.role;
+    if (myRole !== 'owner' && me.role === 'user') {
+      res.status(403).json({ error: 'Only the group owner can delete this group.' });
+      return;
+    }
+    const memberIds = Object.keys(conv.members || {});
+    if (conv.inviteCode && store.data.groupInvites[conv.inviteCode]) {
+      store.data.groupInvites[conv.inviteCode].active = false;
+    }
+    conv.status = 'removed';
+    conv.members = {};
+    conv.memberCount = 0;
+    conv.updatedAt = Date.now();
+    store.save();
+    for (const uid of memberIds) {
+      sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+      sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+    }
+    res.json({ ok: true });
   });
 
   app.post('/api/conversations/:convId/members', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -2494,6 +2635,12 @@ async function startServer() {
     const conv = store.data.conversations[req.params.convId];
     if (!conv || !conv.members[me.uid] || conv.type !== 'group') {
       res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    const myRole = conv.members[me.uid].role;
+    const isAdmin = myRole === 'owner' || myRole === 'admin' || me.role !== 'user';
+    if (conv.allowMemberInvites === false && !isAdmin) {
+      res.status(403).json({ error: 'Only group admins can add new members.' });
       return;
     }
     const targetUid = typeof req.body?.uid === 'string' ? req.body.uid : '';
@@ -2511,10 +2658,14 @@ async function startServer() {
       role: 'member',
       joinedAt: now,
     };
+    conv.pendingMemberUids = (conv.pendingMemberUids || []).filter((id) => id !== target.uid);
     conv.memberCount = Object.keys(conv.members).length;
     conv.updatedAt = now;
     store.save();
-    sendToUser(target.uid, { event: 'chats:refresh', convId: conv.id });
+    for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+      sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+    }
     res.json({ ok: true, memberCount: conv.memberCount });
   });
 
@@ -2540,6 +2691,9 @@ async function startServer() {
       targetMember.role = nextRole;
       targetMember.updatedAt = Date.now();
       store.save();
+      for (const uid of Object.keys(conv.members)) {
+        sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+      }
     }
     res.json({ ok: true, member: targetMember });
   });
@@ -2559,11 +2713,15 @@ async function startServer() {
       return;
     }
     delete conv.members[targetUid];
+    conv.mutedMemberUids = (conv.mutedMemberUids || []).filter((id) => id !== targetUid);
     conv.memberCount = Object.keys(conv.members).length;
     if (conv.memberCount === 0) conv.status = 'removed';
     conv.updatedAt = Date.now();
     store.save();
     sendToUser(targetUid, { event: 'chats:refresh', convId: conv.id });
+    for (const uid of Object.keys(conv.members)) {
+      sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+    }
     res.json({ ok: true });
   });
 
@@ -2638,11 +2796,43 @@ async function startServer() {
         res.status(404).json({ error: 'Conversation not found.' });
         return;
       }
-      if (conv.type === 'group' && conv.onlyAdminsPost) {
+      const body = req.body || {};
+      const msgType = (body.type || 'text') as ChatMessage['type'];
+      const now = Date.now();
+      if (conv.type === 'group') {
         const memberRole = conv.members[me.uid].role;
-        if (memberRole !== 'owner' && memberRole !== 'admin' && me.role === 'user') {
+        const isGroupAdmin = memberRole === 'owner' || memberRole === 'admin' || me.role !== 'user';
+        if (!isGroupAdmin && (conv.mutedMemberUids || []).includes(me.uid)) {
+          res.status(403).json({ error: 'You have been muted in this group by an administrator.' });
+          return;
+        }
+        if (conv.onlyAdminsPost && !isGroupAdmin) {
           res.status(403).json({ error: 'Only group admins can send messages in this group.' });
           return;
+        }
+        if (
+          conv.allowMediaSharing === false &&
+          !isGroupAdmin &&
+          (msgType === 'image' || msgType === 'video' || msgType === 'audio' || msgType === 'document' || msgType === 'sticker')
+        ) {
+          res.status(403).json({ error: 'Media and sticker sharing is disabled in this group.' });
+          return;
+        }
+        if (conv.allowPollsAndEvents === false && !isGroupAdmin && (msgType === 'poll' || msgType === 'event')) {
+          res.status(403).json({ error: 'Polls and events are restricted to group admins.' });
+          return;
+        }
+        if (conv.slowModeSec && conv.slowModeSec > 0 && !isGroupAdmin) {
+          const slowKey = `${conv.id}__${me.uid}`;
+          const lastAt = groupSlowModeLastPost.get(slowKey) || 0;
+          const elapsedMs = now - lastAt;
+          const cooldownMs = conv.slowModeSec * 1000;
+          if (elapsedMs < cooldownMs) {
+            const waitSec = Math.ceil((cooldownMs - elapsedMs) / 1000);
+            res.status(429).json({ error: `Slow mode enabled: please wait ${waitSec}s before sending again.` });
+            return;
+          }
+          groupSlowModeLastPost.set(slowKey, now);
         }
       }
 
@@ -2670,9 +2860,7 @@ async function startServer() {
         }
       }
 
-      const body = req.body || {};
       const isViewOnceMedia = Boolean(body.viewOnce && (body.type === 'image' || body.type === 'video'));
-      const now = Date.now();
       const effectiveTimerSec =
         conv.disappearingSec || me.defaultDisappearingSec || store.data.siteConfig.defaultDisappearingSec || 0;
       const msg: ChatMessage = {
@@ -3299,11 +3487,6 @@ async function startServer() {
       mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl : undefined,
       caption: typeof body.caption === 'string' ? body.caption.slice(0, 200) : undefined,
       filter: typeof body.filter === 'string' ? body.filter.slice(0, 32) : undefined,
-      musicTrack: typeof body.musicTrack === 'string' ? body.musicTrack.slice(0, 100) : undefined,
-      musicArtist: typeof body.musicArtist === 'string' ? body.musicArtist.slice(0, 100) : undefined,
-      musicArtwork: typeof body.musicArtwork === 'string' ? body.musicArtwork.slice(0, 600) : undefined,
-      musicPreviewUrl: typeof body.musicPreviewUrl === 'string' ? body.musicPreviewUrl.slice(0, 600) : undefined,
-      musicSourceUrl: typeof body.musicSourceUrl === 'string' ? body.musicSourceUrl.slice(0, 600) : undefined,
       textOverlay:
         body.textOverlay && typeof body.textOverlay === 'object' && typeof body.textOverlay.text === 'string' && body.textOverlay.text.trim()
           ? {
@@ -3390,542 +3573,6 @@ async function startServer() {
     delete store.data.statuses[req.params.id];
     store.save();
     res.json({ ok: true });
-  });
-
-  // --- Worldwide Location-Aware Music Search (Nigerian Music First + Fast 1s Cache) ---
-  const FALLBACK_WORLDWIDE_TRACKS: WorldwideMusicTrack[] = [
-    { id: 'w_ng_latest_1', title: 'Kese (Dance)', artist: 'Wizkid', album: 'Morayo', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_latest_2', title: 'Update', artist: 'Burna Boy', album: 'No Sign of Weakness', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_latest_3', title: 'Baby (Is It a Crime)', artist: 'Rema', album: 'Single', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_latest_4', title: 'MMS', artist: 'Asake ft. Wizkid', album: 'Lungu Boy', country: 'NG', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_latest_5', title: 'Awuke', artist: 'Davido ft. YG Marley', album: '5ive', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_latest_6', title: 'Gimme Dat', artist: 'Ayra Starr ft. Wizkid', album: 'Single', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_latest_7', title: 'Shaolin', artist: 'Seyi Vibez', album: 'Children of Africa', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_latest_8', title: 'Laho', artist: 'Shallipopi', album: 'Single', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_latest_9', title: 'With You', artist: 'Davido ft. Omah Lay', album: '5ive', country: 'NG', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_1', title: 'Essence', artist: 'Wizkid ft. Tems', album: 'Made in Lagos', country: 'NG', releaseYear: 2020, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_2', title: 'Last Last', artist: 'Burna Boy', album: 'Love, Damini', country: 'NG', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_3', title: 'Calm Down', artist: 'Rema', album: 'Rave & Roses', country: 'NG', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-    { id: 'w_ng_5', title: 'African Queen', artist: '2Baba', album: 'Face 2 Face', country: 'NG', releaseYear: 2004, era: 'classic', provider: 'catalog' },
-    { id: 'w_ng_6', title: 'Fall in Love', artist: "D'banj", album: 'The Entertainer', country: 'NG', releaseYear: 2008, era: 'classic', provider: 'catalog' },
-    { id: 'w_ng_7', title: 'Personally', artist: 'P-Square', album: 'Double Trouble', country: 'NG', releaseYear: 2013, era: 'classic', provider: 'catalog' },
-    { id: 'w_za_1', title: 'Tshwala Bam', artist: 'TitoM & Yuppe', album: 'Single', country: 'ZA', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-    { id: 'w_us_1', title: 'Espresso', artist: 'Sabrina Carpenter', album: "Short n' Sweet", country: 'US', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-    { id: 'w_us_2', title: 'Die With A Smile', artist: 'Lady Gaga & Bruno Mars', album: 'Single', country: 'US', releaseYear: 2025, era: 'latest', provider: 'catalog' },
-    { id: 'w_us_3', title: 'Blinding Lights', artist: 'The Weeknd', album: 'After Hours', country: 'US', releaseYear: 2020, era: 'latest', provider: 'catalog' },
-    { id: 'w_us_4', title: 'Billie Jean', artist: 'Michael Jackson', album: 'Thriller', country: 'US', releaseYear: 1982, era: 'classic', provider: 'catalog' },
-    { id: 'w_us_5', title: 'No Scrubs', artist: 'TLC', album: 'FanMail', country: 'US', releaseYear: 1999, era: 'classic', provider: 'catalog' },
-    { id: 'w_gb_1', title: 'As It Was', artist: 'Harry Styles', album: "Harry's House", country: 'GB', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-    { id: 'w_gb_2', title: 'Someone Like You', artist: 'Adele', album: '21', country: 'GB', releaseYear: 2011, era: 'classic', provider: 'catalog' },
-    { id: 'w_gb_3', title: 'Bohemian Rhapsody', artist: 'Queen', album: 'A Night at the Opera', country: 'GB', releaseYear: 1975, era: 'classic', provider: 'catalog' },
-    { id: 'w_in_1', title: 'Kesariya', artist: 'Arijit Singh', album: 'Brahmastra', country: 'IN', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-    { id: 'w_in_2', title: 'Kal Ho Naa Ho', artist: 'Sonu Nigam', album: 'Kal Ho Naa Ho', country: 'IN', releaseYear: 2003, era: 'classic', provider: 'catalog' },
-    { id: 'w_kr_1', title: 'APT.', artist: 'ROSE & Bruno Mars', album: 'Single', country: 'KR', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-    { id: 'w_kr_2', title: 'Dynamite', artist: 'BTS', album: 'BE', country: 'KR', releaseYear: 2020, era: 'latest', provider: 'catalog' },
-    { id: 'w_jp_1', title: 'Idol', artist: 'YOASOBI', album: 'The Book 3', country: 'JP', releaseYear: 2023, era: 'latest', provider: 'catalog' },
-    { id: 'w_br_1', title: 'Garota de Ipanema', artist: 'Tom Jobim & Vinicius', album: 'Classic Bossa', country: 'BR', releaseYear: 1964, era: 'classic', provider: 'catalog' },
-    { id: 'w_fr_1', title: 'Derniere Danse', artist: 'Indila', album: 'Mini World', country: 'FR', releaseYear: 2014, era: 'classic', provider: 'catalog' },
-  ];
-
-  const COUNTRY_CHART_SEEDS: Record<string, { latest: string; classic: string }> = {
-    NG: { latest: 'wizkid burna boy davido rema asake ayra starr seyi vibez shallipopi', classic: '2baba fela kuti p-square dbanj lagbaja' },
-    GH: { latest: 'black sherif stonebwoy king promise olive the boy', classic: 'sarkodie daddy lumba kojo antwi' },
-    ZA: { latest: 'amapiano tyler icu kabza de small tyla', classic: 'miriam makeba brenda fassie' },
-    KE: { latest: 'sauti sol bien nyashinski', classic: 'nameless sauti sol classic' },
-    US: { latest: 'billboard top hits 2025 2026 kendrick lamar sza', classic: 'michael jackson whitney houston 90s hits' },
-    GB: { latest: 'uk top hits dua lipa central cee lola young', classic: 'queen adele beatles oasis' },
-    IN: { latest: 'bollywood hits arijit singh anirudh 2025', classic: 'kishore kumar lata mangeshkar sonu nigam' },
-    BR: { latest: 'funk sertanejo anitta 2025', classic: 'legiao urbana tom jobim' },
-    FR: { latest: 'aya nakamura gims tiakola', classic: 'charles aznavour indila daft punk' },
-    DE: { latest: 'apache 207 nina chuba', classic: 'nena scorpions' },
-    JP: { latest: 'yoasobi kenshi yonezu ado 2025', classic: 'city pop mariya takeuchi' },
-    KR: { latest: 'kpop newjeans aespa bts rose', classic: 'bigbang g-dragon iu classic' },
-    CA: { latest: 'the weeknd drake tate mcrae', classic: 'celine dion shania twain' },
-    MX: { latest: 'peso pluma karol g fuerza regida', classic: 'luis miguel juan gabriel' },
-    AU: { latest: 'the kid laroi dom dolla', classic: 'tame impala ac/dc kylie minogue' },
-  };
-
-  async function queryItunesSongs(term: string, country: string, limit = 25): Promise<WorldwideMusicTrack[]> {
-    const cc = /^[A-Z]{2}$/.test(country) ? country : 'NG';
-    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${cc}&media=music&entity=song&limit=${limit}`;
-    const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as {
-      results?: Array<{
-        trackId?: number;
-        trackName?: string;
-        artistName?: string;
-        collectionName?: string;
-        releaseDate?: string;
-        artworkUrl100?: string;
-        previewUrl?: string;
-        trackViewUrl?: string;
-      }>;
-    };
-    const out: WorldwideMusicTrack[] = [];
-    for (const item of data.results || []) {
-      if (!item.trackName || !item.artistName) continue;
-      const year = item.releaseDate ? new Date(item.releaseDate).getUTCFullYear() : undefined;
-      out.push({
-        id: `itunes_${item.trackId || crypto.randomUUID()}`,
-        title: item.trackName,
-        artist: item.artistName,
-        album: item.collectionName,
-        country: cc,
-        releaseYear: Number.isFinite(year) ? year : undefined,
-        era: year && year < 2015 ? 'classic' : 'latest',
-        artworkUrl: item.artworkUrl100 ? item.artworkUrl100.replace('100x100bb', '300x300bb') : undefined,
-        previewUrl: item.previewUrl,
-        sourceUrl: item.trackViewUrl,
-        provider: 'itunes',
-      });
-    }
-    return out;
-  }
-
-  async function queryItunesRssTopSongs(country: string, limit = 30): Promise<WorldwideMusicTrack[]> {
-    const cc = /^[A-Z]{2}$/.test(country) ? country : 'NG';
-    const url = `https://itunes.apple.com/${cc.toLowerCase()}/rss/topsongs/limit=${limit}/json`;
-    try {
-      const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
-      if (!resp.ok) return [];
-      const data = (await resp.json()) as {
-        feed?: {
-          entry?: Array<{
-            id?: { attributes?: { 'im:id'?: string }; label?: string };
-            'im:name'?: { label?: string };
-            'im:artist'?: { label?: string };
-            'im:collection'?: { 'im:name'?: { label?: string } };
-            'im:releaseDate'?: { label?: string };
-            'im:image'?: Array<{ label?: string }>;
-            link?: Array<{ attributes?: { href?: string; type?: string } }> | { attributes?: { href?: string; type?: string } };
-          }>;
-        };
-      };
-      const entries = Array.isArray(data.feed?.entry) ? data.feed!.entry! : [];
-      const out: WorldwideMusicTrack[] = [];
-      for (const e of entries) {
-        const title = e['im:name']?.label?.trim();
-        const artist = e['im:artist']?.label?.trim();
-        if (!title || !artist) continue;
-        const imgs = Array.isArray(e['im:image']) ? e['im:image'] : [];
-        const art = imgs[imgs.length - 1]?.label;
-        const releaseLabel = e['im:releaseDate']?.label;
-        const year = releaseLabel ? new Date(releaseLabel).getUTCFullYear() : new Date().getUTCFullYear();
-        const links = Array.isArray(e.link) ? e.link : e.link ? [e.link] : [];
-        const audioLink = links.find((l) => l.attributes?.type?.includes('audio'))?.attributes?.href;
-        const pageLink = links[0]?.attributes?.href || e.id?.label;
-        out.push({
-          id: `rss_${cc}_${e.id?.attributes?.['im:id'] || crypto.randomUUID().slice(0, 8)}`,
-          title,
-          artist,
-          album: e['im:collection']?.['im:name']?.label,
-          country: cc,
-          releaseYear: Number.isFinite(year) ? year : new Date().getUTCFullYear(),
-          era: year && year < 2015 ? 'classic' : 'latest',
-          artworkUrl: art,
-          previewUrl: audioLink,
-          sourceUrl: pageLink,
-          provider: 'itunes',
-        });
-      }
-      return out;
-    } catch {
-      return [];
-    }
-  }
-
-  async function queryDeezerTracks(term: string, limit = 30): Promise<WorldwideMusicTrack[]> {
-    try {
-      const url = `https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=${limit}`;
-      const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
-      if (!resp.ok) return [];
-      const data = (await resp.json()) as {
-        data?: Array<{
-          id?: number;
-          title?: string;
-          link?: string;
-          preview?: string;
-          artist?: { name?: string };
-          album?: { title?: string; cover_medium?: string; cover_big?: string };
-        }>;
-      };
-      const out: WorldwideMusicTrack[] = [];
-      for (const d of data.data || []) {
-        if (!d.title || !d.artist?.name) continue;
-        out.push({
-          id: `deezer_${d.id || crypto.randomUUID().slice(0, 8)}`,
-          title: d.title,
-          artist: d.artist.name,
-          album: d.album?.title,
-          country: 'GLOBAL',
-          era: 'latest',
-          artworkUrl: d.album?.cover_big || d.album?.cover_medium,
-          previewUrl: d.preview || undefined,
-          sourceUrl: d.link,
-          provider: 'deezer',
-        });
-      }
-      return out;
-    } catch {
-      return [];
-    }
-  }
-
-  async function queryDeezerGlobalChart(limit = 35): Promise<WorldwideMusicTrack[]> {
-    try {
-      const resp = await fetch(`https://api.deezer.com/chart/0/tracks?limit=${limit}`, {
-        signal: AbortSignal.timeout(4500),
-      });
-      if (!resp.ok) return [];
-      const data = (await resp.json()) as {
-        data?: Array<{
-          id?: number;
-          title?: string;
-          link?: string;
-          preview?: string;
-          artist?: { name?: string };
-          album?: { title?: string; cover_medium?: string; cover_big?: string };
-        }>;
-      };
-      return (data.data || [])
-        .filter((d) => d.title && d.artist?.name)
-        .map((d) => ({
-          id: `deezer_chart_${d.id || crypto.randomUUID().slice(0, 8)}`,
-          title: d.title!,
-          artist: d.artist!.name!,
-          album: d.album?.title,
-          country: 'GLOBAL',
-          era: 'latest' as const,
-          artworkUrl: d.album?.cover_big || d.album?.cover_medium,
-          previewUrl: d.preview || undefined,
-          sourceUrl: d.link,
-          provider: 'deezer' as const,
-        }));
-    } catch {
-      return [];
-    }
-  }
-
-  function dedupeMusicTracks(list: WorldwideMusicTrack[]): WorldwideMusicTrack[] {
-    const seen = new Set<string>();
-    const out: WorldwideMusicTrack[] = [];
-    for (const t of list) {
-      const k = `${t.title.toLowerCase().replace(/\s+/g, ' ').trim()}__${t.artist.toLowerCase().replace(/\s+/g, ' ').trim()}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      out.push(t);
-    }
-    return out;
-  }
-
-  function sortMusicTracksNigeriaFirst(
-    list: WorldwideMusicTrack[],
-    selectedCountry: string,
-    era: 'all' | 'latest' | 'classic',
-  ): WorldwideMusicTrack[] {
-    const tier = (t: WorldwideMusicTrack): number => {
-      if (t.country === 'NG') return selectedCountry === 'NG' ? 0 : 1;
-      if (t.country === selectedCountry) return 0;
-      return 2;
-    };
-    return list.slice().sort((a, b) => {
-      const ta = tier(a);
-      const tb = tier(b);
-      if (ta !== tb) return ta - tb;
-      if (era !== 'classic') {
-        const ya = a.releaseYear || 0;
-        const yb = b.releaseYear || 0;
-        if (ya !== yb) return yb - ya;
-      }
-      return 0;
-    });
-  }
-
-  const musicSearchCache = new Map<string, { ts: number; tracks: WorldwideMusicTrack[] }>();
-  const musicInflightMap = new Map<string, Promise<WorldwideMusicTrack[]>>();
-  const MUSIC_CACHE_TTL_MS = 1000;
-
-  async function refreshLiveMusicFeed(): Promise<LiveMusicFeed> {
-    const allRegions = Object.keys(COUNTRY_CHART_SEEDS);
-    const prevCount = store.data.liveMusicFeed?.cycleCount || 0;
-    const cycleCount = prevCount + 1;
-    const startIdx = (prevCount * 3) % allRegions.length;
-    const batchRegions = [
-      'NG',
-      allRegions[startIdx],
-      allRegions[(startIdx + 1) % allRegions.length],
-      'US',
-    ].filter((v, idx, arr) => arr.indexOf(v) === idx);
-
-    const results = await Promise.allSettled([
-      queryItunesRssTopSongs('NG', 25),
-      ...batchRegions.map((cc) => queryItunesRssTopSongs(cc, 15)),
-      queryDeezerGlobalChart(25),
-      queryItunesSongs(COUNTRY_CHART_SEEDS[batchRegions[0]]?.classic || '2baba fela kuti p-square', 'NG', 12),
-    ]);
-
-    const collected: WorldwideMusicTrack[] = [];
-    for (const r of results) {
-      if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-        collected.push(...r.value);
-      }
-    }
-    const merged = sortMusicTracksNigeriaFirst(
-      dedupeMusicTracks([...collected, ...FALLBACK_WORLDWIDE_TRACKS]),
-      'NG',
-      'all',
-    ).slice(0, 60);
-    const now = Date.now();
-    const feed: LiveMusicFeed = {
-      tracks: merged,
-      lastUpdatedAt: now,
-      nextRefreshAt: now + LIVE_MUSIC_INTERVAL_MS,
-      cycleCount,
-      regionsSynced: batchRegions,
-    };
-    store.data.liveMusicFeed = feed;
-    store.save();
-    broadcastAll({ event: 'music:live-update', feed });
-    return feed;
-  }
-
-  app.get('/api/music/live-feed', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
-    const existing = store.data.liveMusicFeed;
-    if (!existing || !existing.tracks?.length || Date.now() - existing.lastUpdatedAt >= LIVE_MUSIC_INTERVAL_MS) {
-      const feed = await refreshLiveMusicFeed();
-      res.json(feed);
-      return;
-    }
-    res.json(existing);
-  });
-
-  app.post('/api/music/live-feed/refresh', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
-    const feed = await refreshLiveMusicFeed();
-    res.json(feed);
-  });
-
-  app.get('/api/music/search', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
-    const rawCountry = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : '';
-    const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : req.currentUser?.countryCode || 'NG';
-    const era = req.query.era === 'latest' || req.query.era === 'classic' ? req.query.era : 'all';
-    const cacheKey = `${country}:${era}:${q.toLowerCase()}`;
-
-    const cached = musicSearchCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < MUSIC_CACHE_TTL_MS) {
-      res.json({ country, tracks: cached.tracks });
-      return;
-    }
-
-    let pending = musicInflightMap.get(cacheKey);
-    if (!pending) {
-      pending = (async () => {
-        let tracks: WorldwideMusicTrack[] = [];
-        try {
-          if (q) {
-            const [itunesNg, itunesCountry, deezerList] = await Promise.all([
-              country !== 'NG' ? queryItunesSongs(q, 'NG', 20) : Promise.resolve([]),
-              queryItunesSongs(q, country, 36),
-              queryDeezerTracks(q, 24),
-            ]);
-            tracks = dedupeMusicTracks([...itunesNg, ...itunesCountry, ...deezerList]);
-          } else {
-            const seed = COUNTRY_CHART_SEEDS[country] || COUNTRY_CHART_SEEDS.NG;
-            const ngSeed = COUNTRY_CHART_SEEDS.NG;
-            if (era === 'classic') {
-              const [ngClassic, itunesClassic, deezerClassic] = await Promise.all([
-                country !== 'NG' ? queryItunesSongs(ngSeed.classic, 'NG', 16) : Promise.resolve([]),
-                queryItunesSongs(seed.classic, country, 32),
-                queryDeezerTracks(seed.classic, 16),
-              ]);
-              tracks = dedupeMusicTracks([...ngClassic, ...itunesClassic, ...deezerClassic]);
-            } else if (era === 'latest') {
-              const [ngRss, rssList, itunesLatest, deezerChart] = await Promise.all([
-                country !== 'NG' ? queryItunesRssTopSongs('NG', 18) : Promise.resolve([]),
-                queryItunesRssTopSongs(country, 28),
-                queryItunesSongs(seed.latest, country, 26),
-                queryDeezerGlobalChart(20),
-              ]);
-              tracks = dedupeMusicTracks([...ngRss, ...rssList, ...itunesLatest, ...deezerChart]);
-            } else {
-              const [ngRss, rssList, latestList, classicList, deezerChart] = await Promise.all([
-                country !== 'NG' ? queryItunesRssTopSongs('NG', 18) : Promise.resolve([]),
-                queryItunesRssTopSongs(country, 24),
-                queryItunesSongs(seed.latest, country, 22),
-                queryItunesSongs(seed.classic, country, 14),
-                queryDeezerGlobalChart(18),
-              ]);
-              tracks = dedupeMusicTracks([...ngRss, ...rssList, ...latestList, ...classicList, ...deezerChart]);
-            }
-          }
-        } catch {
-          tracks = [];
-        }
-
-        if (era !== 'all') {
-          const filtered = tracks.filter((t) =>
-            era === 'classic'
-              ? t.releaseYear
-                ? t.releaseYear < 2016
-                : t.era === 'classic'
-              : !t.releaseYear || t.releaseYear >= 2016,
-          );
-          if (filtered.length > 0) tracks = filtered;
-        }
-
-        if (tracks.length === 0) {
-          tracks = FALLBACK_WORLDWIDE_TRACKS.filter((t) => {
-            if (era !== 'all' && t.era !== era) return false;
-            if (q) {
-              const ql = q.toLowerCase();
-              return (
-                t.title.toLowerCase().includes(ql) ||
-                t.artist.toLowerCase().includes(ql) ||
-                (t.album || '').toLowerCase().includes(ql)
-              );
-            }
-            return true;
-          });
-        }
-
-        const sorted = sortMusicTracksNigeriaFirst(tracks, country, era).slice(0, 60);
-        musicSearchCache.set(cacheKey, { ts: Date.now(), tracks: sorted });
-        if (musicSearchCache.size > 150) {
-          const oldest = musicSearchCache.keys().next().value;
-          if (oldest) musicSearchCache.delete(oldest);
-        }
-        return sorted;
-      })().finally(() => {
-        musicInflightMap.delete(cacheKey);
-      });
-      musicInflightMap.set(cacheKey, pending);
-    }
-
-    const resultTracks = await pending;
-    res.json({ country, tracks: resultTracks });
-  });
-
-  app.post('/api/music/resolve-link', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
-    if (!rawUrl) {
-      res.status(400).json({ error: 'Paste a Spotify, Apple Music, or SoundCloud track link.' });
-      return;
-    }
-
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      res.status(400).json({ error: 'Please enter a valid https:// music link.' });
-      return;
-    }
-
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) {
-      res.status(400).json({ error: 'Only standard HTTPS links are supported.' });
-      return;
-    }
-
-    const host = parsed.hostname.toLowerCase();
-    const ALLOWED_MUSIC_HOSTS = new Set(['open.spotify.com', 'music.apple.com', 'soundcloud.com', 'www.soundcloud.com']);
-    if (!ALLOWED_MUSIC_HOSTS.has(host)) {
-      res.status(400).json({ error: 'Supported links: open.spotify.com, music.apple.com, or soundcloud.com.' });
-      return;
-    }
-
-    try {
-      if (host === 'open.spotify.com') {
-        const oembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(parsed.toString())}`;
-        const resp = await fetch(oembedUrl, { signal: AbortSignal.timeout(4500) });
-        if (!resp.ok) throw new Error('Spotify track details could not be loaded.');
-        const data = (await resp.json()) as { title?: string; thumbnail_url?: string; author_name?: string };
-        const rawTitle = (data.title || 'Spotify Track').trim();
-        let previewUrl: string | undefined;
-        let artist = data.author_name || 'Spotify';
-        let title = rawTitle;
-        if (rawTitle.includes(' - ')) {
-          const parts = rawTitle.split(' - ');
-          title = parts[0].trim();
-          artist = parts.slice(1).join(' - ').trim() || artist;
-        }
-        // Try matching a playable 30s audio preview by title + artist so it plays smoothly in status viewer
-        try {
-          const matched = await queryItunesSongs(`${title} ${artist === 'Spotify' ? '' : artist}`.trim(), 'US', 3);
-          if (matched[0]?.previewUrl) {
-            previewUrl = matched[0].previewUrl;
-            if (artist === 'Spotify' && matched[0].artist) artist = matched[0].artist;
-          }
-        } catch {
-          // optional preview enrichment
-        }
-        const track: WorldwideMusicTrack = {
-          id: `spotify_${crypto.randomUUID().slice(0, 8)}`,
-          title,
-          artist,
-          artworkUrl: data.thumbnail_url,
-          previewUrl,
-          sourceUrl: parsed.toString(),
-          provider: 'spotify',
-        };
-        res.json({ track });
-        return;
-      }
-
-      if (host === 'music.apple.com') {
-        const songId = parsed.searchParams.get('i') || parsed.pathname.split('/').filter(Boolean).pop() || '';
-        if (/^\d+$/.test(songId)) {
-          const lookup = await fetch(`https://itunes.apple.com/lookup?id=${songId}`, { signal: AbortSignal.timeout(4500) });
-          if (lookup.ok) {
-            const payload = (await lookup.json()) as {
-              results?: Array<{ trackName?: string; artistName?: string; collectionName?: string; artworkUrl100?: string; previewUrl?: string }>;
-            };
-            const item = payload.results?.find((r) => r.trackName);
-            if (item?.trackName) {
-              const track: WorldwideMusicTrack = {
-                id: `apple_${songId}`,
-                title: item.trackName,
-                artist: item.artistName || 'Apple Music',
-                album: item.collectionName,
-                artworkUrl: item.artworkUrl100 ? item.artworkUrl100.replace('100x100bb', '300x300bb') : undefined,
-                previewUrl: item.previewUrl,
-                sourceUrl: parsed.toString(),
-                provider: 'apple_music',
-              };
-              res.json({ track });
-              return;
-            }
-          }
-        }
-        res.json({
-          track: {
-            id: `apple_${crypto.randomUUID().slice(0, 8)}`,
-            title: 'Apple Music Track',
-            artist: 'Shared via link',
-            sourceUrl: parsed.toString(),
-            provider: 'apple_music',
-          } satisfies WorldwideMusicTrack,
-        });
-        return;
-      }
-
-      // SoundCloud official oEmbed
-      const scUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(parsed.toString())}`;
-      const resp = await fetch(scUrl, { signal: AbortSignal.timeout(4500) });
-      if (!resp.ok) throw new Error('SoundCloud track could not be loaded.');
-      const data = (await resp.json()) as { title?: string; author_name?: string; thumbnail_url?: string };
-      res.json({
-        track: {
-          id: `sc_${crypto.randomUUID().slice(0, 8)}`,
-          title: (data.title || 'SoundCloud Track').trim(),
-          artist: (data.author_name || 'SoundCloud').trim(),
-          artworkUrl: data.thumbnail_url,
-          sourceUrl: parsed.toString(),
-          provider: 'soundcloud',
-        } satisfies WorldwideMusicTrack,
-      });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to resolve music link.' });
-    }
   });
 
   // --- Calls ---
@@ -5330,12 +4977,6 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`MEET YOU server running on http://0.0.0.0:${PORT}`);
-    // Initial live music sync + automatic 10-minute worldwide song feed updater
-    void refreshLiveMusicFeed().catch(() => {});
-    const musicTimer = setInterval(() => {
-      void refreshLiveMusicFeed().catch(() => {});
-    }, LIVE_MUSIC_INTERVAL_MS);
-    musicTimer.unref?.();
     const schedTimer = setInterval(() => {
       try {
         flushDueScheduledMessages();

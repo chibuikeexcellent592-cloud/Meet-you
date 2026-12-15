@@ -11,7 +11,6 @@ import type {
   ConversationTopic,
   CustomChatList,
   DeviceSession,
-  LiveMusicFeed,
   NotificationItem,
   OfficialBroadcastDrop,
   PrivacySettings,
@@ -27,7 +26,6 @@ import type {
   StorageSummaryResponse,
   UserChatPointer,
   UserProfile,
-  WorldwideMusicTrack,
 } from './src/types/meetyou';
 
 // --- Ambient Cloudflare Worker & Durable Object Type Definitions ---
@@ -620,239 +618,8 @@ async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
   }
 }
 
-const FALLBACK_WORLDWIDE_TRACKS: WorldwideMusicTrack[] = [
-  { id: 'w_ng_1', title: 'Essence', artist: 'Wizkid ft. Tems', album: 'Made in Lagos', country: 'NG', releaseYear: 2020, era: 'latest', provider: 'catalog' },
-  { id: 'w_ng_2', title: 'Last Last', artist: 'Burna Boy', album: 'Love, Damini', country: 'NG', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-  { id: 'w_ng_3', title: 'Calm Down', artist: 'Rema', album: 'Rave & Roses', country: 'NG', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-  { id: 'w_ng_4', title: 'Tshwala Bam', artist: 'TitoM & Yuppe', album: 'Single', country: 'ZA', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-  { id: 'w_ng_5', title: 'African Queen', artist: '2Baba', album: 'Face 2 Face', country: 'NG', releaseYear: 2004, era: 'classic', provider: 'catalog' },
-  { id: 'w_us_1', title: 'Espresso', artist: 'Sabrina Carpenter', album: "Short n' Sweet", country: 'US', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-  { id: 'w_us_2', title: 'Die With A Smile', artist: 'Lady Gaga & Bruno Mars', album: 'Single', country: 'US', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-  { id: 'w_us_3', title: 'Blinding Lights', artist: 'The Weeknd', album: 'After Hours', country: 'US', releaseYear: 2020, era: 'latest', provider: 'catalog' },
-  { id: 'w_us_4', title: 'Billie Jean', artist: 'Michael Jackson', album: 'Thriller', country: 'US', releaseYear: 1982, era: 'classic', provider: 'catalog' },
-  { id: 'w_gb_1', title: 'As It Was', artist: 'Harry Styles', album: "Harry's House", country: 'GB', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-  { id: 'w_gb_2', title: 'Someone Like You', artist: 'Adele', album: '21', country: 'GB', releaseYear: 2011, era: 'classic', provider: 'catalog' },
-  { id: 'w_in_1', title: 'Kesariya', artist: 'Arijit Singh', album: 'Brahmastra', country: 'IN', releaseYear: 2022, era: 'latest', provider: 'catalog' },
-  { id: 'w_kr_1', title: 'APT.', artist: 'ROSE & Bruno Mars', album: 'Single', country: 'KR', releaseYear: 2024, era: 'latest', provider: 'catalog' },
-  { id: 'w_kr_2', title: 'Dynamite', artist: 'BTS', album: 'BE', country: 'KR', releaseYear: 2020, era: 'latest', provider: 'catalog' },
-];
-
-const COUNTRY_CHART_SEEDS: Record<string, { latest: string; classic: string }> = {
-  NG: { latest: 'afrobeats burna boy wizkid rema', classic: '2baba fela kuti p-square dbanj' },
-  GH: { latest: 'black sherif stonebwoy king promise', classic: 'sarkodie daddy lumba kojo antwi' },
-  ZA: { latest: 'amapiano tyler icu kabza de small', classic: 'miriam makeba brenda fassie' },
-  KE: { latest: 'sauti sol bien nyashinski', classic: 'nameless sauti sol classic' },
-  US: { latest: 'billboard top hits 2024 2025', classic: 'michael jackson whitney houston 90s hits' },
-  GB: { latest: 'uk top hits dua lipa central cee', classic: 'queen adele beatles oasis' },
-  IN: { latest: 'bollywood hits arijit singh anirudh', classic: 'kishore kumar lata mangeshkar sonu nigam' },
-  BR: { latest: 'funk sertanejo anitta', classic: 'legiao urbana tom jobim' },
-  FR: { latest: 'aya nakamura gims', classic: 'charles aznavour indila daft punk' },
-  DE: { latest: 'apache 207 nina chuba', classic: 'nena scorpions' },
-  JP: { latest: 'yoasobi kenshi yonezu ado', classic: 'city pop mariya takeuchi' },
-  KR: { latest: 'kpop newjeans aespa bts', classic: 'bigbang g-dragon iu classic' },
-  CA: { latest: 'the weeknd drake tate mcrae', classic: 'celine dion shania twain' },
-  MX: { latest: 'peso pluma karol g', classic: 'luis miguel juan gabriel' },
-  AU: { latest: 'the kid laroi dom dolla', classic: 'tame impala ac/dc kylie minogue' },
-};
-
-async function queryItunesSongs(term: string, country: string, limit = 25): Promise<WorldwideMusicTrack[]> {
-  const cc = /^[A-Z]{2}$/.test(country) ? country : 'US';
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${cc}&media=music&entity=song&limit=${limit}`;
-  const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
-  if (!resp.ok) return [];
-  const data = (await resp.json()) as {
-    results?: Array<{
-      trackId?: number;
-      trackName?: string;
-      artistName?: string;
-      collectionName?: string;
-      releaseDate?: string;
-      artworkUrl100?: string;
-      previewUrl?: string;
-      trackViewUrl?: string;
-    }>;
-  };
-  const out: WorldwideMusicTrack[] = [];
-  for (const item of data.results || []) {
-    if (!item.trackName || !item.artistName) continue;
-    const year = item.releaseDate ? new Date(item.releaseDate).getUTCFullYear() : undefined;
-    out.push({
-      id: `itunes_${item.trackId || crypto.randomUUID()}`,
-      title: item.trackName,
-      artist: item.artistName,
-      album: item.collectionName,
-      country: cc,
-      releaseYear: Number.isFinite(year) ? year : undefined,
-      era: year && year < 2015 ? 'classic' : 'latest',
-      artworkUrl: item.artworkUrl100 ? item.artworkUrl100.replace('100x100bb', '300x300bb') : undefined,
-      previewUrl: item.previewUrl,
-      sourceUrl: item.trackViewUrl,
-      provider: 'itunes',
-    });
-  }
-  return out;
-}
-
 const OFFICIAL_MEETYOU_UID = 'meetyou_official';
 const OFFICIAL_MEETYOU_NUMBER = '1000000000';
-const LIVE_MUSIC_INTERVAL_MS = 10 * 60 * 1000;
-
-async function queryItunesRssTopSongs(country: string, limit = 30): Promise<WorldwideMusicTrack[]> {
-  const cc = /^[A-Z]{2}$/.test(country) ? country : 'US';
-  const url = `https://itunes.apple.com/${cc.toLowerCase()}/rss/topsongs/limit=${limit}/json`;
-  try {
-    const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as {
-      feed?: {
-        entry?: Array<{
-          id?: { attributes?: { 'im:id'?: string }; label?: string };
-          'im:name'?: { label?: string };
-          'im:artist'?: { label?: string };
-          'im:collection'?: { 'im:name'?: { label?: string } };
-          'im:releaseDate'?: { label?: string };
-          'im:image'?: Array<{ label?: string }>;
-          link?: Array<{ attributes?: { href?: string; type?: string } }> | { attributes?: { href?: string; type?: string } };
-        }>;
-      };
-    };
-    const entries = Array.isArray(data.feed?.entry) ? data.feed!.entry! : [];
-    const out: WorldwideMusicTrack[] = [];
-    for (const e of entries) {
-      const title = e['im:name']?.label?.trim();
-      const artist = e['im:artist']?.label?.trim();
-      if (!title || !artist) continue;
-      const imgs = Array.isArray(e['im:image']) ? e['im:image'] : [];
-      const art = imgs[imgs.length - 1]?.label;
-      const releaseLabel = e['im:releaseDate']?.label;
-      const year = releaseLabel ? new Date(releaseLabel).getUTCFullYear() : new Date().getUTCFullYear();
-      const links = Array.isArray(e.link) ? e.link : e.link ? [e.link] : [];
-      const audioLink = links.find((l) => l.attributes?.type?.includes('audio'))?.attributes?.href;
-      const pageLink = links[0]?.attributes?.href || e.id?.label;
-      out.push({
-        id: `rss_${cc}_${e.id?.attributes?.['im:id'] || randomHex(4)}`,
-        title,
-        artist,
-        album: e['im:collection']?.['im:name']?.label,
-        country: cc,
-        releaseYear: Number.isFinite(year) ? year : new Date().getUTCFullYear(),
-        era: year && year < 2015 ? 'classic' : 'latest',
-        artworkUrl: art,
-        previewUrl: audioLink,
-        sourceUrl: pageLink,
-        provider: 'itunes',
-      });
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-async function queryDeezerTracks(term: string, limit = 30): Promise<WorldwideMusicTrack[]> {
-  try {
-    const resp = await fetch(`https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=${limit}`, {
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as {
-      data?: Array<{
-        id?: number;
-        title?: string;
-        link?: string;
-        preview?: string;
-        artist?: { name?: string };
-        album?: { title?: string; cover_medium?: string; cover_big?: string };
-      }>;
-    };
-    return (data.data || [])
-      .filter((d) => d.title && d.artist?.name)
-      .map((d) => ({
-        id: `deezer_${d.id || randomHex(4)}`,
-        title: d.title!,
-        artist: d.artist!.name!,
-        album: d.album?.title,
-        country: 'GLOBAL',
-        era: 'latest' as const,
-        artworkUrl: d.album?.cover_big || d.album?.cover_medium,
-        previewUrl: d.preview || undefined,
-        sourceUrl: d.link,
-        provider: 'deezer' as const,
-      }));
-  } catch {
-    return [];
-  }
-}
-
-async function queryDeezerGlobalChart(limit = 35): Promise<WorldwideMusicTrack[]> {
-  try {
-    const resp = await fetch(`https://api.deezer.com/chart/0/tracks?limit=${limit}`, {
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as {
-      data?: Array<{
-        id?: number;
-        title?: string;
-        link?: string;
-        preview?: string;
-        artist?: { name?: string };
-        album?: { title?: string; cover_medium?: string; cover_big?: string };
-      }>;
-    };
-    return (data.data || [])
-      .filter((d) => d.title && d.artist?.name)
-      .map((d) => ({
-        id: `deezer_chart_${d.id || randomHex(4)}`,
-        title: d.title!,
-        artist: d.artist!.name!,
-        album: d.album?.title,
-        country: 'GLOBAL',
-        era: 'latest' as const,
-        artworkUrl: d.album?.cover_big || d.album?.cover_medium,
-        previewUrl: d.preview || undefined,
-        sourceUrl: d.link,
-        provider: 'deezer' as const,
-      }));
-  } catch {
-    return [];
-  }
-}
-
-function dedupeMusicTracks(list: WorldwideMusicTrack[]): WorldwideMusicTrack[] {
-  const seen = new Set<string>();
-  const out: WorldwideMusicTrack[] = [];
-  for (const t of list) {
-    const k = `${t.title.toLowerCase().replace(/\s+/g, ' ').trim()}__${t.artist.toLowerCase().replace(/\s+/g, ' ').trim()}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(t);
-  }
-  return out;
-}
-
-function sortMusicTracksNigeriaFirst(
-  list: WorldwideMusicTrack[],
-  selectedCountry: string,
-  era: 'all' | 'latest' | 'classic',
-): WorldwideMusicTrack[] {
-  const tier = (t: WorldwideMusicTrack): number => {
-    if (t.country === 'NG') return selectedCountry === 'NG' ? 0 : 1;
-    if (t.country === selectedCountry) return 0;
-    return 2;
-  };
-  return list.slice().sort((a, b) => {
-    const ta = tier(a);
-    const tb = tier(b);
-    if (ta !== tb) return ta - tb;
-    if (era !== 'classic') {
-      const ya = a.releaseYear || 0;
-      const yb = b.releaseYear || 0;
-      if (ya !== yb) return yb - ya;
-    }
-    return 0;
-  });
-}
 
 // --- Durable Object Persistent State + WebSocket Hub ---
 export class MeetYouStoreDO {
@@ -883,9 +650,8 @@ export class MeetYouStoreDO {
   private auditLogs: AuditLog[] = [];
   private activityFeed: ActivityEvent[] = [];
   private officialBroadcastHistory: OfficialBroadcastDrop[] = [];
-  private liveMusicFeed: LiveMusicFeed | null = null;
   private messagesCache: Map<string, ChatMessage[]> = new Map();
-  private musicSearchCache: Map<string, { ts: number; tracks: WorldwideMusicTrack[] }> = new Map();
+  private groupSlowModeLastPost: Map<string, number> = new Map();
 
   private userSockets = new Map<string, Set<ClientSocketRecord>>();
   private callMetrics = { activeCalls: 0, totalSignaled: 0, failedSignals: 0 };
@@ -966,44 +732,6 @@ export class MeetYouStoreDO {
     return official;
   }
 
-  private async refreshLiveMusicFeed(): Promise<LiveMusicFeed> {
-    const allRegions = Object.keys(COUNTRY_CHART_SEEDS);
-    const prevCount = this.liveMusicFeed?.cycleCount || 0;
-    const cycleCount = prevCount + 1;
-    const startIdx = (prevCount * 3) % allRegions.length;
-    const batchRegions = [
-      allRegions[startIdx],
-      allRegions[(startIdx + 1) % allRegions.length],
-      allRegions[(startIdx + 2) % allRegions.length],
-      'US',
-      'NG',
-    ].filter((v, idx, arr) => arr.indexOf(v) === idx);
-
-    const results = await Promise.allSettled([
-      queryDeezerGlobalChart(30),
-      ...batchRegions.map((cc) => queryItunesRssTopSongs(cc, 15)),
-      queryItunesSongs(COUNTRY_CHART_SEEDS[batchRegions[0]]?.classic || 'greatest classic hits', batchRegions[0], 15),
-    ]);
-
-    const collected: WorldwideMusicTrack[] = [];
-    for (const r of results) {
-      if (r.status === 'fulfilled' && Array.isArray(r.value)) collected.push(...r.value);
-    }
-    const merged = dedupeMusicTracks([...collected, ...FALLBACK_WORLDWIDE_TRACKS]).slice(0, 60);
-    const now = Date.now();
-    const feed: LiveMusicFeed = {
-      tracks: merged,
-      lastUpdatedAt: now,
-      nextRefreshAt: now + LIVE_MUSIC_INTERVAL_MS,
-      cycleCount,
-      regionsSynced: batchRegions,
-    };
-    this.liveMusicFeed = feed;
-    await this.state.storage.put('meta:liveMusic', feed);
-    this.broadcastAll({ event: 'music:live-update', feed });
-    return feed;
-  }
-
   private async ensureLoaded(): Promise<void> {
     if (this.initialized) return;
     await this.state.blockConcurrencyWhile(async () => {
@@ -1031,7 +759,6 @@ export class MeetYouStoreDO {
         announcements,
         auditLogs,
         activityFeed,
-        liveMusic,
         officialDrops,
       ] = await Promise.all([
         st.get<SiteConfig>('meta:cfg'),
@@ -1055,7 +782,6 @@ export class MeetYouStoreDO {
         st.get<Record<string, Announcement>>('announcements'),
         st.get<AuditLog[]>('auditLogs'),
         st.get<ActivityEvent[]>('activityFeed'),
-        st.get<LiveMusicFeed>('meta:liveMusic'),
         st.get<OfficialBroadcastDrop[]>('meta:officialDrops'),
       ]);
 
@@ -1095,7 +821,6 @@ export class MeetYouStoreDO {
       this.announcements = announcements || {};
       this.auditLogs = Array.isArray(auditLogs) ? auditLogs : [];
       this.activityFeed = Array.isArray(activityFeed) ? activityFeed : [];
-      this.liveMusicFeed = liveMusic || null;
       this.officialBroadcastHistory = Array.isArray(officialDrops) ? officialDrops : [];
       await this.ensureOfficialAccount(true);
       await this.ensureOfficialBroadcastHistory();
@@ -3024,13 +2749,27 @@ export class MeetYouStoreDO {
           type: 'group',
           title: cleanTitle,
           description: typeof body.description === 'string' ? body.description.trim().slice(0, 240) : '',
-          photoURL: '',
+          photoURL: typeof body.photoURL === 'string' ? body.photoURL.slice(0, 500) : '',
           createdBy: me.uid,
           e2eeEnabled: false,
           inviteCode,
-          onlyAdminsPost: false,
-          onlyAdminsEditInfo: true,
-          allowMemberInvites: true,
+          onlyAdminsPost: Boolean(body.onlyAdminsPost),
+          onlyAdminsEditInfo: typeof body.onlyAdminsEditInfo === 'boolean' ? body.onlyAdminsEditInfo : true,
+          allowMemberInvites: typeof body.allowMemberInvites === 'boolean' ? body.allowMemberInvites : true,
+          approveNewMembers: Boolean(body.approveNewMembers),
+          allowMediaSharing: typeof body.allowMediaSharing === 'boolean' ? body.allowMediaSharing : true,
+          allowPollsAndEvents: typeof body.allowPollsAndEvents === 'boolean' ? body.allowPollsAndEvents : true,
+          topicsEnabled: typeof body.topicsEnabled === 'boolean' ? body.topicsEnabled : true,
+          slowModeSec:
+            typeof body.slowModeSec === 'number' && Number.isFinite(body.slowModeSec)
+              ? Math.max(0, Math.min(900, Math.floor(body.slowModeSec)))
+              : 0,
+          disappearingSec:
+            typeof body.disappearingSec === 'number' && Number.isFinite(body.disappearingSec)
+              ? Math.max(0, Math.min(90 * 24 * 3600, Math.floor(body.disappearingSec)))
+              : 0,
+          pendingMemberUids: [],
+          mutedMemberUids: [],
           memberCount: Object.keys(members).length,
           lastMessageText: `Group "${cleanTitle}" created`,
           lastMessageSenderId: me.uid,
@@ -3077,18 +2816,53 @@ export class MeetYouStoreDO {
         if (!invite || !invite.active) return jsonResponse(req, { error: 'Invite code not found or expired.' }, 404);
         const conv = this.conversations[invite.convId];
         if (!conv || conv.status !== 'active') return jsonResponse(req, { error: 'Group is no longer active.' }, 404);
+        const now = Date.now();
         if (!conv.members[me.uid]) {
+          if (conv.approveNewMembers) {
+            if (!Array.isArray(conv.pendingMemberUids)) conv.pendingMemberUids = [];
+            if (!conv.pendingMemberUids.includes(me.uid)) {
+              conv.pendingMemberUids.push(me.uid);
+              conv.updatedAt = now;
+              await this.state.storage.put('conversations', this.conversations);
+              for (const m of Object.values(conv.members)) {
+                if (m.role === 'owner' || m.role === 'admin') {
+                  this.sendToUser(m.uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+                  this.sendToUser(m.uid, { event: 'chats:refresh', convId: conv.id });
+                }
+              }
+            }
+            return jsonResponse(req, { convId: conv.id, title: conv.title, pendingApproval: true });
+          }
+
           conv.members[me.uid] = {
             uid: me.uid,
             displayName: me.displayName,
             privateNumber: me.privateNumber,
             photoURL: me.photoURL || '',
             role: 'member',
-            joinedAt: Date.now(),
+            inviteCode: rawCode,
+            joinedAt: now,
           };
           conv.memberCount = Object.keys(conv.members).length;
-          conv.updatedAt = Date.now();
-          await this.state.storage.put('conversations', this.conversations);
+          conv.updatedAt = now;
+          const msgs = await this.getMessages(conv.id);
+          msgs.push({
+            id: crypto.randomUUID(),
+            convId: conv.id,
+            senderId: me.uid,
+            senderName: me.displayName,
+            type: 'system',
+            text: `${me.displayName} joined via invite code`,
+            deliveryStatus: 'read',
+            createdAt: now,
+          });
+          await Promise.all([
+            this.state.storage.put('conversations', this.conversations),
+            this.saveMessages(conv.id, msgs),
+          ]);
+          for (const uid of Object.keys(conv.members)) {
+            this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+          }
         }
         return jsonResponse(req, { convId: conv.id, title: conv.title });
       }
@@ -3247,7 +3021,21 @@ export class MeetYouStoreDO {
                 }
               : m;
           });
-          return jsonResponse(req, { conversation: conv, members });
+          const myRole = conv.members[me.uid]?.role;
+          const isAdmin = myRole === 'owner' || myRole === 'admin' || me.role !== 'user';
+          const pendingMembers = isAdmin
+            ? (conv.pendingMemberUids || [])
+                .map((uid) => this.users[uid])
+                .filter((u): u is StoredUser => Boolean(u))
+                .map((u) => ({
+                  uid: u.uid,
+                  displayName: u.displayName,
+                  privateNumber: u.privateNumber,
+                  photoURL: u.photoURL || '',
+                  verified: Boolean(u.verified),
+                }))
+            : [];
+          return jsonResponse(req, { conversation: conv, members, pendingMembers });
         }
 
         if (segs.length === 1 && method === 'PATCH') {
@@ -3261,12 +3049,69 @@ export class MeetYouStoreDO {
           if (typeof body.title === 'string' && body.title.trim()) conv.title = body.title.trim().slice(0, 60);
           if (typeof body.description === 'string') conv.description = body.description.trim().slice(0, 240);
           if (typeof body.photoURL === 'string') conv.photoURL = body.photoURL.slice(0, 500);
+          let sysAdded = false;
           if (isAdmin) {
             if (typeof body.onlyAdminsPost === 'boolean') conv.onlyAdminsPost = body.onlyAdminsPost;
             if (typeof body.onlyAdminsEditInfo === 'boolean') conv.onlyAdminsEditInfo = body.onlyAdminsEditInfo;
             if (typeof body.allowMemberInvites === 'boolean') conv.allowMemberInvites = body.allowMemberInvites;
+            if (typeof body.approveNewMembers === 'boolean') conv.approveNewMembers = body.approveNewMembers;
+            if (typeof body.allowMediaSharing === 'boolean') conv.allowMediaSharing = body.allowMediaSharing;
+            if (typeof body.allowPollsAndEvents === 'boolean') conv.allowPollsAndEvents = body.allowPollsAndEvents;
+            if (typeof body.topicsEnabled === 'boolean') conv.topicsEnabled = body.topicsEnabled;
+            if (typeof body.groupColor === 'string') conv.groupColor = body.groupColor.slice(0, 32);
+            if (typeof body.slowModeSec === 'number' && Number.isFinite(body.slowModeSec)) {
+              conv.slowModeSec = Math.max(0, Math.min(900, Math.floor(body.slowModeSec)));
+            }
             if (typeof body.disappearingSec === 'number' && Number.isFinite(body.disappearingSec)) {
               conv.disappearingSec = Math.max(0, Math.min(90 * 24 * 3600, Math.floor(body.disappearingSec)));
+            }
+            if (
+              (body.pendingAction === 'approve' || body.pendingAction === 'reject') &&
+              typeof body.targetUid === 'string'
+            ) {
+              const targetUid = body.targetUid;
+              conv.pendingMemberUids = (conv.pendingMemberUids || []).filter((id) => id !== targetUid);
+              if (body.pendingAction === 'approve') {
+                const target = this.users[targetUid];
+                if (target && !conv.members[targetUid]) {
+                  const now = Date.now();
+                  conv.members[targetUid] = {
+                    uid: target.uid,
+                    displayName: target.displayName,
+                    privateNumber: target.privateNumber,
+                    photoURL: target.photoURL || '',
+                    role: 'member',
+                    joinedAt: now,
+                  };
+                  conv.memberCount = Object.keys(conv.members).length;
+                  const msgs = await this.getMessages(conv.id);
+                  msgs.push({
+                    id: crypto.randomUUID(),
+                    convId: conv.id,
+                    senderId: target.uid,
+                    senderName: target.displayName,
+                    type: 'system',
+                    text: `${target.displayName} joined the group`,
+                    deliveryStatus: 'read',
+                    createdAt: now,
+                  });
+                  await this.saveMessages(conv.id, msgs);
+                  sysAdded = true;
+                }
+              }
+            }
+            if (
+              (body.memberMuteAction === 'mute' || body.memberMuteAction === 'unmute') &&
+              typeof body.targetUid === 'string'
+            ) {
+              const targetUid = body.targetUid;
+              const targetMem = conv.members[targetUid];
+              if (targetMem && targetMem.role !== 'owner' && targetUid !== me.uid) {
+                const muted = new Set(conv.mutedMemberUids || []);
+                if (body.memberMuteAction === 'mute') muted.add(targetUid);
+                else muted.delete(targetUid);
+                conv.mutedMemberUids = Array.from(muted);
+              }
             }
             if (body.topicAction === 'add' && typeof body.topicTitle === 'string' && body.topicTitle.trim()) {
               if (!Array.isArray(conv.topics)) conv.topics = [];
@@ -3304,14 +3149,46 @@ export class MeetYouStoreDO {
           conv.updatedAt = Date.now();
           await this.state.storage.put('conversations', this.conversations);
           for (const uid of Object.keys(conv.members)) {
+            this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: sysAdded ? 'refresh' : 'group-updated' });
             this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
           }
+          if (typeof body.targetUid === 'string') {
+            this.sendToUser(body.targetUid, { event: 'chats:refresh', convId: conv.id });
+          }
           return jsonResponse(req, { conversation: conv });
+        }
+
+        if (segs.length === 1 && method === 'DELETE') {
+          if (!conv) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
+          const myRole = conv.members[me.uid]?.role;
+          if (myRole !== 'owner' && me.role === 'user') {
+            return jsonResponse(req, { error: 'Only the group owner can delete this group.' }, 403);
+          }
+          const memberIds = Object.keys(conv.members || {});
+          if (conv.inviteCode && this.groupInvites[conv.inviteCode]) {
+            this.groupInvites[conv.inviteCode].active = false;
+            await this.state.storage.put('groupInvites', this.groupInvites);
+          }
+          conv.status = 'removed';
+          conv.members = {};
+          conv.memberCount = 0;
+          conv.updatedAt = Date.now();
+          await this.state.storage.put('conversations', this.conversations);
+          for (const uid of memberIds) {
+            this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+            this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+          }
+          return jsonResponse(req, { ok: true });
         }
 
         if (segs.length === 2 && segs[1] === 'members' && method === 'POST') {
           if (!conv || !conv.members[me.uid] || conv.type !== 'group') {
             return jsonResponse(req, { error: 'Group not found.' }, 404);
+          }
+          const myRole = conv.members[me.uid].role;
+          const isAdmin = myRole === 'owner' || myRole === 'admin' || me.role !== 'user';
+          if (conv.allowMemberInvites === false && !isAdmin) {
+            return jsonResponse(req, { error: 'Only group admins can add new members.' }, 403);
           }
           const body = await readJsonBody(req);
           const targetUid = typeof body.uid === 'string' ? body.uid : '';
@@ -3326,10 +3203,14 @@ export class MeetYouStoreDO {
             role: 'member',
             joinedAt: now,
           };
+          conv.pendingMemberUids = (conv.pendingMemberUids || []).filter((id) => id !== target.uid);
           conv.memberCount = Object.keys(conv.members).length;
           conv.updatedAt = now;
           await this.state.storage.put('conversations', this.conversations);
-          this.sendToUser(target.uid, { event: 'chats:refresh', convId: conv.id });
+          for (const uid of Object.keys(conv.members)) {
+            this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+            this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+          }
           return jsonResponse(req, { ok: true, memberCount: conv.memberCount });
         }
 
@@ -3348,6 +3229,9 @@ export class MeetYouStoreDO {
             targetMember.role = nextRole;
             targetMember.updatedAt = Date.now();
             await this.state.storage.put('conversations', this.conversations);
+            for (const uid of Object.keys(conv.members)) {
+              this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+            }
           }
           return jsonResponse(req, { ok: true, member: targetMember });
         }
@@ -3361,11 +3245,15 @@ export class MeetYouStoreDO {
             return jsonResponse(req, { error: 'Permission denied.' }, 403);
           }
           delete conv.members[targetUid];
+          conv.mutedMemberUids = (conv.mutedMemberUids || []).filter((id) => id !== targetUid);
           conv.memberCount = Object.keys(conv.members).length;
           if (conv.memberCount === 0) conv.status = 'removed';
           conv.updatedAt = Date.now();
           await this.state.storage.put('conversations', this.conversations);
           this.sendToUser(targetUid, { event: 'chats:refresh', convId: conv.id });
+          for (const uid of Object.keys(conv.members)) {
+            this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'group-updated' });
+          }
           return jsonResponse(req, { ok: true });
         }
 
@@ -3416,10 +3304,38 @@ export class MeetYouStoreDO {
 
         if (segs.length === 2 && segs[1] === 'messages' && method === 'POST') {
           if (!conv || !conv.members[me.uid]) return jsonResponse(req, { error: 'Conversation not found.' }, 404);
-          if (conv.type === 'group' && conv.onlyAdminsPost) {
+          const body = await readJsonBody(req);
+          const msgType = (body.type as ChatMessage['type']) || 'text';
+          const now = Date.now();
+          if (conv.type === 'group') {
             const memberRole = conv.members[me.uid].role;
-            if (memberRole !== 'owner' && memberRole !== 'admin' && me.role === 'user') {
+            const isGroupAdmin = memberRole === 'owner' || memberRole === 'admin' || me.role !== 'user';
+            if (!isGroupAdmin && (conv.mutedMemberUids || []).includes(me.uid)) {
+              return jsonResponse(req, { error: 'You have been muted in this group by an administrator.' }, 403);
+            }
+            if (conv.onlyAdminsPost && !isGroupAdmin) {
               return jsonResponse(req, { error: 'Only group admins can send messages in this group.' }, 403);
+            }
+            if (
+              conv.allowMediaSharing === false &&
+              !isGroupAdmin &&
+              (msgType === 'image' || msgType === 'video' || msgType === 'audio' || msgType === 'document' || msgType === 'sticker')
+            ) {
+              return jsonResponse(req, { error: 'Media and sticker sharing is disabled in this group.' }, 403);
+            }
+            if (conv.allowPollsAndEvents === false && !isGroupAdmin && (msgType === 'poll' || msgType === 'event')) {
+              return jsonResponse(req, { error: 'Polls and events are restricted to group admins.' }, 403);
+            }
+            if (conv.slowModeSec && conv.slowModeSec > 0 && !isGroupAdmin) {
+              const slowKey = `${conv.id}__${me.uid}`;
+              const lastAt = this.groupSlowModeLastPost.get(slowKey) || 0;
+              const elapsedMs = now - lastAt;
+              const cooldownMs = conv.slowModeSec * 1000;
+              if (elapsedMs < cooldownMs) {
+                const waitSec = Math.ceil((cooldownMs - elapsedMs) / 1000);
+                return jsonResponse(req, { error: `Slow mode enabled: please wait ${waitSec}s before sending again.` }, 429);
+              }
+              this.groupSlowModeLastPost.set(slowKey, now);
             }
           }
           const recipientUids = Object.keys(conv.members).filter((uid) => uid !== me.uid);
@@ -3444,9 +3360,7 @@ export class MeetYouStoreDO {
               return jsonResponse(req, { error: 'Messaging is blocked between these accounts.' }, 403);
             }
           }
-          const body = await readJsonBody(req);
           const isViewOnceMedia = Boolean(body.viewOnce && (body.type === 'image' || body.type === 'video'));
-          const now = Date.now();
           const effectiveTimerSec =
             conv.disappearingSec || me.defaultDisappearingSec || this.siteConfig.defaultDisappearingSec || 0;
           const msg: ChatMessage = {
@@ -3842,11 +3756,6 @@ export class MeetYouStoreDO {
           mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl : undefined,
           caption: typeof body.caption === 'string' ? body.caption.slice(0, 200) : undefined,
           filter: typeof body.filter === 'string' ? body.filter.slice(0, 32) : undefined,
-          musicTrack: typeof body.musicTrack === 'string' ? body.musicTrack.slice(0, 100) : undefined,
-          musicArtist: typeof body.musicArtist === 'string' ? body.musicArtist.slice(0, 100) : undefined,
-          musicArtwork: typeof body.musicArtwork === 'string' ? body.musicArtwork.slice(0, 600) : undefined,
-          musicPreviewUrl: typeof body.musicPreviewUrl === 'string' ? body.musicPreviewUrl.slice(0, 600) : undefined,
-          musicSourceUrl: typeof body.musicSourceUrl === 'string' ? body.musicSourceUrl.slice(0, 600) : undefined,
           textOverlay: body.textOverlay && typeof body.textOverlay === 'object' ? (body.textOverlay as StatusUpdate['textOverlay']) : undefined,
           stickerOverlay:
             body.stickerOverlay && typeof body.stickerOverlay === 'object'
@@ -3904,145 +3813,6 @@ export class MeetYouStoreDO {
         delete this.statuses[id];
         await this.state.storage.put('statuses', this.statuses);
         return jsonResponse(req, { ok: true });
-      }
-
-      if (method === 'GET' && rawPath === '/api/music/live-feed') {
-        if (
-          !this.liveMusicFeed ||
-          !this.liveMusicFeed.tracks?.length ||
-          Date.now() - this.liveMusicFeed.lastUpdatedAt >= LIVE_MUSIC_INTERVAL_MS
-        ) {
-          const feed = await this.refreshLiveMusicFeed();
-          return jsonResponse(req, feed);
-        }
-        return jsonResponse(req, this.liveMusicFeed);
-      }
-
-      if (method === 'POST' && rawPath === '/api/music/live-feed/refresh') {
-        const feed = await this.refreshLiveMusicFeed();
-        return jsonResponse(req, feed);
-      }
-
-      if (method === 'GET' && rawPath === '/api/music/search') {
-        const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
-        const rawCountry = (url.searchParams.get('country') || '').trim().toUpperCase();
-        const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : me.countryCode || 'NG';
-        const eraRaw = url.searchParams.get('era');
-        const era: 'all' | 'latest' | 'classic' = eraRaw === 'latest' || eraRaw === 'classic' ? eraRaw : 'all';
-        const cacheKey = `${country}:${era}:${q.toLowerCase()}`;
-        const cached = this.musicSearchCache.get(cacheKey);
-        if (cached && Date.now() - cached.ts < 1000) {
-          return jsonResponse(req, { country, tracks: cached.tracks });
-        }
-
-        let tracks: WorldwideMusicTrack[] = [];
-        try {
-          if (q) {
-            const [itunesNg, itunesList, deezerList] = await Promise.all([
-              country !== 'NG' ? queryItunesSongs(q, 'NG', 20) : Promise.resolve([]),
-              queryItunesSongs(q, country, 36),
-              queryDeezerTracks(q, 24),
-            ]);
-            tracks = dedupeMusicTracks([...itunesNg, ...itunesList, ...deezerList]);
-          } else {
-            const seed = COUNTRY_CHART_SEEDS[country] || COUNTRY_CHART_SEEDS.NG;
-            const ngSeed = COUNTRY_CHART_SEEDS.NG;
-            if (era === 'classic') {
-              const [ngClassic, itunesClassic, deezerClassic] = await Promise.all([
-                country !== 'NG' ? queryItunesSongs(ngSeed.classic, 'NG', 16) : Promise.resolve([]),
-                queryItunesSongs(seed.classic, country, 32),
-                queryDeezerTracks(seed.classic, 16),
-              ]);
-              tracks = dedupeMusicTracks([...ngClassic, ...itunesClassic, ...deezerClassic]);
-            } else if (era === 'latest') {
-              const [ngRss, rssList, itunesLatest, deezerChart] = await Promise.all([
-                country !== 'NG' ? queryItunesRssTopSongs('NG', 18) : Promise.resolve([]),
-                queryItunesRssTopSongs(country, 25),
-                queryItunesSongs(seed.latest, country, 24),
-                queryDeezerGlobalChart(20),
-              ]);
-              tracks = dedupeMusicTracks([...ngRss, ...rssList, ...itunesLatest, ...deezerChart]);
-            } else {
-              const [ngRss, rssList, l, c, deezerChart] = await Promise.all([
-                country !== 'NG' ? queryItunesRssTopSongs('NG', 18) : Promise.resolve([]),
-                queryItunesRssTopSongs(country, 20),
-                queryItunesSongs(seed.latest, country, 20),
-                queryItunesSongs(seed.classic, country, 18),
-                queryDeezerGlobalChart(20),
-              ]);
-              tracks = dedupeMusicTracks([...ngRss, ...rssList, ...l, ...c, ...deezerChart]);
-            }
-          }
-        } catch {
-          tracks = [];
-        }
-        if (era !== 'all') {
-          const filtered = tracks.filter((t) =>
-            era === 'classic'
-              ? t.releaseYear
-                ? t.releaseYear < 2016
-                : t.era === 'classic'
-              : !t.releaseYear || t.releaseYear >= 2016,
-          );
-          if (filtered.length > 0) tracks = filtered;
-        }
-        if (tracks.length === 0) {
-          tracks = FALLBACK_WORLDWIDE_TRACKS.filter((t) => {
-            if (era !== 'all' && t.era !== era) return false;
-            if (q) {
-              const ql = q.toLowerCase();
-              return (
-                t.title.toLowerCase().includes(ql) ||
-                t.artist.toLowerCase().includes(ql) ||
-                (t.album || '').toLowerCase().includes(ql)
-              );
-            }
-            return true;
-          });
-        }
-        const sorted = sortMusicTracksNigeriaFirst(tracks, country, era).slice(0, 60);
-        this.musicSearchCache.set(cacheKey, { ts: Date.now(), tracks: sorted });
-        return jsonResponse(req, { country, tracks: sorted });
-      }
-
-      if (method === 'POST' && rawPath === '/api/music/resolve-link') {
-        const body = await readJsonBody(req);
-        const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
-        if (!rawUrl) return jsonResponse(req, { error: 'Paste a Spotify, Apple Music, or SoundCloud track link.' }, 400);
-        let parsed: URL;
-        try {
-          parsed = new URL(rawUrl);
-        } catch {
-          return jsonResponse(req, { error: 'Please enter a valid https:// music link.' }, 400);
-        }
-        const host = parsed.hostname.toLowerCase();
-        if (parsed.protocol !== 'https:' || !new Set(['open.spotify.com', 'music.apple.com', 'soundcloud.com', 'www.soundcloud.com']).has(host)) {
-          return jsonResponse(req, { error: 'Supported links: open.spotify.com, music.apple.com, or soundcloud.com.' }, 400);
-        }
-        if (host === 'open.spotify.com') {
-          const resp = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(parsed.toString())}`);
-          if (!resp.ok) return jsonResponse(req, { error: 'Spotify track details could not be loaded.' }, 400);
-          const data = (await resp.json()) as { title?: string; thumbnail_url?: string; author_name?: string };
-          return jsonResponse(req, {
-            track: {
-              id: `spotify_${randomHex(4)}`,
-              title: (data.title || 'Spotify Track').trim(),
-              artist: data.author_name || 'Spotify',
-              artworkUrl: data.thumbnail_url,
-              sourceUrl: parsed.toString(),
-              provider: 'spotify',
-            } satisfies WorldwideMusicTrack,
-          });
-        }
-        return jsonResponse(req, {
-          track: {
-            id: `music_${randomHex(4)}`,
-            title: 'Music Track',
-            artist: host,
-            sourceUrl: parsed.toString(),
-            provider: host === 'music.apple.com' ? 'apple_music' : 'soundcloud',
-          } satisfies WorldwideMusicTrack,
-        });
       }
 
       // --- Calls & Scheduled Calls ---

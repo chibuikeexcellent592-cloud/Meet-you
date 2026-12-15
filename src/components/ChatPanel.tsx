@@ -32,7 +32,6 @@ import {
   MapPin,
   Mic,
   MoreVertical,
-  Music,
   Palette,
   Pause,
   Phone,
@@ -43,10 +42,10 @@ import {
   Reply,
   Search,
   Send,
+  Settings,
   Shield,
   Smile,
   Sparkles,
-  Square,
   Star,
   Sticker as StickerIcon,
   Timer,
@@ -55,6 +54,7 @@ import {
   UserPlus,
   Users,
   Video,
+  Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
@@ -66,6 +66,7 @@ import {
   clearChatApi,
   createOrOpenDirectChatApi,
   createStickerApi,
+  deleteGroupConversationApi,
   deleteStickerApi,
   fetchConversationDetail,
   fetchMessagesApi,
@@ -80,7 +81,6 @@ import {
   removeGroupMemberApi,
   scheduleMessageApi,
   searchUsersApi,
-  searchWorldwideMusicApi,
   sendMessageApi,
   toggleStarMessageApi,
   unblockUserApi,
@@ -101,7 +101,7 @@ import {
   loadChatAppearance,
   type ChatAppearanceSettings,
 } from '../lib/appearance';
-import { safeCopyText } from '../lib/browserCompat';
+import { safeCopyText, safeRandomUUID } from '../lib/browserCompat';
 import { formatDuration, formatFileSize, uploadMediaFile } from '../lib/media';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
@@ -121,17 +121,40 @@ import {
   type ContactItem,
   type Conversation,
   type ConversationMember,
+  type PendingGroupMember,
   type ScheduledMessageItem,
   type SiteConfig,
   type StarredMessage,
   type StickerItem,
   type UserChatPointer,
   type UserProfile,
-  type WorldwideMusicTrack,
 } from '../types/meetyou';
 
 const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const EXTRA_REACTIONS = ['🔥', '💯', '👏', '😍', '🥳', '💙', '🙌', '👌'];
+
+interface CachedConversationState {
+  conversation: Conversation | null;
+  members: ConversationMember[];
+  pendingMembers: PendingGroupMember[];
+  messages: ChatMessage[];
+  peerProfile: UserProfile | null;
+  fetchedAt: number;
+}
+
+const MAX_CONVERSATION_CACHE = 25;
+const conversationCache = new Map<string, CachedConversationState>();
+
+function setConversationCache(convId: string, entry: CachedConversationState): void {
+  if (conversationCache.has(convId)) {
+    conversationCache.delete(convId);
+  }
+  conversationCache.set(convId, entry);
+  if (conversationCache.size > MAX_CONVERSATION_CACHE) {
+    const oldestKey = conversationCache.keys().next().value;
+    if (oldestKey) conversationCache.delete(oldestKey);
+  }
+}
 
 interface LocalConvSettings {
   nickname: string;
@@ -449,6 +472,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 }) => {
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [members, setMembers] = useState<ConversationMember[]>([]);
+  const [pendingMembers, setPendingMembers] = useState<PendingGroupMember[]>([]);
   const [rawMessages, setRawMessages] = useState<ChatMessage[]>([]);
   const [decryptedMap, setDecryptedMap] = useState<Record<string, string>>({});
   const [peerProfile, setPeerProfile] = useState<UserProfile | null>(null);
@@ -539,24 +563,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [editingGroupMeta, setEditingGroupMeta] = useState(false);
   const [groupTitleDraft, setGroupTitleDraft] = useState('');
   const [groupDescDraft, setGroupDescDraft] = useState('');
+  const [groupPhotoUploading, setGroupPhotoUploading] = useState(false);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
   const [showAddMemberModal, setShowAddMemberModal] = useState(false);
   const [addMemberSearch, setAddMemberSearch] = useState('');
   const [addMemberDirectory, setAddMemberDirectory] = useState<UserProfile[]>([]);
-
-  // In-chat Music Search Modal (Nigeria first, 1s refresh, no upload/link clutter)
-  const [showMusicModal, setShowMusicModal] = useState(false);
-  const [musicQuery, setMusicQuery] = useState('');
-  const [musicCountry, setMusicCountry] = useState('NG');
-  const [musicEra, setMusicEra] = useState<'all' | 'latest' | 'classic'>('all');
-  const [musicTracks, setMusicTracks] = useState<WorldwideMusicTrack[]>([]);
-  const [musicLoading, setMusicLoading] = useState(false);
-  const [playingMusicId, setPlayingMusicId] = useState<string | null>(null);
-  const musicAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
+  const groupPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const cameraFallbackRef = useRef<HTMLInputElement | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
@@ -578,24 +595,28 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         fetchConversationDetail(convId),
         fetchMessagesApi(convId),
       ]);
+      const nextPending = detail.pendingMembers || [];
       setConversation(detail.conversation);
       setMembers(detail.members);
+      setPendingMembers(nextPending);
       setRawMessages(msgs);
       setGroupTitleDraft(detail.conversation.title || '');
       setGroupDescDraft(detail.conversation.description || '');
 
+      let resolvedPeer: UserProfile | null = null;
       if (detail.conversation.type === 'direct') {
         const peerMem = detail.members.find((m) => m.uid !== currentUser.uid);
         if (peerMem) {
-          const peer = await fetchUserById(peerMem.uid);
-          setPeerProfile(peer);
-          if (peer?.e2eePublicKey && currentUser.e2eePublicKey) {
-            const fp = await computeSafetyFingerprint(currentUser.e2eePublicKey, peer.e2eePublicKey);
+          resolvedPeer = await fetchUserById(peerMem.uid);
+          setPeerProfile(resolvedPeer);
+          if (resolvedPeer?.e2eePublicKey && currentUser.e2eePublicKey) {
+            const fp = await computeSafetyFingerprint(currentUser.e2eePublicKey, resolvedPeer.e2eePublicKey);
             setSafetyNumber(fp);
           } else {
             setSafetyNumber(null);
           }
         } else {
+          resolvedPeer = currentUser;
           setPeerProfile(currentUser);
           setSafetyNumber(null);
         }
@@ -603,6 +624,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         setPeerProfile(null);
         setSafetyNumber(null);
       }
+
+      setConversationCache(convId, {
+        conversation: detail.conversation,
+        members: detail.members,
+        pendingMembers: nextPending,
+        messages: msgs,
+        peerProfile: resolvedPeer,
+        fetchedAt: Date.now(),
+      });
       onDataChanged?.();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to load conversation.');
@@ -628,6 +658,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   };
 
   useEffect(() => {
+    const cached = conversationCache.get(convId);
+    if (cached) {
+      setConversation(cached.conversation);
+      setMembers(cached.members);
+      setPendingMembers(cached.pendingMembers);
+      setRawMessages(cached.messages);
+      setPeerProfile(cached.peerProfile);
+      if (cached.conversation) {
+        setGroupTitleDraft(cached.conversation.title || '');
+        setGroupDescDraft(cached.conversation.description || '');
+      }
+    } else {
+      setPendingMembers([]);
+    }
+
     const initialUnread = chats.find((c) => c.convId === convId)?.unreadCount || 0;
     setUnreadDividerCount(initialUnread);
     setFloatingUnreadCount(0);
@@ -644,6 +689,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     setActiveTopicId('all');
     setShowHeaderMenu(false);
     setEditingGroupMeta(false);
+    setConfirmDeleteGroup(false);
     try {
       const savedDraft = localStorage.getItem(getDraftStorageKey(currentUser.uid, convId)) || '';
       setTextInput(savedDraft);
@@ -668,51 +714,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   }, [convId, currentUser.uid]);
 
   useEffect(() => {
+    if (!conversation) return;
+    setConversationCache(convId, {
+      conversation,
+      members,
+      pendingMembers,
+      messages: rawMessages,
+      peerProfile,
+      fetchedAt: Date.now(),
+    });
+  }, [convId, conversation, members, pendingMembers, rawMessages, peerProfile]);
+
+  useEffect(() => {
     if (openInfoInitially) {
       setShowInfoDrawer(true);
       setInfoSubView('main');
       onConsumedOpenInfo?.();
     }
   }, [openInfoInitially]);
-
-  // 1-second music refresh while modal is open (Nigeria first by default)
-  useEffect(() => {
-    if (!showMusicModal) {
-      if (musicAudioRef.current) {
-        musicAudioRef.current.pause();
-        musicAudioRef.current = null;
-      }
-      setPlayingMusicId(null);
-      return;
-    }
-
-    let cancelled = false;
-    const loadTracks = async (silent = false) => {
-      if (!silent) setMusicLoading(true);
-      try {
-        const res = await searchWorldwideMusicApi({
-          q: musicQuery.trim() || undefined,
-          country: musicCountry,
-          era: musicEra,
-        });
-        if (!cancelled) setMusicTracks(res.tracks || []);
-      } catch {
-        // ignore transient fetch errors
-      } finally {
-        if (!cancelled && !silent) setMusicLoading(false);
-      }
-    };
-
-    void loadTracks(false);
-    const interval = window.setInterval(() => {
-      void loadTracks(true);
-    }, 1000);
-
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [showMusicModal, musicQuery, musicCountry, musicEra]);
 
   useEffect(() => {
     if (!showAddMemberModal) return;
@@ -836,6 +855,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       }
     });
 
+    const unsubReconnected = wsClient.on('ws:reconnected', () => {
+      void loadConversation();
+    });
+
     return () => {
       unsubMsg();
       unsubSync();
@@ -843,6 +866,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       unsubTyping();
       unsubCleared();
       unsubUser();
+      unsubReconnected();
     };
   }, [convId, currentUser.uid, peerProfile?.uid]);
 
@@ -884,7 +908,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   }, [rawMessages.length, convId]);
 
   const myMember = members.find((m) => m.uid === currentUser.uid);
-  const isGroupAdmin = myMember?.role === 'owner' || myMember?.role === 'admin' || currentUser.role !== 'user';
+  const isGroupOwner = myMember?.role === 'owner';
+  const isGroupAdmin = isGroupOwner || myMember?.role === 'admin' || currentUser.role !== 'user';
   const isDirect = conversation?.type === 'direct';
   const isSelfChat =
     isDirect &&
@@ -896,8 +921,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const isBlocked = !isSelfChat && peerProfile ? blockedUids.has(peerProfile.uid) : false;
   const peerOnline =
     !isSelfChat && peerProfile ? onlineUids.has(peerProfile.uid) || Boolean(peerProfile.isOnline) : false;
+  const isMutedInGroup =
+    !isDirect && !isGroupAdmin && Boolean(conversation?.mutedMemberUids?.includes(currentUser.uid));
   const canPost =
-    (conversation?.onlyAdminsPost ? isGroupAdmin : true) && (!isOfficialChat || canMessageOfficial);
+    (conversation?.onlyAdminsPost ? isGroupAdmin : true) &&
+    !isMutedInGroup &&
+    (!isOfficialChat || canMessageOfficial);
+  const canShareMediaInConv =
+    allowMediaUploads && (isDirect || isGroupAdmin || conversation?.allowMediaSharing !== false);
+  const canShareStickersInConv =
+    allowStickers && (isDirect || isGroupAdmin || conversation?.allowMediaSharing !== false);
+  const canSharePollsInConv = isDirect || isGroupAdmin || conversation?.allowPollsAndEvents !== false;
   const memberUids = members.map((m) => m.uid);
   const chatPointer = chats.find((c) => c.convId === convId);
   const chatMuted = Boolean(chatPointer?.muted);
@@ -1087,17 +1121,48 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
     notifyTyping(false);
 
+    const optimisticId = `tmp_${safeRandomUUID()}`;
+    const shouldEncrypt = Boolean(
+      isDirect && !isSelfChat && peerProfile?.e2eePublicKey && currentUser.e2eePublicKey,
+    );
+    const replySnapshot = replyingTo
+      ? getDisplayText(replyingTo).slice(0, 120) || `[${replyingTo.type}]`
+      : undefined;
+    const optimisticMsg: ChatMessage = {
+      id: optimisticId,
+      convId,
+      senderId: currentUser.uid,
+      senderName: currentUser.displayName,
+      type: 'text',
+      text: shouldEncrypt ? undefined : trimmed,
+      e2ee: shouldEncrypt || undefined,
+      replyToId: replyingTo?.id,
+      replyPreview: replySnapshot,
+      silent: sendSilently || undefined,
+      topicId: !isDirect && activeTopic ? activeTopic.id : undefined,
+      topicTitle: !isDirect && activeTopic ? activeTopic.title : undefined,
+      deliveryStatus: 'sent',
+      createdAt: Date.now(),
+    };
+
+    if (shouldEncrypt) {
+      setDecryptedMap((prev) => ({ ...prev, [optimisticId]: trimmed }));
+    }
+    setRawMessages((prev) => [...prev, optimisticMsg]);
+    setReplyingTo(null);
+    setSendSilently(false);
+
     try {
       let payload: Partial<ChatMessage> & { type: 'text' } = {
         type: 'text',
-        silent: sendSilently || undefined,
-        topicId: !isDirect && activeTopic ? activeTopic.id : undefined,
-        topicTitle: !isDirect && activeTopic ? activeTopic.title : undefined,
-        replyToId: replyingTo?.id,
-        replyPreview: replyingTo ? getDisplayText(replyingTo).slice(0, 120) || `[${replyingTo.type}]` : undefined,
+        silent: optimisticMsg.silent,
+        topicId: optimisticMsg.topicId,
+        topicTitle: optimisticMsg.topicTitle,
+        replyToId: optimisticMsg.replyToId,
+        replyPreview: optimisticMsg.replyPreview,
       };
 
-      if (isDirect && !isSelfChat && peerProfile?.e2eePublicKey && currentUser.e2eePublicKey) {
+      if (shouldEncrypt && peerProfile?.e2eePublicKey) {
         const { privateKey } = await ensureIdentityKeypair(currentUser.uid);
         const { ciphertext, iv } = await encryptE2EEText(trimmed, privateKey, peerProfile.e2eePublicKey, convId);
         payload = {
@@ -1112,11 +1177,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       }
 
       const sent = await sendMessageApi(convId, payload);
-      setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
-      setReplyingTo(null);
-      setSendSilently(false);
+      if (shouldEncrypt) {
+        setDecryptedMap((prev) => {
+          const next = { ...prev, [sent.id]: trimmed };
+          delete next[optimisticId];
+          return next;
+        });
+      }
+      setRawMessages((prev) => {
+        const hasReal = prev.some((m) => m.id === sent.id);
+        if (hasReal) return prev.filter((m) => m.id !== optimisticId);
+        return prev.map((m) => (m.id === optimisticId ? sent : m));
+      });
       onDataChanged?.();
     } catch (err) {
+      setRawMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      setTextInput(trimmed);
       setErrorBanner(err instanceof Error ? err.message : 'Failed to send message.');
     }
   };
@@ -1344,10 +1420,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const handleToggleReaction = async (m: ChatMessage, emoji: string) => {
     setFocusedMsg(null);
     setShowMoreReactions(false);
+    const snapshot = m;
+    setRawMessages((prev) =>
+      prev.map((item) => {
+        if (item.id !== m.id) return item;
+        const reactions = { ...(item.reactions || {}) };
+        if (reactions[currentUser.uid] === emoji) {
+          delete reactions[currentUser.uid];
+        } else {
+          reactions[currentUser.uid] = emoji;
+        }
+        return { ...item, reactions };
+      }),
+    );
     try {
       const updated = await patchMessageApi(convId, m.id, { reactionEmoji: emoji });
       setRawMessages((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     } catch (err) {
+      setRawMessages((prev) => prev.map((item) => (item.id === snapshot.id ? snapshot : item)));
       setErrorBanner(err instanceof Error ? err.message : 'Reaction failed.');
     }
   };
@@ -1471,49 +1561,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
   };
 
-  const handleToggleMusicPreview = (track: WorldwideMusicTrack) => {
-    if (!track.previewUrl) return;
-    if (playingMusicId === track.id) {
-      musicAudioRef.current?.pause();
-      musicAudioRef.current = null;
-      setPlayingMusicId(null);
-      return;
-    }
-    if (musicAudioRef.current) {
-      musicAudioRef.current.pause();
-    }
-    const audio = new Audio(track.previewUrl);
-    audio.onended = () => setPlayingMusicId(null);
-    musicAudioRef.current = audio;
-    setPlayingMusicId(track.id);
-    void audio.play().catch(() => setPlayingMusicId(null));
-  };
-
-  const handleSendMusicTrack = async (track: WorldwideMusicTrack) => {
-    if (musicAudioRef.current) {
-      musicAudioRef.current.pause();
-      musicAudioRef.current = null;
-    }
-    setPlayingMusicId(null);
-    setShowMusicModal(false);
-    try {
-      const label = `${track.title} — ${track.artist}${track.releaseYear ? ` (${track.releaseYear})` : ''}`;
-      const sent = await sendMessageApi(convId, {
-        type: track.previewUrl ? 'audio' : 'text',
-        text: `🎵 ${label}`,
-        mediaUrl: track.previewUrl || undefined,
-        mediaName: track.previewUrl ? label : undefined,
-        durationSec: track.previewUrl ? 30 : undefined,
-        silent: sendSilently || undefined,
-        topicId: !isDirect && activeTopic ? activeTopic.id : undefined,
-        topicTitle: !isDirect && activeTopic ? activeTopic.title : undefined,
-      });
-      setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
-      onDataChanged?.();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to share music track.');
-    }
-  };
 
   const handleTogglePin = async (m: ChatMessage) => {
     setFocusedMsg(null);
@@ -1820,18 +1867,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </button>
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setInfoSubView('main');
-                  setShowInfoDrawer((v) => !v);
-                }}
-                title="View user profile"
-                aria-label="View user profile"
-                className="w-9 h-9 rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 hover:bg-[#EAF7FC] dark:hover:bg-[#2A3942] text-[#102A43] dark:text-slate-200 flex items-center justify-center transition-colors shadow-2xs"
-              >
-                <Search className="w-4 h-4" />
-              </button>
               <div className="relative">
                 <button
                   type="button"
@@ -1843,6 +1878,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 </button>
                 {showHeaderMenu && (
                   <div className="absolute right-0 top-11 z-40 w-56 bg-white dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl p-1.5 space-y-0.5">
+                    {!isDirect && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHeaderMenu(false);
+                          setInfoSubView('main');
+                          setShowInfoDrawer(true);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43] flex items-center gap-2"
+                      >
+                        <Settings className="w-4 h-4 text-[#0284C7]" /> Group Settings
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1925,7 +1973,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         )}
 
         {/* Group Topics Strip */}
-        {!isDirect && conversation && (
+        {!isDirect && conversation && conversation.topicsEnabled !== false && (
           <div className="px-3 sm:px-4 py-2 bg-white/95 dark:bg-[#111B21] border-b border-slate-200/70 dark:border-slate-800/80 flex items-center gap-1.5 overflow-x-auto shrink-0">
             <button
               type="button"
@@ -2073,7 +2121,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 : convSettings.theme === 'slate'
                   ? 'bg-[#EEF2F5] dark:bg-[#131B22]'
                   : appearance.wallpaperPreset === 'clean'
-                    ? 'chat-wallpaper-light dark:chat-wallpaper-dark'
+                    ? 'bg-[#F4F6F8] dark:bg-[#0B141A] chat-wallpaper-doodle'
                     : ''
           }`}
         >
@@ -2775,7 +2823,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             <div className="py-2.5 text-center text-xs text-slate-500 dark:text-slate-400">
               {isOfficialChat
                 ? 'Messaging to the official MEET YOU account is disabled for your account.'
-                : 'Only administrators can send announcements here.'}
+                : isMutedInGroup
+                  ? 'You have been muted in this group by an administrator.'
+                  : 'Only administrators can send announcements here.'}
             </div>
           ) : showVoiceRecorder ? (
             <VoiceRecorder
@@ -2873,7 +2923,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     }
                     className="flex-1 min-w-0 py-1.5 bg-transparent text-sm text-[#102A43] dark:text-white focus:outline-none"
                   />
-                  {allowStickers && (
+                  {canShareStickersInConv && (
                     <button
                       type="button"
                       onClick={() => {
@@ -2907,7 +2957,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </button>
                 )}
 
-                {allowMediaUploads && !textInput.trim() && (
+                {canShareMediaInConv && !textInput.trim() && (
                   <button
                     type="button"
                     onClick={() => void openCameraModal()}
@@ -2943,7 +2993,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           {/* Attachment Tray */}
           {showAttachMenu && (
             <div className="pt-3 pb-2 border-t border-slate-200/70 dark:border-slate-800 bg-[#F8FAFC] dark:bg-[#0B141A] rounded-2xl px-2 space-y-3">
-              {allowMediaUploads && (
+              {canShareMediaInConv && (
                 <div className="max-w-md mx-auto flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-[#1C2A33] border border-slate-200/70 dark:border-slate-800 text-xs">
                   <span className="flex items-center gap-2 font-medium text-[#102A43] dark:text-white">
                     <Eye className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB]" />
@@ -2970,7 +3020,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <div className="grid grid-cols-4 gap-y-4 gap-x-2 max-w-md mx-auto">
                 <button
                   type="button"
-                  disabled={!allowMediaUploads}
+                  disabled={!canShareMediaInConv}
                   onClick={() => {
                     setShowAttachMenu(false);
                     fileInputRef.current?.click();
@@ -2985,7 +3035,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
                 <button
                   type="button"
-                  disabled={!allowMediaUploads}
+                  disabled={!canShareMediaInConv}
                   onClick={() => void openCameraModal()}
                   className="flex flex-col items-center gap-1.5 disabled:opacity-40"
                 >
@@ -2993,20 +3043,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     <Camera className="w-5.5 h-5.5 text-[#102A43] dark:text-white" />
                   </span>
                   <span className="text-[11px] font-medium text-[#102A43] dark:text-slate-300">Camera</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAttachMenu(false);
-                    setShowMusicModal(true);
-                  }}
-                  className="flex flex-col items-center gap-1.5"
-                >
-                  <span className="w-13 h-13 rounded-full bg-slate-200/80 dark:bg-[#1F2C34] flex items-center justify-center">
-                    <Music className="w-5.5 h-5.5 text-emerald-500 dark:text-emerald-400" />
-                  </span>
-                  <span className="text-[11px] font-medium text-[#102A43] dark:text-slate-300">Music</span>
                 </button>
 
                 <button
@@ -3053,7 +3089,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
                 <button
                   type="button"
-                  disabled={!allowMediaUploads}
+                  disabled={!canShareMediaInConv}
                   onClick={() => {
                     setShowAttachMenu(false);
                     docInputRef.current?.click();
@@ -3068,11 +3104,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
                 <button
                   type="button"
+                  disabled={!canSharePollsInConv}
                   onClick={() => {
                     setShowAttachMenu(false);
                     setShowPollModal(true);
                   }}
-                  className="flex flex-col items-center gap-1.5"
+                  className="flex flex-col items-center gap-1.5 disabled:opacity-40"
                 >
                   <span className="w-13 h-13 rounded-full bg-slate-200/80 dark:bg-[#1F2C34] flex items-center justify-center">
                     <BarChart3 className="w-5.5 h-5.5 text-amber-500 dark:text-amber-400" />
@@ -3082,11 +3119,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
                 <button
                   type="button"
+                  disabled={!canSharePollsInConv}
                   onClick={() => {
                     setShowAttachMenu(false);
                     setShowEventModal(true);
                   }}
-                  className="flex flex-col items-center gap-1.5"
+                  className="flex flex-col items-center gap-1.5 disabled:opacity-40"
                 >
                   <span className="w-13 h-13 rounded-full bg-slate-200/80 dark:bg-[#1F2C34] flex items-center justify-center">
                     <Calendar className="w-5.5 h-5.5 text-rose-500 dark:text-rose-400" />
@@ -3096,7 +3134,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
                 <button
                   type="button"
-                  disabled={!allowStickers}
+                  disabled={!canShareStickersInConv}
                   onClick={() => {
                     setShowAttachMenu(false);
                     setShowStickerPicker(true);
@@ -3147,7 +3185,44 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <div className="px-4 pb-8 space-y-4">
                 {/* Centered Avatar, Name & 10-Digit Number */}
                 <div className="flex flex-col items-center text-center space-y-1.5 pt-2">
-                  <Avatar src={headerPhoto} name={headerTitle} size="xl" />
+                  <div className="relative">
+                    <Avatar src={headerPhoto} name={headerTitle} size="xl" />
+                    {!isDirect && (!conversation?.onlyAdminsEditInfo || isGroupAdmin) && (
+                      <>
+                        <input
+                          ref={groupPhotoInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            setGroupPhotoUploading(true);
+                            void uploadMediaFile(file, file.name)
+                              .then((up) => updateConversationApi(convId, { photoURL: up.mediaUrl }))
+                              .then((updated) => {
+                                setConversation(updated);
+                                onDataChanged?.();
+                              })
+                              .catch((err) =>
+                                setErrorBanner(err instanceof Error ? err.message : 'Unable to update group photo.'),
+                              )
+                              .finally(() => setGroupPhotoUploading(false));
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={groupPhotoUploading}
+                          onClick={() => groupPhotoInputRef.current?.click()}
+                          title="Change group photo"
+                          className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#0284C7] text-white border-2 border-white dark:border-[#0B141A] flex items-center justify-center shadow-sm hover:opacity-90 disabled:opacity-50"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
                   {editingNickname && isDirect ? (
                     <input
                       type="text"
@@ -3635,9 +3710,73 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       </div>
                     )}
 
-                    {/* Group Admin Permissions */}
-                    {isGroupAdmin && (
+                    {/* Pending Member Join Requests */}
+                    {isGroupAdmin && pendingMembers.length > 0 && (
+                      <div className="bg-white dark:bg-[#161F27] border border-amber-200 dark:border-amber-800/60 rounded-2xl p-4 space-y-2.5">
+                        <div className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex items-center justify-between">
+                          <span>Pending Join Requests</span>
+                          <span className="font-mono tabular-nums px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-[10px]">
+                            {pendingMembers.length}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {pendingMembers.map((req) => (
+                            <div key={req.uid} className="py-2 flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Avatar src={req.photoURL} name={req.displayName} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-[#102A43] dark:text-white truncate">
+                                    {req.displayName}
+                                  </div>
+                                  {req.privateNumber && (
+                                    <div className="text-[10.5px] font-mono tabular-nums text-slate-400">
+                                      {formatPrivateNumber(req.privateNumber)}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void updateConversationApi(convId, {
+                                      pendingAction: 'approve',
+                                      targetUid: req.uid,
+                                    })
+                                      .then(loadConversation)
+                                      .catch(() => {})
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10.5px] font-semibold"
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void updateConversationApi(convId, {
+                                      pendingAction: 'reject',
+                                      targetUid: req.uid,
+                                    })
+                                      .then(loadConversation)
+                                      .catch(() => {})
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[10.5px] font-semibold"
+                                >
+                                  Decline
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Group Settings & Governance (WhatsApp + Telegram Style) */}
+                    {isGroupAdmin ? (
                       <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+                        <div className="px-4 py-2.5 bg-[#F8FAFC] dark:bg-[#111B21] flex items-center gap-1.5 text-xs font-bold text-[#102A43] dark:text-white">
+                          <Settings className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#87CEEB]" /> Group Settings &amp; Permissions
+                        </div>
                         <label className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white cursor-pointer">
                           <span>Only admins can send messages</span>
                           <input
@@ -3664,10 +3803,117 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                             className="accent-[#0284C7] w-4 h-4"
                           />
                         </label>
+                        <label className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white cursor-pointer">
+                          <span>Members can invite &amp; add others</span>
+                          <input
+                            type="checkbox"
+                            checked={conversation.allowMemberInvites !== false}
+                            onChange={(e) =>
+                              void updateConversationApi(convId, { allowMemberInvites: e.target.checked })
+                                .then(setConversation)
+                                .catch(() => {})
+                            }
+                            className="accent-[#0284C7] w-4 h-4"
+                          />
+                        </label>
+                        <label className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white cursor-pointer">
+                          <span>Approve new members before joining</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(conversation.approveNewMembers)}
+                            onChange={(e) =>
+                              void updateConversationApi(convId, { approveNewMembers: e.target.checked })
+                                .then(setConversation)
+                                .catch(() => {})
+                            }
+                            className="accent-[#0284C7] w-4 h-4"
+                          />
+                        </label>
+                        <label className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white cursor-pointer">
+                          <span>Allow photos, videos, files &amp; stickers</span>
+                          <input
+                            type="checkbox"
+                            checked={conversation.allowMediaSharing !== false}
+                            onChange={(e) =>
+                              void updateConversationApi(convId, { allowMediaSharing: e.target.checked })
+                                .then(setConversation)
+                                .catch(() => {})
+                            }
+                            className="accent-[#0284C7] w-4 h-4"
+                          />
+                        </label>
+                        <label className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white cursor-pointer">
+                          <span>Allow polls &amp; group events</span>
+                          <input
+                            type="checkbox"
+                            checked={conversation.allowPollsAndEvents !== false}
+                            onChange={(e) =>
+                              void updateConversationApi(convId, { allowPollsAndEvents: e.target.checked })
+                                .then(setConversation)
+                                .catch(() => {})
+                            }
+                            className="accent-[#0284C7] w-4 h-4"
+                          />
+                        </label>
+                        <label className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white cursor-pointer">
+                          <span>Enable topic channels</span>
+                          <input
+                            type="checkbox"
+                            checked={conversation.topicsEnabled !== false}
+                            onChange={(e) =>
+                              void updateConversationApi(convId, { topicsEnabled: e.target.checked })
+                                .then(setConversation)
+                                .catch(() => {})
+                            }
+                            className="accent-[#0284C7] w-4 h-4"
+                          />
+                        </label>
+                        <div className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white">
+                          <span>Slow mode</span>
+                          <select
+                            value={conversation.slowModeSec || 0}
+                            onChange={(e) =>
+                              void updateConversationApi(convId, { slowModeSec: Number(e.target.value) })
+                                .then(setConversation)
+                                .catch(() => {})
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-white"
+                          >
+                            <option value={0}>Off</option>
+                            <option value={5}>5 seconds</option>
+                            <option value={15}>15 seconds</option>
+                            <option value={30}>30 seconds</option>
+                            <option value={60}>1 minute</option>
+                            <option value={300}>5 minutes</option>
+                          </select>
+                        </div>
+                        <div className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white">
+                          <span>Disappearing messages</span>
+                          <select
+                            value={conversation.disappearingSec || 0}
+                            onChange={(e) => void handleSetDisappearingSec(Number(e.target.value))}
+                            className="px-2.5 py-1 rounded-lg bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-white"
+                          >
+                            <option value={0}>Off</option>
+                            <option value={86400}>24 hours</option>
+                            <option value={604800}>7 days</option>
+                            <option value={7776000}>90 days</option>
+                          </select>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2 text-xs">
+                        <div className="font-semibold text-slate-500 dark:text-slate-400">Active Group Policies</div>
+                        <div className="text-slate-600 dark:text-slate-300 space-y-1">
+                          <div>Posting: {conversation.onlyAdminsPost ? 'Admins only' : 'All members'}</div>
+                          <div>Slow mode: {(conversation.slowModeSec || 0) > 0 ? `${conversation.slowModeSec}s between messages` : 'Off'}</div>
+                          <div>Media sharing: {conversation.allowMediaSharing === false ? 'Admins only' : 'Allowed'}</div>
+                          <div>Disappearing timer: {disappearingLabel}</div>
+                        </div>
                       </div>
                     )}
 
-                    {/* Participants List with Add / Promote / Remove */}
+                    {/* Participants List with Add / Mute / Promote / Remove */}
                     <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
                       <div className="flex items-center justify-between">
                         <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
@@ -3684,50 +3930,76 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         )}
                       </div>
                       <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                        {members.map((mem) => (
-                          <div key={mem.uid} className="flex items-center justify-between gap-2 text-xs py-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Avatar src={mem.photoURL} name={mem.displayName || mem.uid} size="sm" />
-                              <div className="min-w-0">
-                                <div className="font-medium text-[#102A43] dark:text-white truncate">
-                                  {mem.displayName || mem.uid}
-                                  {mem.uid === currentUser.uid ? ' (You)' : ''}
+                        {members.map((mem) => {
+                          const memMuted = (conversation.mutedMemberUids || []).includes(mem.uid);
+                          return (
+                            <div key={mem.uid} className="flex items-center justify-between gap-2 text-xs py-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Avatar src={mem.photoURL} name={mem.displayName || mem.uid} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="font-medium text-[#102A43] dark:text-white truncate flex items-center gap-1">
+                                    <span className="truncate">
+                                      {mem.displayName || mem.uid}
+                                      {mem.uid === currentUser.uid ? ' (You)' : ''}
+                                    </span>
+                                    {memMuted && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 shrink-0">
+                                        Muted
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10.5px] text-slate-400 capitalize">{mem.role}</div>
                                 </div>
-                                <div className="text-[10.5px] text-slate-400 capitalize">{mem.role}</div>
                               </div>
+                              {isGroupAdmin && mem.uid !== currentUser.uid && mem.role !== 'owner' && (
+                                <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                                  <button
+                                    type="button"
+                                    title={memMuted ? 'Unmute member' : 'Mute member'}
+                                    onClick={() =>
+                                      void updateConversationApi(convId, {
+                                        memberMuteAction: memMuted ? 'unmute' : 'mute',
+                                        targetUid: mem.uid,
+                                      })
+                                        .then(loadConversation)
+                                        .catch(() => {})
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#1F2C34] text-slate-600 dark:text-slate-300 text-[10.5px] font-semibold flex items-center gap-1"
+                                  >
+                                    {memMuted ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                                    <span>{memMuted ? 'Unmute' : 'Mute'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void updateGroupMemberRoleApi(
+                                        convId,
+                                        mem.uid,
+                                        mem.role === 'admin' ? 'member' : 'admin',
+                                      )
+                                        .then(loadConversation)
+                                        .catch(() => {})
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[10.5px] font-semibold"
+                                  >
+                                    {mem.role === 'admin' ? 'Demote' : 'Admin'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void removeGroupMemberApi(convId, mem.uid)
+                                        .then(loadConversation)
+                                        .catch(() => {})
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[10.5px] font-semibold"
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                            {isGroupAdmin && mem.uid !== currentUser.uid && mem.role !== 'owner' && (
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void updateGroupMemberRoleApi(
-                                      convId,
-                                      mem.uid,
-                                      mem.role === 'admin' ? 'member' : 'admin',
-                                    )
-                                      .then(loadConversation)
-                                      .catch(() => {})
-                                  }
-                                  className="px-2 py-1 rounded-lg bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[10.5px] font-semibold"
-                                >
-                                  {mem.role === 'admin' ? 'Demote' : 'Make Admin'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void removeGroupMemberApi(convId, mem.uid)
-                                      .then(loadConversation)
-                                      .catch(() => {})
-                                  }
-                                  className="px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[10.5px] font-semibold"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                       <button
                         type="button"
@@ -3744,6 +4016,55 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       >
                         <LogOut className="w-3.5 h-3.5" /> Leave Group
                       </button>
+
+                      {(isGroupOwner || currentUser.role !== 'user') && (
+                        <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                          {confirmDeleteGroup ? (
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <span className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                                Delete group for everyone?
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteGroup(false)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#1F2C34] text-[11px] font-semibold text-[#102A43] dark:text-white"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void deleteGroupConversationApi(convId)
+                                      .then(() => {
+                                        conversationCache.delete(convId);
+                                        setShowInfoDrawer(false);
+                                        onDataChanged?.();
+                                        onBackMobile();
+                                      })
+                                      .catch((err) =>
+                                        setErrorBanner(
+                                          err instanceof Error ? err.message : 'Unable to delete group.',
+                                        ),
+                                      )
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-semibold"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteGroup(true)}
+                              className="w-full flex items-center justify-center gap-1.5 text-xs font-semibold text-red-600 dark:text-red-400 py-1.5"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Delete Group
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </>
                 )}
@@ -4660,139 +4981,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         </div>
       )}
 
-      {/* Worldwide Music Search Modal (Nigeria First, 1s Auto-Refresh) */}
-      {showMusicModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowMusicModal(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg max-h-[86vh] flex flex-col bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden shadow-2xl"
-          >
-            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2">
-                <Music className="w-4.5 h-4.5 text-[#0284C7] dark:text-[#87CEEB]" />
-                <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
-                  Search &amp; Share Music
-                </h3>
-              </div>
-              <button type="button" onClick={() => setShowMusicModal(false)}>
-                <X className="w-4.5 h-4.5 text-slate-500" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-2.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  autoFocus
-                  value={musicQuery}
-                  onChange={(e) => setMusicQuery(e.target.value)}
-                  placeholder="Search songs, artists, albums (Nigeria & Worldwide)..."
-                  className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-700 text-xs text-[#102A43] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#87CEEB]"
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <select
-                  value={musicCountry}
-                  onChange={(e) => setMusicCountry(e.target.value)}
-                  aria-label="Music region"
-                  className="px-3 py-1.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-white"
-                >
-                  <option value="NG">Nigeria (First)</option>
-                  <option value="GH">Ghana</option>
-                  <option value="ZA">South Africa</option>
-                  <option value="GB">United Kingdom</option>
-                  <option value="US">United States</option>
-                  <option value="ALL">Worldwide</option>
-                </select>
-                <div className="flex items-center gap-1">
-                  {(['all', 'latest', 'classic'] as const).map((eraOpt) => (
-                    <button
-                      key={eraOpt}
-                      type="button"
-                      onClick={() => setMusicEra(eraOpt)}
-                      className={`px-3 py-1 rounded-full text-xs font-semibold capitalize ${
-                        musicEra === eraOpt
-                          ? 'bg-[#0284C7] text-white dark:bg-[#87CEEB] dark:text-[#102A43]'
-                          : 'bg-[#F4F6F8] dark:bg-[#0B1929] text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {eraOpt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 p-2">
-              {musicLoading && musicTracks.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">Loading songs...</div>
-              ) : musicTracks.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                  No songs found. Try another artist or song title.
-                </div>
-              ) : (
-                musicTracks.map((track) => {
-                  const isPlayingThis = playingMusicId === track.id;
-                  return (
-                    <div
-                      key={track.id}
-                      className="p-2.5 flex items-center justify-between gap-3 hover:bg-[#F4F6F8] dark:hover:bg-[#16324F] rounded-xl"
-                    >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        {track.artworkUrl ? (
-                          <img
-                            src={track.artworkUrl}
-                            alt={track.title}
-                            referrerPolicy="no-referrer"
-                            className="w-11 h-11 rounded-xl object-cover shrink-0 bg-slate-200 dark:bg-slate-800"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] flex items-center justify-center shrink-0">
-                            <Music className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB]" />
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-[#102A43] dark:text-white truncate">
-                            {track.title}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-300 truncate">
-                            {track.artist}
-                            {track.releaseYear ? ` · ${track.releaseYear}` : ''}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {track.previewUrl && (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleMusicPreview(track)}
-                            title={isPlayingThis ? 'Stop preview' : 'Play preview'}
-                            className="w-9 h-9 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] flex items-center justify-center"
-                          >
-                            {isPlayingThis ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void handleSendMusicTrack(track)}
-                          className="px-3 py-1.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold"
-                        >
-                          Send
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       <LegalModal
         open={Boolean(legalModalTab)}

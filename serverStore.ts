@@ -12,7 +12,6 @@ import type {
   Conversation,
   ConversationMember,
   DeviceSession,
-  LiveMusicFeed,
   NotificationItem,
   OfficialBroadcastDrop,
   PrivacySettings,
@@ -91,7 +90,6 @@ export interface StoreSchema {
   activityFeed: ActivityEvent[];
   founderCredential: FounderCredentialRecord | null;
   siteConfig: SiteConfig;
-  liveMusicFeed?: LiveMusicFeed;
   officialBroadcastHistory?: OfficialBroadcastDrop[];
 }
 

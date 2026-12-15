@@ -8,10 +8,10 @@ import type {
   ContactItem,
   Conversation,
   ConversationMember,
-  LiveMusicFeed,
   MessageType,
   NotificationItem,
   OfficialBroadcastDrop,
+  PendingGroupMember,
   ReportRecord,
   ScheduledCallItem,
   ScheduledMessageItem,
@@ -22,7 +22,6 @@ import type {
   StorageSummaryResponse,
   UserChatPointer,
   UserProfile,
-  WorldwideMusicTrack,
 } from '../types/meetyou';
 
 // Session token stays strictly in JS memory (paired with HttpOnly cookie on server)
@@ -85,38 +84,79 @@ function resolveApiUrl(url: string): string {
 }
 
 export async function apiFetch<T = unknown>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
-    headers.set('Content-Type', 'application/json');
-  }
-  headers.set('X-Requested-With', 'MeetYouWeb');
-  if (memorySessionToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${memorySessionToken}`);
-  }
+  const method = (options.method || 'GET').toUpperCase();
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const timeoutMs = isFormData ? 60_000 : 15_000;
+  const maxAttempts = method === 'GET' ? 2 : 1;
 
-  const res = await fetch(resolveApiUrl(url), {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
-
-  const text = await res.text();
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    parsed = {};
-  }
-
-  if (!res.ok) {
-    if (res.status === 405 && !parsed.error) {
-      throw new Error(
-        'Server rejected POST method (405). Ensure API backend / Cloudflare Worker routing is active for /api/*.',
-      );
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const headers = new Headers(options.headers || {});
+    if (!headers.has('Content-Type') && !isFormData) {
+      headers.set('Content-Type', 'application/json');
     }
-    throw new Error(typeof parsed.error === 'string' ? parsed.error : `Request failed (${res.status})`);
+    headers.set('X-Requested-With', 'MeetYouWeb');
+    if (memorySessionToken && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${memorySessionToken}`);
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    if (options.signal) {
+      if (options.signal.aborted) {
+        clearTimeout(timer);
+        throw new Error('Request cancelled');
+      }
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    try {
+      const res = await fetch(resolveApiUrl(url), {
+        ...options,
+        headers,
+        credentials: 'include',
+        signal: controller.signal,
+      });
+
+      const text = await res.text();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      } catch {
+        parsed = {};
+      }
+
+      if (!res.ok) {
+        if (attempt + 1 < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        if (res.status === 405 && !parsed.error) {
+          throw new Error(
+            'Server rejected POST method (405). Ensure API backend / Cloudflare Worker routing is active for /api/*.',
+          );
+        }
+        throw new Error(typeof parsed.error === 'string' ? parsed.error : `Request failed (${res.status})`);
+      }
+      return parsed as T;
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (attempt + 1 < maxAttempts && !options.signal?.aborted && (isAbort || err instanceof TypeError)) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      if (isAbort) {
+        throw new Error('Request timed out. Please check your connection and try again.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (options.signal) {
+        options.signal.removeEventListener('abort', onExternalAbort);
+      }
+    }
   }
-  return parsed as T;
+  throw new Error('Request failed');
 }
 
 // --- Public Site Config & Admin Status ---
@@ -455,7 +495,17 @@ export async function createOrOpenDirectChatApi(peerUid: string): Promise<string
 export async function createGroupChatApi(payload: {
   title: string;
   description?: string;
+  photoURL?: string;
   memberUids: string[];
+  onlyAdminsPost?: boolean;
+  onlyAdminsEditInfo?: boolean;
+  allowMemberInvites?: boolean;
+  approveNewMembers?: boolean;
+  allowMediaSharing?: boolean;
+  allowPollsAndEvents?: boolean;
+  topicsEnabled?: boolean;
+  slowModeSec?: number;
+  disappearingSec?: number;
 }): Promise<{ convId: string; inviteCode: string; conversation: Conversation }> {
   return apiFetch('/api/chats/group', {
     method: 'POST',
@@ -463,7 +513,9 @@ export async function createGroupChatApi(payload: {
   });
 }
 
-export async function joinGroupByCodeApi(inviteCode: string): Promise<{ convId: string; title?: string }> {
+export async function joinGroupByCodeApi(
+  inviteCode: string,
+): Promise<{ convId: string; title?: string; pendingApproval?: boolean }> {
   return apiFetch('/api/chats/join', {
     method: 'POST',
     body: JSON.stringify({ inviteCode }),
@@ -473,6 +525,7 @@ export async function joinGroupByCodeApi(inviteCode: string): Promise<{ convId: 
 export async function fetchConversationDetail(convId: string): Promise<{
   conversation: Conversation;
   members: ConversationMember[];
+  pendingMembers?: PendingGroupMember[];
 }> {
   return apiFetch(`/api/conversations/${encodeURIComponent(convId)}`);
 }
@@ -484,6 +537,9 @@ export async function updateConversationApi(
     topicAction?: 'add' | 'delete';
     topicId?: string;
     topicTitle?: string;
+    pendingAction?: 'approve' | 'reject';
+    targetUid?: string;
+    memberMuteAction?: 'mute' | 'unmute';
   },
 ): Promise<Conversation> {
   const res = await apiFetch<{ conversation: Conversation }>(`/api/conversations/${encodeURIComponent(convId)}`, {
@@ -491,6 +547,12 @@ export async function updateConversationApi(
     body: JSON.stringify(patch),
   });
   return res.conversation;
+}
+
+export async function deleteGroupConversationApi(convId: string): Promise<void> {
+  await apiFetch(`/api/conversations/${encodeURIComponent(convId)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function addGroupMemberApi(convId: string, uid: string): Promise<void> {
@@ -615,7 +677,7 @@ export async function cancelScheduledMessageApi(convId: string, schedId: string)
   );
 }
 
-// --- Statuses & Worldwide Music ---
+// --- Statuses ---
 export async function fetchStatusesApi(): Promise<StatusUpdate[]> {
   const res = await apiFetch<{ statuses: StatusUpdate[] }>('/api/statuses');
   return res.statuses;
@@ -628,11 +690,6 @@ export async function postStatusApi(payload: {
   mediaUrl?: string;
   caption?: string;
   filter?: string;
-  musicTrack?: string;
-  musicArtist?: string;
-  musicArtwork?: string;
-  musicPreviewUrl?: string;
-  musicSourceUrl?: string;
   textOverlay?: StatusUpdate['textOverlay'];
   stickerOverlay?: { imageUrl: string; name: string };
   textStyle?: 'sans' | 'serif' | 'mono';
@@ -658,34 +715,6 @@ export async function viewStatusApi(statusId: string, reaction?: string): Promis
 
 export async function deleteStatusApi(statusId: string): Promise<void> {
   await apiFetch(`/api/statuses/${encodeURIComponent(statusId)}`, { method: 'DELETE' });
-}
-
-export async function searchWorldwideMusicApi(params: {
-  q?: string;
-  country?: string;
-  era?: 'all' | 'latest' | 'classic';
-}): Promise<{ country: string; tracks: WorldwideMusicTrack[] }> {
-  const qs = new URLSearchParams();
-  if (params.q) qs.set('q', params.q);
-  if (params.country) qs.set('country', params.country);
-  if (params.era) qs.set('era', params.era);
-  return apiFetch(`/api/music/search?${qs.toString()}`);
-}
-
-export async function resolveMusicLinkApi(url: string): Promise<WorldwideMusicTrack> {
-  const res = await apiFetch<{ track: WorldwideMusicTrack }>('/api/music/resolve-link', {
-    method: 'POST',
-    body: JSON.stringify({ url }),
-  });
-  return res.track;
-}
-
-export async function fetchLiveMusicFeedApi(): Promise<LiveMusicFeed> {
-  return apiFetch<LiveMusicFeed>('/api/music/live-feed');
-}
-
-export async function refreshLiveMusicFeedApi(): Promise<LiveMusicFeed> {
-  return apiFetch<LiveMusicFeed>('/api/music/live-feed/refresh', { method: 'POST' });
 }
 
 // --- Calls ---
