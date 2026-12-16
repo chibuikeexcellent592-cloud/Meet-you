@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ImagePlus, Loader2, Palette, Sparkles, Sticker as StickerIcon, X } from 'lucide-react';
+import { Check, Film, ImagePlus, Loader2, Palette, Sparkles, Sticker as StickerIcon, Video, X } from 'lucide-react';
 import { createStickerApi } from '../lib/apiClient';
 import { uploadMediaFile } from '../lib/media';
 import type { StickerItem } from '../types/meetyou';
@@ -14,7 +14,7 @@ type StickerShape = 'circle' | 'rounded' | 'starburst' | 'pill';
 const STICKER_EMOJIS = [
   '😎', '🔥', '💙', '😂', '🥳', '✨', '💯', '👑',
   '🫡', '🤝', '🎉', '🫶', '🚀', '⚡', '🌈', '💎',
-  '🥹', '😇', '🤩', '🫶', '🙌', '💥', '🌟', '🎵',
+  '🥹', '😇', '🤩', '🙌', '💥', '🌟', '🎵', '💫',
 ];
 
 const BG_SWATCHES = [
@@ -30,7 +30,7 @@ const BG_SWATCHES = [
 ];
 
 export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClose, onCreated }) => {
-  const [mode, setMode] = useState<'studio' | 'photo'>('studio');
+  const [mode, setMode] = useState<'studio' | 'photo' | 'video'>('studio');
   const [name, setName] = useState('');
   const [packName, setPackName] = useState('My Stickers');
   const [isPublic, setIsPublic] = useState(true);
@@ -47,11 +47,23 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
   const [photoFileName, setPhotoFileName] = useState('');
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Video sticker controls
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+    };
+  }, [videoPreviewUrl]);
+
   const drawStickerCanvas = () => {
+    if (mode === 'video') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -76,7 +88,6 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
         const h = w * 0.68;
         ctx.roundRect(inset, (size - h) / 2, w, h, h / 2);
       } else {
-        // Starburst badge
         const spikes = 16;
         const outerR = r;
         const innerR = r * 0.86;
@@ -123,7 +134,6 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
       return;
     }
 
-    // Studio Vector Mode
     if (bgColor !== 'transparent') {
       if (whiteBorder) {
         drawShapePath(20);
@@ -134,7 +144,6 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
       ctx.fillStyle = bgColor;
       ctx.fill();
 
-      // Subtle glossy highlight
       ctx.save();
       drawShapePath(whiteBorder ? 38 : 24);
       ctx.clip();
@@ -146,7 +155,6 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
       ctx.restore();
     }
 
-    // Center Emoji
     const hasCaption = Boolean(caption.trim());
     ctx.save();
     ctx.textAlign = 'center';
@@ -155,7 +163,6 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
     ctx.fillText(emoji || '😎', size / 2, hasCaption ? size * 0.43 : size * 0.52);
     ctx.restore();
 
-    // Caption Banner
     if (hasCaption) {
       ctx.save();
       const text = caption.trim().slice(0, 18).toUpperCase();
@@ -193,8 +200,48 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
     img.src = url;
   };
 
+  const handleSelectVideo = (file: File) => {
+    setError(null);
+    if (file.size > 20 * 1024 * 1024) {
+      setError('Please pick a short video clip under 20 MB for video stickers.');
+      return;
+    }
+    if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+    const url = URL.createObjectURL(file);
+    setVideoFile(file);
+    setVideoPreviewUrl(url);
+    const baseName = file.name.replace(/\.[^.]+$/, '');
+    if (!name.trim()) setName(baseName.slice(0, 24));
+    setPackName('Video Stickers');
+  };
+
   const handleSaveSticker = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (mode === 'video') {
+      if (!videoFile) {
+        setError('Please choose a video clip to turn into a video sticker.');
+        return;
+      }
+      setSaving(true);
+      setError(null);
+      try {
+        const cleanTitle = (name.trim() || videoFile.name.replace(/\.[^.]+$/, '') || 'Video Sticker').slice(0, 32);
+        const uploaded = await uploadMediaFile(videoFile, videoFile.name);
+        const created = await createStickerApi({
+          name: cleanTitle,
+          packName: packName.trim() || 'Video Stickers',
+          imageUrl: uploaded.mediaUrl,
+          isPublic,
+        });
+        onCreated(created);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to save video sticker.');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     if (mode === 'photo' && !photoImg) {
       setError('Please select a photo first, or switch to Design Studio.');
       return;
@@ -243,44 +290,58 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
                 Sticker Creator Studio
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Design a custom vector sticker or convert any photo into a die-cut chat sticker.
+                Design a sticker or turn any photo or video clip into a looping chat sticker.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-10 h-10 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500"
+            className="w-10 h-10 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-300"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Mode Switcher */}
-        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A]">
+        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A]">
           <button
             type="button"
             onClick={() => setMode('studio')}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+            className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
               mode === 'studio'
                 ? 'bg-white dark:bg-[#102A43] text-[#102A43] dark:text-white shadow-xs'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Design Studio</span>
+            <span>Studio</span>
           </button>
           <button
             type="button"
             onClick={() => setMode('photo')}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+            className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
               mode === 'photo'
                 ? 'bg-white dark:bg-[#102A43] text-[#102A43] dark:text-white shadow-xs'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <ImagePlus className="w-3.5 h-3.5" />
-            <span>Photo to Sticker</span>
+            <span>Photo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('video');
+              setPackName('Video Stickers');
+            }}
+            className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+              mode === 'video'
+                ? 'bg-white dark:bg-[#102A43] text-[#102A43] dark:text-white shadow-xs'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5" />
+            <span>Video</span>
           </button>
         </div>
 
@@ -291,10 +352,9 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
         )}
 
         <form onSubmit={handleSaveSticker} className="grid md:grid-cols-[220px_1fr] gap-6 items-start">
-          {/* Live Canvas Preview */}
           <div className="flex flex-col items-center gap-3">
             <div
-              className="w-48 h-48 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-center p-2"
+              className="w-48 h-48 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-center p-2 overflow-hidden"
               style={{
                 backgroundImage:
                   'linear-gradient(45deg, rgba(148,163,184,0.14) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.14) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.14) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.14) 75%)',
@@ -302,7 +362,25 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
                 backgroundPosition: '0 0, 0 9px, 9px -9px, -9px 0',
               }}
             >
-              <canvas ref={canvasRef} width={512} height={512} className="w-44 h-44 object-contain" />
+              {mode === 'video' ? (
+                videoPreviewUrl ? (
+                  <video
+                    src={videoPreviewUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="w-44 h-44 object-cover rounded-2xl"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center gap-2 text-slate-400 text-xs text-center px-3">
+                    <Video className="w-8 h-8" />
+                    <span>Pick a video clip to turn into a sticker</span>
+                  </div>
+                )
+              ) : (
+                <canvas ref={canvasRef} width={512} height={512} className="w-44 h-44 object-contain" />
+              )}
             </div>
 
             {mode === 'photo' && (
@@ -328,48 +406,73 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
               </>
             )}
 
-            <label className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs font-medium cursor-pointer">
-              <span>White Sticker Border</span>
-              <input
-                type="checkbox"
-                checked={whiteBorder}
-                onChange={(e) => setWhiteBorder(e.target.checked)}
-                className="w-4 h-4 accent-[#0284C7]"
-              />
-            </label>
+            {mode === 'video' && (
+              <>
+                <input
+                  ref={videoInputRef}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime,video/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleSelectVideo(f);
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => videoInputRef.current?.click()}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Film className="w-4 h-4" />
+                  <span>{videoFile ? 'Change Video Clip' : 'Choose Video Clip'}</span>
+                </button>
+              </>
+            )}
+
+            {mode !== 'video' && (
+              <label className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs font-medium cursor-pointer text-[#102A43] dark:text-slate-200">
+                <span>White Sticker Border</span>
+                <input
+                  type="checkbox"
+                  checked={whiteBorder}
+                  onChange={(e) => setWhiteBorder(e.target.checked)}
+                  className="w-4 h-4 accent-[#0284C7]"
+                />
+              </label>
+            )}
           </div>
 
-          {/* Controls */}
           <div className="space-y-4">
-            {/* Shape Selector */}
-            <div>
-              <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
-                Cutout Shape
-              </label>
-              <div className="grid grid-cols-4 gap-2">
-                {(
-                  [
-                    { id: 'circle', label: 'Circle' },
-                    { id: 'rounded', label: 'Square' },
-                    { id: 'starburst', label: 'Burst' },
-                    { id: 'pill', label: 'Badge' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setShape(item.id)}
-                    className={`min-h-[38px] rounded-xl text-xs font-semibold border transition-colors ${
-                      shape === item.id
-                        ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] border-transparent'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+            {mode !== 'video' && (
+              <div>
+                <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                  Cutout Shape
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'circle', label: 'Circle' },
+                      { id: 'rounded', label: 'Square' },
+                      { id: 'starburst', label: 'Burst' },
+                      { id: 'pill', label: 'Badge' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setShape(item.id)}
+                      className={`min-h-[38px] rounded-xl text-xs font-semibold border transition-colors ${
+                        shape === item.id
+                          ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] border-transparent'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             {mode === 'studio' && (
               <>
@@ -430,19 +533,21 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
               </>
             )}
 
-            <div>
-              <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
-                Sticker Caption Text (optional)
-              </label>
-              <input
-                type="text"
-                maxLength={18}
-                value={caption}
-                onChange={(e) => setCaption(e.target.value)}
-                placeholder="e.g. GOOD VIBES"
-                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm"
-              />
-            </div>
+            {mode !== 'video' && (
+              <div>
+                <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1.5">
+                  Sticker Caption Text (optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={18}
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                  placeholder="e.g. GOOD VIBES"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm text-[#102A43] dark:text-white"
+                />
+              </div>
+            )}
 
             <div className="grid sm:grid-cols-2 gap-3">
               <div>
@@ -454,8 +559,8 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
                   maxLength={32}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="My Sticker"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm"
+                  placeholder={mode === 'video' ? 'Funny Video Sticker' : 'My Sticker'}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm text-[#102A43] dark:text-white"
                 />
               </div>
               <div>
@@ -468,12 +573,12 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
                   value={packName}
                   onChange={(e) => setPackName(e.target.value)}
                   placeholder="My Stickers"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm text-[#102A43] dark:text-white"
                 />
               </div>
             </div>
 
-            <label className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs font-medium cursor-pointer">
+            <label className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs font-medium cursor-pointer text-[#102A43] dark:text-slate-200">
               <span>Share sticker with community pack</span>
               <input
                 type="checkbox"
@@ -487,7 +592,7 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
               >
                 Cancel
               </button>

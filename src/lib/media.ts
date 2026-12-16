@@ -72,3 +72,10 @@ export function formatDuration(seconds?: number): string {
   const secs = total % 60;
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
+
+export function isVideoUrl(url?: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (/^data:video\//i.test(trimmed)) return true;
+  return /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i.test(trimmed);
+}

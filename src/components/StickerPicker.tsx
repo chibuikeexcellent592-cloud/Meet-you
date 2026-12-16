@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isVideoUrl } from '../lib/media';
 import type { StickerItem, UserProfile } from '../types/meetyou';
 
 interface StickerPickerProps {
@@ -59,7 +60,7 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
   const [recentIds, setRecentIds] = useState<string[]>(readRecentIds);
 
   const categoryTabs = useMemo(() => {
-    const base = ['All', 'Animated GIF', 'Hi', 'Haha', 'Love', 'Sad', 'Wow', 'My Stickers'];
+    const base = ['All', 'Video Stickers', 'Hi', 'Haha', 'Love', 'Sad', 'Wow', 'My Stickers'];
     const extras = Array.from(
       new Set(stickers.map((s) => s.packName).filter((p) => Boolean(p) && !base.includes(p))),
     );
@@ -74,11 +75,11 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
       list = recentIds.map((id) => map.get(id)).filter((x): x is StickerItem => Boolean(x));
     } else if (packFilter === 'My Stickers') {
       list = stickers.filter((s) => s.creatorUid === currentUser.uid || s.packName === 'My Stickers');
-    } else if (packFilter === 'Animated GIF') {
+    } else if (packFilter === 'Video Stickers') {
       list = stickers.filter(
         (s) =>
-          (s.packName || '').toLowerCase() === 'animated gif' ||
-          s.imageUrl.toLowerCase().includes('.gif') ||
+          (s.packName || '').toLowerCase() === 'video stickers' ||
+          isVideoUrl(s.imageUrl) ||
           s.imageUrl.includes('<animate'),
       );
     } else if (packFilter !== 'All') {
@@ -109,10 +110,8 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
 
   return (
     <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111B21] px-3 sm:px-4 pt-2 pb-2.5 space-y-2.5 shrink-0">
-      {/* Drag Handle */}
       <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto" />
 
-      {/* Top Row: Segmented Emoji | Stickers + Manage + Close */}
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -165,7 +164,6 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
 
       {tab === 'stickers' ? (
         <>
-          {/* Search Bar + Category Pills matching IMG_7006 */}
           <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
             <div className="relative shrink-0 w-28 sm:w-36">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -194,7 +192,6 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
             ))}
           </div>
 
-          {/* Sticker Grid with "Create sticker" as tile #1 */}
           <div className="grid grid-cols-5 sm:grid-cols-6 gap-2 max-h-52 overflow-y-auto pr-0.5">
             <button
               type="button"
@@ -210,9 +207,10 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
             {visibleStickers.map((stk) => {
               const canDelete =
                 !stk.isBuiltIn && (stk.creatorUid === currentUser.uid || currentUser.role !== 'user');
-              const isAnimatedGif =
-                (stk.packName || '').toLowerCase() === 'animated gif' ||
-                stk.imageUrl.toLowerCase().includes('.gif') ||
+              const isVideoFile = isVideoUrl(stk.imageUrl);
+              const isVideoPack =
+                isVideoFile ||
+                (stk.packName || '').toLowerCase() === 'video stickers' ||
                 stk.imageUrl.includes('<animate');
               return (
                 <div key={stk.id} className="relative group">
@@ -220,16 +218,27 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                     type="button"
                     onClick={() => handlePickSticker(stk)}
                     title={stk.name}
-                    className="w-full aspect-square rounded-2xl p-1.5 bg-[#F4F6F8]/60 dark:bg-[#1A252D] hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] transition-colors flex items-center justify-center relative"
+                    className="w-full aspect-square rounded-2xl p-1.5 bg-[#F4F6F8]/60 dark:bg-[#1A252D] hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] transition-colors flex items-center justify-center relative overflow-hidden"
                   >
-                    <img
-                      src={stk.imageUrl}
-                      alt={stk.name}
-                      className="w-full h-full object-contain drop-shadow-xs"
-                    />
-                    {isAnimatedGif && (
+                    {isVideoFile ? (
+                      <video
+                        src={stk.imageUrl}
+                        autoPlay
+                        loop
+                        muted
+                        playsInline
+                        className="w-full h-full object-contain rounded-lg pointer-events-none"
+                      />
+                    ) : (
+                      <img
+                        src={stk.imageUrl}
+                        alt={stk.name}
+                        className="w-full h-full object-contain drop-shadow-xs"
+                      />
+                    )}
+                    {isVideoPack && (
                       <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/65 text-[9px] font-bold text-white leading-tight">
-                        GIF
+                        VID
                       </span>
                     )}
                   </button>
@@ -253,7 +262,6 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
             })}
           </div>
 
-          {/* Bottom Pack Icon Strip matching IMG_7006 */}
           <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-slate-100 dark:border-slate-800 overflow-x-auto">
             <div className="flex items-center gap-1.5">
               <button
@@ -282,10 +290,10 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setPackFilter('Animated GIF')}
-                title="Animated GIF Stickers"
+                onClick={() => setPackFilter('Video Stickers')}
+                title="Video Stickers"
                 className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                  packFilter === 'Animated GIF'
+                  packFilter === 'Video Stickers'
                     ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
                     : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
                 }`}

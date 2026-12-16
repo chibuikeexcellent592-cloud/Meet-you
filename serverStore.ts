@@ -111,35 +111,65 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   accentColor: '#0284C7',
   primarySkyColor: '#87CEEB',
   navLabels: {
-    updates: 'Groups',
+    updates: 'Contacts',
     calls: 'Calls',
     chats: 'Chats',
     settings: 'Settings',
   },
-  heroTitle: 'Private messaging engineered for clarity.',
-  heroSubtitle: 'Connect with your free 10-digit Private Number—no mobile number or email required.',
+  heroTitle: 'Private messaging built for everyone.',
+  heroSubtitle: 'Connect using your personal 10-digit MEET YOU Number with fast chats, groups, and HD calls.',
   welcomeBullets: [
-    "Get your free 10-digit Private Number. MEET YOU doesn't take your mobile number or email.",
-    'Your Contacts, Text Messages, Images, Videos, and Files stay private and encrypted.',
-    'Your Chats & HD Calls are fully End-to-End encrypted.',
+    'Get your own 10-digit MEET YOU Number instantly when you create your account.',
+    'Share messages, photos, videos, voice notes, stickers, and files cleanly with contacts and groups.',
+    'Enjoy fast voice and video calls built to stay connected on both new and older devices.',
   ],
   termsText: [
-    'MEET YOU Terms of Use (Effective 2026)',
-    '1. 10-Digit Private Number Identity: Your MEET YOU account is anchored to an automatically assigned 10-digit Private Number and your chosen display name. You are responsible for safeguarding your account password, optional 2-step verification PIN, and 4-digit Locked Chats vault code.',
-    '2. Permanent Account Persistence: Every registered MEET YOU account and its associated profile settings remain saved permanently on the platform across sessions and server restarts. Accounts are never automatically purged; only an authorized Administrator or the Platform Founder may suspend, edit, delete, or wipe accounts.',
-    '3. End-to-End Encryption & Vault Security: Direct 1-to-1 chats support device-level ECDH P-256 + AES-GCM-256 encryption. You acknowledge that locking a chat moves it exclusively into your private 4-digit PIN vault and that losing device keys or passwords without recovery setup may limit local decryption of older ciphertexts.',
-    '4. Status Media, Stickers & Worldwide Music: You retain ownership of photos, videos, text overlays, and custom stickers you upload, while granting MEET YOU a limited technical license to stream and deliver them to your permitted audience. Status updates automatically expire after 24 hours unless removed earlier.',
-    '5. Acceptable Use & Safety: Do not use MEET YOU for spam, harassment, impersonation, malware, or unlawful distribution. Administrators and the Founder may investigate user reports, pause features, or remove violating content and accounts.',
+    'MEET YOU Terms of Use',
+    '1. Your Account: When you create a MEET YOU account, you receive a personal 10-digit MEET YOU Number that friends and teammates can use to reach you. Please keep your password, passcode lock, and two-step verification code private.',
+    '2. Respectful Conduct: Please use MEET YOU responsibly. Harassment, impersonation, spam, illegal content, and abusive behavior are not allowed and may result in account suspension or removal.',
+    '3. Your Content: You keep ownership of the photos, videos, voice notes, documents, and custom stickers you share on MEET YOU. Only share content you have permission to send.',
+    '4. Official Updates & Groups: Official announcements come exclusively from the verified MEET YOU account. Group admins manage participation rules and membership within their groups.',
+    '5. Service Availability: We may update features, apply safety limits, or pause service temporarily for maintenance to keep MEET YOU reliable for everyone.',
   ].join('\n\n'),
   privacyText: [
-    'MEET YOU Privacy Policy (Zero-Phone / Zero-Email Architecture)',
-    '1. Minimal Identity Collection: Standard registration requires only your display name and an optional password—MEET YOU never asks for your mobile phone number or email address to register or chat.',
-    '2. Strict Number-Only Discovery: Other members cannot browse a public directory or receive unsolicited contact suggestions; they can initiate a new chat only by entering or pasting your exact 10-digit Private Number or opening your direct invite link.',
-    '3. Granular Privacy Controls: Under Settings -> Privacy, you control who can see your Last Seen & Online status, Profile Photo, About bio, Status updates, and Read Receipts, and you can enable Disappearing Message Timers or lock individual conversations behind a 4-digit code.',
-    '4. Encryption & Media Handling: Uploaded status videos, images, voice notes, and attachments are stored strictly for authenticated delivery and HTTP range streaming. Status stories auto-expire after 24 hours; custom stickers remain in your chosen library.',
-    '5. Worldwide Music Discovery: Location-aware music browsing uses only your chosen region/country selector to query public track previews and never shares your exact GPS coordinates or identity with third-party catalogs.',
-    '6. Permanent Storage & Founder Governance: Registered accounts and chat history remain persistently stored until deleted by an Administrator or the Platform Founder.',
+    'MEET YOU Privacy Policy',
+    '1. Information We Collect: To create your account, we collect your chosen display name, optional password, and any profile photo or bio you decide to add.',
+    '2. Connecting with People: Your 10-digit MEET YOU Number and QR code allow people you choose to add you as a contact, start a chat, or invite you to a group.',
+    '3. Your Privacy Controls: Inside Settings > Privacy, you decide who can view your last seen, online status, profile photo, about bio, and read receipts, and you can block unwanted contacts anytime.',
+    '4. Messaging & Media: Messages, media attachments, stickers, and voice notes are delivered so you and your recipients can view them seamlessly across your active sessions.',
+    '5. Safety & Support: Reports and suspension appeals are reviewed carefully to keep the community safe and assist users when an account needs attention.',
   ].join('\n\n'),
+  faqItems: [
+    {
+      id: 'faq_number',
+      question: 'How do people find and add me on MEET YOU?',
+      answer: 'Every account comes with a unique 10-digit MEET YOU Number and personal QR code. Share your number or let a friend scan your QR code inside Settings or New Chat > Add Contact.',
+    },
+    {
+      id: 'faq_groups',
+      question: 'How do I create or join a group?',
+      answer: 'Tap the + button on the Chats screen and select Create Group or Join Group with an invite link or code.',
+    },
+    {
+      id: 'faq_stickers',
+      question: 'How can I turn my photos or videos into stickers?',
+      answer: 'Open the sticker tray in any chat, tap Create Sticker, and choose either Photo Cutout or Video to Sticker.',
+    },
+    {
+      id: 'faq_calls',
+      question: 'Why are voice and video calls designed for slow connections?',
+      answer: 'Calls automatically adapt video quality for lower-bandwidth networks and you can toggle Data Saver anytime during a call.',
+    },
+    {
+      id: 'faq_official',
+      question: 'How do I recognize the official MEET YOU account?',
+      answer: 'Official messages always display the verified badge next to MEET YOU and appear right in your Chats list.',
+    },
+  ],
+  customFeatures: [],
+  officialBannerLink: 'https://meetyou.app',
+  officialWelcomeTitle: 'Hi! Welcome to this official MEET YOU chat.',
+  officialWelcomeBody: 'This is where you can get tips, see announcements, and hear about the newest features straight from us.\n\nOfficial chats from MEET YOU always carry a verified badge, and we will never ask for your password or passcode.',
   footerText: 'MEET YOU Private Communication Platform',
   customBannerText: '',
   maintenanceMode: false,
@@ -147,7 +177,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   allowRegistrations: true,
   allowGroupCreation: true,
   allowCalls: true,
-  allowStatusPosting: true,
+  allowStatusPosting: false,
   allowMediaUploads: true,
   allowStickers: true,
   allowOfficialUserMessages: true,
@@ -202,7 +232,7 @@ function animatedSvgStickerUrl(
       </circle>
       <text x="110" y="122" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="30" fill="${accent}">${title}</text>
       <rect x="74" y="144" width="72" height="18" rx="9" fill="${accent}" opacity="0.18"/>
-      <text x="110" y="157" text-anchor="middle" font-family="JetBrains Mono, monospace" font-weight="700" font-size="11" fill="${accent}">GIF</text>
+      <text x="110" y="157" text-anchor="middle" font-family="JetBrains Mono, monospace" font-weight="700" font-size="11" fill="${accent}">VID</text>
     </g>
   </svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
@@ -256,7 +286,7 @@ export function buildDefaultStickers(): Record<string, StickerItem> {
     map[a.id] = {
       id: a.id,
       name: a.name,
-      packName: 'Animated GIF',
+      packName: 'Video Stickers',
       imageUrl: animatedSvgStickerUrl(a.bg, a.border, a.text, a.accent, a.motion),
       creatorUid: 'system',
       creatorName: 'MEET YOU',
@@ -313,7 +343,9 @@ class MeetYouStore {
       if (
         !merged.termsText ||
         merged.termsText.startsWith('MEET YOU Terms of Use: Respect other members') ||
-        merged.termsText.trim().length < 260
+        merged.termsText.includes('Permanent Account Persistence') ||
+        merged.termsText.includes('ECDH P-256') ||
+        merged.termsText.trim().length < 220
       ) {
         merged.termsText = DEFAULT_SITE_CONFIG.termsText;
         migrated = true;
@@ -321,20 +353,30 @@ class MeetYouStore {
       if (
         !merged.privacyText ||
         merged.privacyText.startsWith('MEET YOU Privacy Policy: Standard registration') ||
-        merged.privacyText.trim().length < 260
+        merged.privacyText.includes('Zero-Phone / Zero-Email Architecture') ||
+        merged.privacyText.includes('Permanent Storage & Founder Governance') ||
+        merged.privacyText.trim().length < 220
       ) {
         merged.privacyText = DEFAULT_SITE_CONFIG.privacyText;
+        migrated = true;
+      }
+      if (!Array.isArray(merged.faqItems) || merged.faqItems.length === 0) {
+        merged.faqItems = DEFAULT_SITE_CONFIG.faqItems;
+        migrated = true;
+      }
+      if (!Array.isArray(merged.customFeatures)) {
+        merged.customFeatures = [];
         migrated = true;
       }
       if (!merged.maxUploadMb || merged.maxUploadMb === 25) {
         merged.maxUploadMb = 100;
         migrated = true;
       }
-      if (!merged.navLabels || merged.navLabels.updates === 'Updates') {
+      if (!merged.navLabels || merged.navLabels.updates === 'Updates' || merged.navLabels.updates === 'Groups') {
         merged.navLabels = {
           ...(DEFAULT_SITE_CONFIG.navLabels!),
           ...(merged.navLabels || {}),
-          updates: 'Groups',
+          updates: 'Contacts',
         };
         migrated = true;
       }
@@ -346,13 +388,25 @@ class MeetYouStore {
       const raw = fs.readFileSync(filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<StoreSchema>;
       const base = createInitialStore();
-      const { config, migrated } = migrateSiteConfig(parsed.siteConfig);
+      const { config, migrated: cfgMigrated } = migrateSiteConfig(parsed.siteConfig);
+      let migrated = cfgMigrated;
+      const loadedStickers: Record<string, StickerItem> = { ...(parsed.stickers || {}) };
+      for (const st of Object.values(loadedStickers)) {
+        if (st && (st.packName === 'Animated GIF' || st.packName === 'GIF')) {
+          st.packName = 'Video Stickers';
+          migrated = true;
+        }
+        if (st?.imageUrl && st.imageUrl.includes('%3EGIF%3C')) {
+          st.imageUrl = st.imageUrl.replace(/%3EGIF%3C/g, '%3EVID%3C');
+          migrated = true;
+        }
+      }
       return {
         migrated,
         schema: {
           ...base,
           ...parsed,
-          stickers: { ...(parsed.stickers || {}), ...buildDefaultStickers() },
+          stickers: { ...loadedStickers, ...buildDefaultStickers() },
           favourites: parsed.favourites || {},
           scheduledCalls: parsed.scheduledCalls || {},
           scheduledMessages: parsed.scheduledMessages || {},

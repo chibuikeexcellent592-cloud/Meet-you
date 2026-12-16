@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Archive,
   Ban,
   BellOff,
@@ -49,6 +48,7 @@ import {
   getSessionToken,
   logoutAccount,
   lookupUserByNumberApi,
+  prefetchRtcConfig,
   restoreAdminReturnSession,
   restoreSession,
   toggleFavouriteApi,
@@ -64,20 +64,16 @@ import {
   showNativeNotification,
   toneEngine,
 } from './lib/notifications';
+import { loadCachedChats, saveCachedChats } from './lib/offlineCache';
 import { wsClient } from './lib/wsClient';
-import { AdminDashboard } from './components/AdminDashboard';
-import { AuthScreen } from './components/AuthScreen';
+import { AuthScreen, type SuspendedBannerState } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
 import { BrandLogo } from './components/BrandLogo';
 import { CallOverlay, createCallId, type ActiveCallSession } from './components/CallOverlay';
-import { CallsHistoryView } from './components/CallsHistoryView';
 import { ChatPanel } from './components/ChatPanel';
-import { ContactsView } from './components/ContactsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { GroupsView } from './components/GroupsView';
-import { NewChatModal } from './components/NewChatModal';
+import { NewChatModal, type StartChatInitialView } from './components/NewChatModal';
 import { ReportModal } from './components/ReportModal';
-import { SettingsView } from './components/SettingsView';
 import { VerifiedBadge } from './components/VerifiedBadge';
 import {
   formatPrivateNumber,
@@ -91,7 +87,20 @@ import {
   type UserProfile,
 } from './types/meetyou';
 
-type MainNav = 'groups' | 'calls' | 'chats' | 'settings' | 'contacts' | 'admin';
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
+);
+const CallsHistoryView = lazy(() =>
+  import('./components/CallsHistoryView').then((m) => ({ default: m.CallsHistoryView })),
+);
+const ContactsView = lazy(() =>
+  import('./components/ContactsView').then((m) => ({ default: m.ContactsView })),
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
+
+type MainNav = 'calls' | 'chats' | 'settings' | 'contacts' | 'admin';
 
 const FALLBACK_SITE_CONFIG: SiteConfig = {
   appName: 'MEET YOU',
@@ -100,7 +109,7 @@ const FALLBACK_SITE_CONFIG: SiteConfig = {
   accentColor: '#0284C7',
   primarySkyColor: '#87CEEB',
   navLabels: {
-    updates: 'Groups',
+    updates: 'Contacts',
     calls: 'Calls',
     chats: 'Chats',
     settings: 'Settings',
@@ -184,9 +193,16 @@ function MeetYouApp() {
   }>({ convId: '', startX: 0, startY: 0, timer: null, longPressed: false });
 
   const [showNewModal, setShowNewModal] = useState(false);
+  const [newChatInitialView, setNewChatInitialView] = useState<StartChatInitialView>('menu');
+  const [suspendedNotice, setSuspendedNotice] = useState<SuspendedBannerState | null>(null);
   const [openKeypadOnCalls, setOpenKeypadOnCalls] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const [liveBanner, setLiveBanner] = useState<{ title: string; body: string } | null>(null);
+
+  const openStartChat = useCallback((view: StartChatInitialView = 'menu') => {
+    setNewChatInitialView(view);
+    setShowNewModal(true);
+  }, []);
   const [pendingJoinGroupCode, setPendingJoinGroupCode] = useState<string | null>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -264,7 +280,10 @@ function MeetYouApp() {
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.has('invite') || params.has('joinGroup')) {
-        if (params.has('joinGroup')) setNav('groups');
+        if (params.has('joinGroup')) {
+          setNewChatInitialView('join-group');
+          setShowNewModal(true);
+        }
         window.history.replaceState({}, '', window.location.pathname);
       }
     } catch {
@@ -279,26 +298,49 @@ function MeetYouApp() {
         const cfg = await fetchSiteConfig().catch(() => null);
         if (cfg && active) setSiteConfig(cfg);
 
-        const restored = await restoreSession();
+        let restored: Awaited<ReturnType<typeof restoreSession>> = null;
+        try {
+          restored = await restoreSession();
+        } catch (err) {
+          const e = err as Error & { accountStatus?: string; suspensionReason?: string };
+          if ((e.accountStatus === 'suspended' || e.accountStatus === 'banned') && active) {
+            setSuspendedNotice({
+              accountStatus: e.accountStatus,
+              reason: e.suspensionReason || 'Access to this account is currently restricted.',
+            });
+          }
+        }
         if (restored && active) {
-          setSiteConfig(restored.siteConfig);
-          let syncedUser = restored.user;
-          try {
-            const identity = await ensureIdentityKeypair(restored.user.uid);
-            if (syncedUser.e2eePublicKey !== identity.publicKeyString) {
-              syncedUser = await updateMyProfile({ e2eePublicKey: identity.publicKeyString });
+          if ('suspended' in restored) {
+            setSiteConfig(restored.suspended.siteConfig);
+            setSuspendedNotice({
+              accountStatus: restored.suspended.accountStatus,
+              reason: restored.suspended.reason,
+              identifier: restored.suspended.number,
+            });
+          } else {
+            setSiteConfig(restored.siteConfig);
+            let syncedUser = restored.user;
+            try {
+              const identity = await ensureIdentityKeypair(restored.user.uid);
+              if (syncedUser.e2eePublicKey !== identity.publicKeyString) {
+                syncedUser = await updateMyProfile({ e2eePublicKey: identity.publicKeyString });
+              }
+            } catch {
+              // ignore
             }
-          } catch {
-            // ignore
+            const cached = loadCachedChats(syncedUser.uid);
+            if (cached.length > 0) setChats(cached);
+            setProfile(syncedUser);
+            void prefetchRtcConfig();
+            if (syncedUser.themePreference === 'dark' || syncedUser.themePreference === 'light') {
+              setDarkMode(syncedUser.themePreference === 'dark');
+            }
+            if (syncedUser.chatAppearance) {
+              saveChatAppearance(syncedUser.chatAppearance, syncedUser.uid);
+            }
+            void wsClient.connect(restored.token);
           }
-          setProfile(syncedUser);
-          if (syncedUser.themePreference === 'dark' || syncedUser.themePreference === 'light') {
-            setDarkMode(syncedUser.themePreference === 'dark');
-          }
-          if (syncedUser.chatAppearance) {
-            saveChatAppearance(syncedUser.chatAppearance, syncedUser.uid);
-          }
-          void wsClient.connect(restored.token);
         }
       } finally {
         if (active) setBooting(false);
@@ -320,6 +362,7 @@ function MeetYouApp() {
         fetchBlockedUsers(),
       ]);
       setChats(c);
+      saveCachedChats(profile.uid, c);
       setContacts(ct);
       setFavourites(favs);
       setBlockedUsers(blk);
@@ -735,9 +778,13 @@ function MeetYouApp() {
         onToggleDarkMode={handleToggleDarkMode}
         siteConfig={siteConfig}
         pendingInvite={pendingInvite}
+        suspendedNotice={suspendedNotice}
+        onClearSuspendedNotice={() => setSuspendedNotice(null)}
         onAuthenticated={(user, cfg, openAdmin) => {
+          setSuspendedNotice(null);
           setSiteConfig(cfg);
           setProfile(user);
+          void prefetchRtcConfig();
           if (user.themePreference === 'dark' || user.themePreference === 'light') {
             setDarkMode(user.themePreference === 'dark');
           }
@@ -756,35 +803,40 @@ function MeetYouApp() {
 
   if (profile.accountStatus === 'suspended' || profile.accountStatus === 'banned') {
     return (
-      <div className="min-h-app-screen flex items-center justify-center bg-[#F4F6F8] dark:bg-[#0B1929] p-6">
-        <div className="max-w-md w-full bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-4">
-          <AlertTriangle className="w-10 h-10 text-red-500 mx-auto" />
-          <h1 className="font-display text-xl font-bold text-[#102A43] dark:text-white">
-            Account {profile.accountStatus === 'banned' ? 'Banned' : 'Suspended'}
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Access to {siteConfig.appName} messaging and calling has been restricted by administration.
-          </p>
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                await logoutAccount();
-              } catch {
-                // Ensure local session clears even if offline
-              } finally {
-                clearAdminReturnToken();
-                setAdminReturnSession(null);
-                wsClient.disconnect();
-                setProfile(null);
-              }
-            }}
-            className="px-5 py-2.5 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-sm font-semibold"
-          >
-            Sign Out
-          </button>
-        </div>
-      </div>
+      <AuthScreen
+        darkMode={darkMode}
+        onToggleDarkMode={handleToggleDarkMode}
+        siteConfig={siteConfig}
+        pendingInvite={pendingInvite}
+        suspendedNotice={{
+          accountStatus: profile.accountStatus,
+          reason: profile.suspensionReason || 'This account cannot use MEET YOU right now.',
+          identifier: profile.privateNumber,
+        }}
+        onClearSuspendedNotice={async () => {
+          try {
+            await logoutAccount();
+          } catch {
+            // Ensure local session clears even if offline
+          } finally {
+            clearAdminReturnToken();
+            setAdminReturnSession(null);
+            wsClient.disconnect();
+            setProfile(null);
+            setSuspendedNotice(null);
+          }
+        }}
+        onAuthenticated={(user, cfg, openAdmin) => {
+          setSuspendedNotice(null);
+          setSiteConfig(cfg);
+          setProfile(user);
+          if (openAdmin && (user.role === 'founder' || user.role === 'admin')) {
+            setNav('admin');
+          } else {
+            setNav('chats');
+          }
+        }}
+      />
     );
   }
 
@@ -812,16 +864,19 @@ function MeetYouApp() {
   };
 
   const navLabels = siteConfig.navLabels || {
-    updates: 'Groups',
+    updates: 'Contacts',
     calls: 'Calls',
     chats: 'Chats',
     settings: 'Settings',
   };
-  const groupsLabel = navLabels.updates === 'Updates' ? 'Groups' : navLabels.updates || 'Groups';
+  const contactsLabel =
+    navLabels.updates === 'Updates' || navLabels.updates === 'Groups'
+      ? 'Contacts'
+      : navLabels.updates || 'Contacts';
 
-  // Bottom tabs: Groups, Calls, Chats, Settings
+  // Bottom tabs: Contacts, Calls, Chats, Settings
   const mobileTabs: Array<{ id: MainNav; label: string; badge?: number; icon: React.ReactNode }> = [
-    { id: 'groups', label: groupsLabel, icon: <Users className="w-5 h-5" /> },
+    { id: 'contacts', label: contactsLabel, icon: <Contact2 className="w-5 h-5" /> },
     { id: 'calls', label: navLabels.calls || 'Calls', icon: <Phone className="w-5 h-5" /> },
     { id: 'chats', label: navLabels.chats || 'Chats', badge: unreadChatsCount, icon: <MessageSquare className="w-5 h-5" /> },
     { id: 'settings', label: navLabels.settings || 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
@@ -829,9 +884,8 @@ function MeetYouApp() {
 
   const desktopRailItems: Array<{ id: MainNav; label: string; icon: React.ReactNode }> = [
     { id: 'chats', label: navLabels.chats || 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
-    { id: 'groups', label: groupsLabel, icon: <Users className="w-5 h-5" /> },
+    { id: 'contacts', label: contactsLabel, icon: <Contact2 className="w-5 h-5" /> },
     { id: 'calls', label: navLabels.calls || 'Calls', icon: <Phone className="w-5 h-5" /> },
-    { id: 'contacts', label: 'Contacts', icon: <Contact2 className="w-5 h-5" /> },
     { id: 'settings', label: navLabels.settings || 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
   ];
 
@@ -1044,7 +1098,7 @@ function MeetYouApp() {
         {nav === 'chats' && (
           <>
             <aside
-              className={`${
+              className={`relative ${
                 showMobileChatPane ? 'hidden md:flex' : 'flex'
               } w-full md:w-[350px] lg:w-[380px] flex-col bg-white dark:bg-[#0B141A] border-r border-slate-200 dark:border-slate-800 shrink-0 h-full`}
             >
@@ -1165,11 +1219,11 @@ function MeetYouApp() {
                             type="button"
                             onClick={() => {
                               setShowChatsMenu(false);
-                              setNav('groups');
+                              openStartChat('create-group');
                             }}
                             className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43]"
                           >
-                            <Users className="w-4 h-4 text-[#0284C7]" /> Groups & New Group
+                            <Users className="w-4 h-4 text-[#0284C7]" /> Create Group
                           </button>
                           <button
                             type="button"
@@ -1235,8 +1289,8 @@ function MeetYouApp() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setShowNewModal(true)}
-                        title="New Chat"
+                        onClick={() => openStartChat('menu')}
+                        title="Start Chat"
                         className="w-9 h-9 rounded-full bg-[#0284C7] text-white flex items-center justify-center hover:opacity-95"
                       >
                         <Plus className="w-5 h-5" />
@@ -1307,6 +1361,37 @@ function MeetYouApp() {
                       <Plus className="w-3.5 h-3.5" />
                     </button>
                   </div>
+
+                  {(siteConfig.customFeatures || []).filter((f) => f.enabled && f.placement === 'chats_banner').map((feat) => (
+                    <div
+                      key={feat.id}
+                      className="p-3 rounded-2xl bg-[#EAF7FC] dark:bg-[#16324F] border border-[#0284C7]/25 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#102A43] dark:text-white truncate">
+                          {feat.badge && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#0284C7] text-white text-[9px] uppercase">
+                              {feat.badge}
+                            </span>
+                          )}
+                          <span className="truncate">{feat.title}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2 mt-0.5">
+                          {feat.description}
+                        </p>
+                      </div>
+                      {feat.ctaLabel && feat.ctaUrl && /^(https?:\/\/|\/)/i.test(feat.ctaUrl) && (
+                        <a
+                          href={feat.ctaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 rounded-xl bg-[#0284C7] text-white text-[11px] font-semibold shrink-0"
+                        >
+                          {feat.ctaLabel}
+                        </a>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -1381,7 +1466,7 @@ function MeetYouApp() {
                         </p>
                         <button
                           type="button"
-                          onClick={() => setShowNewModal(true)}
+                          onClick={() => openStartChat('menu')}
                           className="px-4 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold"
                         >
                           Start a New Chat
@@ -1600,6 +1685,15 @@ function MeetYouApp() {
                   })
                 )}
               </div>
+              <button
+                type="button"
+                onClick={() => openStartChat('menu')}
+                title="Start Chat"
+                aria-label="Start Chat"
+                className="absolute right-4 bottom-20 md:bottom-5 z-20 w-13 h-13 rounded-2xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] shadow-lg flex items-center justify-center hover:scale-105 transition-transform"
+              >
+                <Plus className="w-6 h-6" />
+              </button>
             </aside>
 
             <main className={`${showMobileChatPane ? 'flex' : 'hidden md:flex'} flex-1 h-full min-w-0`}>
@@ -1655,7 +1749,7 @@ function MeetYouApp() {
                     <div className="flex items-center justify-center pt-2">
                       <button
                         type="button"
-                        onClick={() => setShowNewModal(true)}
+                        onClick={() => openStartChat('menu')}
                         className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold"
                       >
                         Start New Chat
@@ -1668,104 +1762,124 @@ function MeetYouApp() {
           </>
         )}
 
-        {nav === 'groups' && (
-          <GroupsView
-            currentUser={profile}
-            chats={chats}
-            contacts={contacts}
-            allowGroupCreation={siteConfig.allowGroupCreation !== false}
-            pendingJoinCode={pendingJoinGroupCode}
-            onConsumedPendingJoinCode={() => setPendingJoinGroupCode(null)}
-            onOpenGroupChat={(convId) => {
-              setSelectedConvId(convId);
-              setNav('chats');
-              void refreshWorkspaceData();
-            }}
-            onDataChanged={() => void refreshWorkspaceData()}
-          />
-        )}
-
         {nav === 'calls' && (
-          <CallsHistoryView
-            currentUser={profile}
-            contacts={contacts}
-            favourites={favourites}
-            initialShowKeypad={openKeypadOnCalls}
-            onConsumeInitialKeypad={() => setOpenKeypadOnCalls(false)}
-            onStartCall={startCall}
-            onDataChanged={() => void refreshWorkspaceData()}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-white dark:bg-[#0B141A]">
+                <div className="w-7 h-7 rounded-full border-2 border-[#0284C7] border-t-transparent animate-spin" />
+              </div>
+            }
+          >
+            <CallsHistoryView
+              currentUser={profile}
+              contacts={contacts}
+              favourites={favourites}
+              initialShowKeypad={openKeypadOnCalls}
+              onConsumeInitialKeypad={() => setOpenKeypadOnCalls(false)}
+              onStartCall={startCall}
+              onDataChanged={() => void refreshWorkspaceData()}
+            />
+          </Suspense>
         )}
 
         {nav === 'contacts' && (
-          <ContactsView
-            currentUser={profile}
-            contacts={contacts}
-            favourites={favourites}
-            onlineUids={onlineUids}
-            onOpenChat={(convId) => {
-              setSelectedConvId(convId);
-              setNav('chats');
-            }}
-            onStartCall={startCall}
-            onOpenKeypad={() => {
-              setOpenKeypadOnCalls(true);
-              setNav('calls');
-            }}
-            onDataChanged={() => void refreshWorkspaceData()}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-white dark:bg-[#0B141A]">
+                <div className="w-7 h-7 rounded-full border-2 border-[#0284C7] border-t-transparent animate-spin" />
+              </div>
+            }
+          >
+            <ContactsView
+              currentUser={profile}
+              contacts={contacts}
+              favourites={favourites}
+              onlineUids={onlineUids}
+              onOpenChat={(convId) => {
+                setSelectedConvId(convId);
+                setNav('chats');
+              }}
+              onStartCall={startCall}
+              onOpenKeypad={() => {
+                setOpenKeypadOnCalls(true);
+                setNav('calls');
+              }}
+              onDataChanged={() => void refreshWorkspaceData()}
+            />
+          </Suspense>
         )}
 
         {nav === 'settings' && (
-          <SettingsView
-            currentUser={profile}
-            siteConfig={siteConfig}
-            contacts={contacts}
-            favourites={favourites}
-            darkMode={darkMode}
-            initialOpenStorage={openStorageInSettings}
-            onConsumedInitialStorage={() => setOpenStorageInSettings(false)}
-            initialOpenAppearance={openAppearanceInSettings}
-            onConsumedInitialAppearance={() => setOpenAppearanceInSettings(false)}
-            onToggleDarkMode={handleToggleDarkMode}
-            onProfileUpdated={setProfile}
-            onOpenContacts={() => setNav('contacts')}
-            onOpenCalls={() => setNav('calls')}
-            onOpenAdmin={hasAdminAccess ? () => setNav('admin') : undefined}
-            onOpenChat={(convId) => {
-              setSelectedConvId(convId);
-              setNav('chats');
-            }}
-            onLoggedOut={() => {
-              clearAdminReturnToken();
-              setAdminReturnSession(null);
-              wsClient.disconnect();
-              setProfile(null);
-              setSelectedConvId('');
-              setChats([]);
-            }}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-white dark:bg-[#0B141A]">
+                <div className="w-7 h-7 rounded-full border-2 border-[#0284C7] border-t-transparent animate-spin" />
+              </div>
+            }
+          >
+            <SettingsView
+              currentUser={profile}
+              siteConfig={siteConfig}
+              contacts={contacts}
+              favourites={favourites}
+              darkMode={darkMode}
+              initialOpenStorage={openStorageInSettings}
+              onConsumedInitialStorage={() => setOpenStorageInSettings(false)}
+              initialOpenAppearance={openAppearanceInSettings}
+              onConsumedInitialAppearance={() => setOpenAppearanceInSettings(false)}
+              onToggleDarkMode={handleToggleDarkMode}
+              onProfileUpdated={setProfile}
+              onOpenContacts={() => setNav('contacts')}
+              onOpenCalls={() => setNav('calls')}
+              onOpenAdmin={hasAdminAccess ? () => setNav('admin') : undefined}
+              onOpenChat={(convId) => {
+                setSelectedConvId(convId);
+                setNav('chats');
+              }}
+              onLoggedOut={() => {
+                clearAdminReturnToken();
+                setAdminReturnSession(null);
+                wsClient.disconnect();
+                setProfile(null);
+                setSelectedConvId('');
+                setChats([]);
+              }}
+            />
+          </Suspense>
         )}
 
         {nav === 'admin' && hasAdminAccess && (
-          <AdminDashboard
-            currentUser={profile}
-            siteConfig={siteConfig}
-            onSiteConfigUpdated={setSiteConfig}
-            onUserUpdated={(updated) => {
-              if (updated.uid === profile.uid) setProfile(updated);
-              void refreshWorkspaceData();
-            }}
-            onImpersonated={(impersonatedUser, cfg) => {
-              setSiteConfig(cfg);
-              setProfile(impersonatedUser);
-              setSelectedConvId('');
-              setAdminReturnSession(getAdminReturnSession());
-              wsClient.disconnect();
-              void wsClient.connect(getSessionToken() || undefined);
-              setNav('chats');
-            }}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-[#F4F6F8] dark:bg-[#0B141A]">
+                <div className="w-7 h-7 rounded-full border-2 border-[#0284C7] border-t-transparent animate-spin" />
+              </div>
+            }
+          >
+            <AdminDashboard
+              currentUser={profile}
+              siteConfig={siteConfig}
+              onSiteConfigUpdated={setSiteConfig}
+              onUserUpdated={(updated) => {
+                if (updated.uid === profile.uid) setProfile(updated);
+                void refreshWorkspaceData();
+              }}
+              onImpersonated={(impersonatedUser, cfg) => {
+                setSiteConfig(cfg);
+                setProfile(impersonatedUser);
+                setSelectedConvId('');
+                setAdminReturnSession(getAdminReturnSession());
+                wsClient.disconnect();
+                void wsClient.connect(getSessionToken() || undefined);
+                setNav('chats');
+              }}
+              onOpenConversation={(convId) => {
+                setSelectedConvId(convId);
+                setNav('chats');
+                void refreshWorkspaceData();
+              }}
+            />
+          </Suspense>
         )}
       </div>
 
@@ -2233,8 +2347,8 @@ function MeetYouApp() {
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-xs bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-3xl p-6 space-y-4 text-center shadow-2xl"
           >
-            <div className="w-12 h-12 mx-auto rounded-full bg-[#EAF7FC] dark:bg-[#16324F] flex items-center justify-center text-[#0284C7] dark:text-[#87CEEB]">
-              <Lock className="w-5 h-5" />
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#0284C7]/15 dark:bg-[#0C5E7B]/40 border border-[#0284C7]/30 dark:border-[#87CEEB]/30 flex items-center justify-center text-[#0284C7] dark:text-[#87CEEB]">
+              <ShieldCheck className="w-7 h-7" />
             </div>
             <div>
               <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">
@@ -2360,6 +2474,10 @@ function MeetYouApp() {
         currentUser={profile}
         contacts={contacts}
         blockedUids={blockedUids}
+        allowGroupCreation={siteConfig.allowGroupCreation !== false}
+        initialView={newChatInitialView}
+        pendingJoinCode={pendingJoinGroupCode}
+        onConsumedPendingJoinCode={() => setPendingJoinGroupCode(null)}
         onClose={() => setShowNewModal(false)}
         onStartCall={startCall}
         onOpenConversation={(convId) => {

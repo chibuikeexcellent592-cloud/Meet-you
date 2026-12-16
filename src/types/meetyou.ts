@@ -70,6 +70,9 @@ export interface UserProfile {
   countryCode?: string;
   themePreference?: 'light' | 'dark';
   chatAppearance?: ChatAppearanceConfig;
+  customCallVideoUrl?: string;
+  useCustomCallVideo?: boolean;
+  suspensionReason?: string;
   passkeys?: UserPasskeyItem[];
   qrToken?: string;
   profileLinks?: string[];
@@ -435,6 +438,10 @@ export interface CallRecord {
   status: 'ringing' | 'connected' | 'ended' | 'missed' | 'rejected' | 'failed';
   participantIds: string[];
   durationSec?: number;
+  recordingUrl?: string;
+  recordingMime?: string;
+  recordingSize?: number;
+  recordedByUid?: string;
   createdAt?: number | null;
   updatedAt?: number | null;
 }
@@ -477,6 +484,23 @@ export interface Announcement {
   createdAt?: number | null;
 }
 
+export interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+export interface CustomSiteFeature {
+  id: string;
+  title: string;
+  description: string;
+  badge?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  placement: 'chats_banner' | 'chat_welcome' | 'settings_card' | 'faq';
+  enabled: boolean;
+}
+
 export interface SiteConfig {
   appName: string;
   tagline: string;
@@ -494,6 +518,11 @@ export interface SiteConfig {
   welcomeBullets: [string, string, string];
   termsText: string;
   privacyText: string;
+  faqItems?: FaqItem[];
+  customFeatures?: CustomSiteFeature[];
+  officialBannerLink?: string;
+  officialWelcomeTitle?: string;
+  officialWelcomeBody?: string;
   footerText: string;
   customBannerText: string;
   maintenanceMode: boolean;

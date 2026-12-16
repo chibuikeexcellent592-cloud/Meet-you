@@ -4,10 +4,10 @@ import {
   AlertTriangle,
   Ban,
   BadgeCheck,
-  Calendar,
   CheckCircle2,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   FileClock,
   Flag,
@@ -40,6 +40,8 @@ import {
 import {
   adminBroadcastApi,
   adminBulkVerifyUsersApi,
+  adminClearConversationApi,
+  adminCreateGroupApi,
   adminCreateUserApi,
   adminDeleteAllUsersApi,
   adminDeleteAnnouncementApi,
@@ -55,6 +57,7 @@ import {
   adminImpersonateUser,
   adminInjectMessage,
   adminInspectUser,
+  adminJoinConversationApi,
   adminOfficialMessageAllApi,
   adminSaveSiteConfigApi,
   adminUpdateConversationApi,
@@ -67,7 +70,7 @@ import {
   type AdminOfficialAccountSummary,
   type AdminUserInspection,
 } from '../lib/apiClient';
-import { uploadMediaFile } from '../lib/media';
+import { isVideoUrl, uploadMediaFile } from '../lib/media';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
 import { BrandLogo } from './BrandLogo';
@@ -83,8 +86,10 @@ import {
   type ChatMessage,
   type Conversation,
   type ConversationMember,
+  type CustomSiteFeature,
+  type FaqItem,
+  type PendingGroupMember,
   type ReportRecord,
-  type ScheduledCallItem,
   type SiteConfig,
   type StickerItem,
   type UserProfile,
@@ -97,6 +102,7 @@ interface AdminDashboardProps {
   onSiteConfigUpdated: (cfg: SiteConfig) => void;
   onUserUpdated?: (user: UserProfile) => void;
   onImpersonated?: (user: UserProfile, siteConfig: SiteConfig) => void;
+  onOpenConversation?: (convId: string) => void;
 }
 
 type AdminSection =
@@ -150,6 +156,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onSiteConfigUpdated,
   onUserUpdated,
   onImpersonated,
+  onOpenConversation,
 }) => {
   const [section, setSection] = useState<AdminSection>('overview');
   const [loading, setLoading] = useState(true);
@@ -163,7 +170,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [calls, setCalls] = useState<CallRecord[]>([]);
   const [stickers, setStickers] = useState<StickerItem[]>([]);
-  const [scheduledCalls, setScheduledCalls] = useState<ScheduledCallItem[]>([]);
   const [totalMessages, setTotalMessages] = useState(0);
   const [activityFeed, setActivityFeed] = useState<ActivityEvent[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -213,8 +219,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     photoURL: string;
     role: UserRole;
     accountStatus: AccountStatus;
+    suspensionReason: string;
     verified: boolean;
     canMessageOfficial: 'inherit' | 'allow' | 'block';
+    customCallVideoUrl: string;
+    useCustomCallVideo: boolean;
     newPassword: string;
     clearPassword: boolean;
   }>({
@@ -228,12 +237,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     photoURL: '',
     role: 'user',
     accountStatus: 'active',
+    suspensionReason: '',
     verified: false,
     canMessageOfficial: 'inherit',
+    customCallVideoUrl: '',
+    useCustomCallVideo: false,
     newPassword: '',
     clearPassword: false,
   });
+  const [uploadingTargetCallVideo, setUploadingTargetCallVideo] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const targetCallVideoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Create User Modal
   const [showCreateUser, setShowCreateUser] = useState(false);
@@ -254,9 +268,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Website CMS Editor State
   const [cmsDraft, setCmsDraft] = useState<SiteConfig>(siteConfig);
-  const [cmsSubTab, setCmsSubTab] = useState<'brand' | 'welcome' | 'legal' | 'controls'>('brand');
+  const [cmsSubTab, setCmsSubTab] = useState<'brand' | 'welcome' | 'legal' | 'features' | 'controls'>('brand');
+  const [newFaqQ, setNewFaqQ] = useState('');
+  const [newFaqA, setNewFaqA] = useState('');
+  const [newFeature, setNewFeature] = useState({
+    title: '',
+    description: '',
+    badge: '',
+    ctaLabel: '',
+    ctaUrl: '',
+    placement: 'chats_banner' as CustomSiteFeature['placement'],
+  });
   const [logoUploading, setLogoUploading] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Admin Group Creation Modal
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [newGroupTitle, setNewGroupTitle] = useState('');
+  const [newGroupDesc, setNewGroupDesc] = useState('');
+  const [newGroupMemberUids, setNewGroupMemberUids] = useState<string[]>([]);
+  const [newGroupOnlyAdminsPost, setNewGroupOnlyAdminsPost] = useState(false);
+  const [newGroupApproveMembers, setNewGroupApproveMembers] = useState(false);
 
   // Conversation Editor & Message Inspector State
   const [editingConv, setEditingConv] = useState<Conversation | null>(null);
@@ -271,6 +303,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [inspectingConv, setInspectingConv] = useState<{
     conversation: Conversation;
     members: ConversationMember[];
+    pendingMembers?: PendingGroupMember[];
     messages: ChatMessage[];
   } | null>(null);
   const [convInspectLoading, setConvInspectLoading] = useState(false);
@@ -287,6 +320,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [annTarget, setAnnTarget] = useState<'all' | 'admins' | 'verified'>('all');
   const [officialSummary, setOfficialSummary] = useState<AdminOfficialAccountSummary | null>(null);
   const [officialMsgText, setOfficialMsgText] = useState('');
+  const [officialMediaUrl, setOfficialMediaUrl] = useState('');
+  const [officialMediaType, setOfficialMediaType] = useState<'image' | 'video' | ''>('');
+  const [officialMediaUploading, setOfficialMediaUploading] = useState(false);
+  const officialMediaInputRef = useRef<HTMLInputElement | null>(null);
   const [officialSending, setOfficialSending] = useState(false);
   const [deletingDropId, setDeletingDropId] = useState<string | null>(null);
 
@@ -314,7 +351,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setAnnouncements(overview.announcements);
       setCalls(overview.calls || []);
       setStickers(overview.stickers || []);
-      setScheduledCalls(overview.scheduledCalls || []);
       setTotalMessages(overview.totalMessages ?? 0);
       setActivityFeed(overview.activityFeed || []);
       setAuditLogs(overview.auditLogs);
@@ -372,9 +408,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       photoURL: u.photoURL || '',
       role: u.role || 'user',
       accountStatus: u.accountStatus || 'active',
+      suspensionReason: u.suspensionReason || '',
       verified: Boolean(u.verified),
       canMessageOfficial:
         u.canMessageOfficial === true ? 'allow' : u.canMessageOfficial === false ? 'block' : 'inherit',
+      customCallVideoUrl: u.customCallVideoUrl || '',
+      useCustomCallVideo: Boolean(u.useCustomCallVideo),
       newPassword: '',
       clearPassword: false,
     });
@@ -434,7 +473,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         photoURL: editForm.photoURL.trim(),
         role: editForm.role,
         accountStatus: editForm.accountStatus,
+        suspensionReason: editForm.suspensionReason.trim(),
         verified: editForm.verified,
+        customCallVideoUrl: editForm.customCallVideoUrl.trim(),
+        useCustomCallVideo: editForm.useCustomCallVideo,
         canMessageOfficial:
           editForm.canMessageOfficial === 'allow'
             ? true
@@ -680,6 +722,98 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete conversation.');
     }
+  };
+
+  const handleOpenLiveConv = async (convId: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await adminJoinConversationApi(convId);
+      setInspectingConv(null);
+      if (onOpenConversation) {
+        onOpenConversation(convId);
+      } else {
+        flash('Joined conversation — switch to Chats to message live.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to open live conversation.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClearConv = async (convId: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await adminClearConversationApi(convId);
+      flash('Conversation messages cleared.');
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to clear conversation.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAdminCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGroupTitle.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await adminCreateGroupApi({
+        title: newGroupTitle.trim(),
+        description: newGroupDesc.trim(),
+        memberUids: newGroupMemberUids,
+        onlyAdminsPost: newGroupOnlyAdminsPost,
+        approveNewMembers: newGroupApproveMembers,
+      });
+      setShowCreateGroup(false);
+      setNewGroupTitle('');
+      setNewGroupDesc('');
+      setNewGroupMemberUids([]);
+      setNewGroupOnlyAdminsPost(false);
+      setNewGroupApproveMembers(false);
+      flash(`Created group "${res.conversation.title}".`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create group.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAdminPendingMember = async (convId: string, action: 'approve' | 'decline', targetUid: string) => {
+    setError(null);
+    try {
+      await adminUpdateConversationApi(convId, {
+        pendingAction: action,
+        targetUid,
+      } as Partial<Conversation> & { pendingAction?: string; targetUid?: string });
+      await openInspectConv(convId);
+      flash(action === 'approve' ? 'Member approved into group.' : 'Request declined.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update join request.');
+    }
+  };
+
+  const handleExportTranscript = () => {
+    if (!inspectingConv) return;
+    const lines = inspectingConv.messages.map((m) => {
+      const ts = m.createdAt ? new Date(m.createdAt).toISOString() : '';
+      const body = m.deletedForAll ? '[deleted]' : m.text || m.mediaUrl || `[${m.type}]`;
+      return `[${ts}] ${m.senderName || m.senderId}: ${body}`;
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `transcript-${inspectingConv.conversation.id}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   // --- Content Monitor Actions ---
@@ -950,13 +1084,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleOfficialMessageAll = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!officialMsgText.trim()) return;
+    if (!officialMsgText.trim() && !officialMediaUrl) return;
     setOfficialSending(true);
     setError(null);
     try {
-      const res = await adminOfficialMessageAllApi({ text: officialMsgText.trim() });
+      const res = await adminOfficialMessageAllApi({
+        text: officialMsgText.trim(),
+        mediaUrl: officialMediaUrl || undefined,
+        mediaType: officialMediaType || undefined,
+      });
       setOfficialMsgText('');
-      flash(`Official ${siteConfig.appName} DM delivered directly to ${res.deliveredCount} user(s) & new sign-ups.`);
+      setOfficialMediaUrl('');
+      setOfficialMediaType('');
+      flash(`Official ${siteConfig.appName} drop delivered directly to ${res.deliveredCount} user(s) & new sign-ups.`);
       void refreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send official message to users.');
@@ -1719,12 +1859,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        onClick={() => void handleOpenLiveConv(c.id)}
+                        disabled={saving}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Live Chat</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void openInspectConv(c.id)}
                         disabled={convInspectLoading}
                         className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold flex items-center gap-1.5"
                       >
                         <MessageSquare className="w-3.5 h-3.5" />
-                        <span>Inspect Messages</span>
+                        <span>Inspect</span>
                       </button>
                       <button
                         type="button"
@@ -1732,6 +1881,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold"
                       >
                         Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleClearConv(c.id)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold"
+                      >
+                        Clear
                       </button>
                       {confirmDeleteConvId === c.id ? (
                         <>
@@ -1769,30 +1925,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* GROUPS, CALLS & STICKERS MONITOR */}
           {section === 'content' && (
             <div className="space-y-5">
-              <div className="flex flex-wrap gap-2">
-                {[
-                  {
-                    id: 'groups' as const,
-                    label: `Groups (${conversations.filter((c) => c.type === 'group').length})`,
-                    icon: <Users className="w-3.5 h-3.5" />,
-                  },
-                  { id: 'calls' as const, label: `Calls (${calls.length + scheduledCalls.length})`, icon: <Phone className="w-3.5 h-3.5" /> },
-                  { id: 'stickers' as const, label: `Stickers (${stickers.length})`, icon: <Sticker className="w-3.5 h-3.5" /> },
-                ].map((tab) => (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    {
+                      id: 'groups' as const,
+                      label: `Groups (${conversations.filter((c) => c.type === 'group').length})`,
+                      icon: <Users className="w-3.5 h-3.5" />,
+                    },
+                    { id: 'calls' as const, label: `Calls & Recordings (${calls.length})`, icon: <Phone className="w-3.5 h-3.5" /> },
+                    { id: 'stickers' as const, label: `Stickers (${stickers.length})`, icon: <Sticker className="w-3.5 h-3.5" /> },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setContentSubTab(tab.id)}
+                      className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                        contentSubTab === tab.id
+                          ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] border-transparent'
+                          : 'bg-white dark:bg-[#102A43] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {tab.icon}
+                      <span>{tab.label}</span>
+                    </button>
+                  ))}
+                </div>
+                {contentSubTab === 'groups' && (
                   <button
-                    key={tab.id}
                     type="button"
-                    onClick={() => setContentSubTab(tab.id)}
-                    className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
-                      contentSubTab === tab.id
-                        ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] border-transparent'
-                        : 'bg-white dark:bg-[#102A43] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
-                    }`}
+                    onClick={() => setShowCreateGroup(true)}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-1.5"
                   >
-                    {tab.icon}
-                    <span>{tab.label}</span>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Create Group</span>
                   </button>
-                ))}
+                )}
               </div>
 
               {contentSubTab === 'groups' && (
@@ -1821,7 +1989,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </div>
                             )}
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenLiveConv(g.id)}
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold flex items-center gap-1.5"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Open Live Chat</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => void openInspectConv(g.id)}
@@ -1846,54 +2022,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {contentSubTab === 'calls' && (
                 <div className="space-y-4">
-                  {scheduledCalls.length > 0 && (
-                    <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                      <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs font-bold text-[#102A43] dark:text-white">
-                        <Calendar className="w-4 h-4 text-[#0284C7]" />
-                        <span>Upcoming Scheduled Calls ({scheduledCalls.length})</span>
-                      </div>
-                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {scheduledCalls.map((sc) => (
-                          <div key={sc.id} className="p-4 flex items-center justify-between gap-3 text-xs">
-                            <div>
-                              <div className="font-semibold text-sm text-[#102A43] dark:text-white">{sc.title}</div>
-                              <div className="text-slate-500 dark:text-slate-400">
-                                {sc.callType.toUpperCase()} with {sc.peerName} · {formatTimestampShort(sc.scheduledAt)}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
                     {calls.length === 0 ? (
                       <div className="p-10 text-center text-xs text-slate-500">No voice or video calls logged yet.</div>
                     ) : (
                       calls.map((c) => (
-                        <div key={c.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-10 h-10 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] flex items-center justify-center text-[#0284C7] dark:text-[#87CEEB] shrink-0">
-                              {c.callType === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+                        <div key={c.id} className="p-4 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] flex items-center justify-center text-[#0284C7] dark:text-[#87CEEB] shrink-0">
+                                {c.callType === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold text-[#102A43] dark:text-white">
+                                  {c.callerName || c.callerId} → {c.calleeName || c.calleeId}
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400">
+                                  {c.callType.toUpperCase()} · <span className="capitalize">{c.status}</span>
+                                  {c.durationSec ? ` · ${c.durationSec}s` : ''} · {formatTimestampShort(c.createdAt)}
+                                  {c.recordingUrl ? ' · Recorded' : ''}
+                                </div>
+                              </div>
                             </div>
-                            <div className="min-w-0">
-                              <div className="text-sm font-semibold text-[#102A43] dark:text-white">
-                                {c.callerName || c.callerId} → {c.calleeName || c.calleeId}
-                              </div>
-                              <div className="text-xs text-slate-500 dark:text-slate-400">
-                                {c.callType.toUpperCase()} · <span className="capitalize">{c.status}</span>
-                                {c.durationSec ? ` · ${c.durationSec}s` : ''} · {formatTimestampShort(c.createdAt)}
-                              </div>
+                            <div className="flex items-center gap-2">
+                              {c.recordingUrl && (
+                                <a
+                                  href={`${c.recordingUrl}${c.recordingUrl.includes('?') ? '&' : '?'}download=1`}
+                                  download={`call-${c.id}.webm`}
+                                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center gap-1.5"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Download</span>
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteCall(c.id)}
+                                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold"
+                              >
+                                Delete Log
+                              </button>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteCall(c.id)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold"
-                          >
-                            Delete Log
-                          </button>
+                          {c.recordingUrl && (
+                            <div className="pl-13">
+                              {c.callType === 'video' || (c.recordingMime || '').startsWith('video') ? (
+                                <video
+                                  src={c.recordingUrl}
+                                  controls
+                                  playsInline
+                                  preload="metadata"
+                                  className="max-h-52 w-full max-w-sm rounded-xl bg-black border border-slate-200 dark:border-slate-700"
+                                />
+                              ) : (
+                                <audio src={c.recordingUrl} controls preload="metadata" className="w-full max-w-sm" />
+                              )}
+                            </div>
+                          )}
                         </div>
                       ))
                     )}
@@ -1909,7 +2094,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
-                        Create Official Platform Sticker
+                        Create Official Photo or Video Sticker
                       </h3>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         Available immediately in every member&apos;s sticker drawer
@@ -1937,13 +2122,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           required
                           value={stickerImgUrl}
                           onChange={(e) => setStickerImgUrl(e.target.value)}
-                          placeholder="Image URL or upload file..."
+                          placeholder="Photo/Video URL or upload file..."
                           className="flex-1 min-w-0 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-mono-tabular text-[#102A43] dark:text-white"
                         />
                         <input
                           ref={stickerFileInputRef}
                           type="file"
-                          accept="image/*"
+                          accept="image/*,video/*"
                           className="hidden"
                           onChange={async (e) => {
                             const file = e.target.files?.[0];
@@ -1977,11 +2162,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     <div className="flex items-center justify-end gap-3">
                       {stickerImgUrl && (
-                        <img
-                          src={stickerImgUrl}
-                          alt="Preview"
-                          className="w-10 h-10 object-contain rounded-lg border border-slate-200 dark:border-slate-700"
-                        />
+                        isVideoUrl(stickerImgUrl) ? (
+                          <video
+                            src={stickerImgUrl}
+                            autoPlay
+                            loop
+                            muted
+                            playsInline
+                            className="w-12 h-12 object-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-black/5"
+                          />
+                        ) : (
+                          <img
+                            src={stickerImgUrl}
+                            alt="Preview"
+                            className="w-10 h-10 object-contain rounded-lg border border-slate-200 dark:border-slate-700"
+                          />
+                        )
                       )}
                       <button
                         type="submit"
@@ -2000,7 +2196,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         key={st.id}
                         className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col items-center text-center gap-2"
                       >
-                        <img src={st.imageUrl} alt={st.name} className="w-24 h-24 object-contain" />
+                        {isVideoUrl(st.imageUrl) ? (
+                          <video src={st.imageUrl} autoPlay loop muted playsInline className="w-24 h-24 object-contain rounded-lg" />
+                        ) : (
+                          <img src={st.imageUrl} alt={st.name} className="w-24 h-24 object-contain" />
+                        )}
                         <div className="min-w-0 w-full">
                           <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate">{st.name}</div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -2030,6 +2230,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   { id: 'brand' as const, label: 'Branding & Colors', icon: <Palette className="w-3.5 h-3.5" /> },
                   { id: 'welcome' as const, label: 'Welcome & Banner Copy', icon: <Globe className="w-3.5 h-3.5" /> },
                   { id: 'legal' as const, label: 'Terms & Privacy', icon: <Lock className="w-3.5 h-3.5" /> },
+                  { id: 'features' as const, label: 'Welcome, FAQ & Features', icon: <Sparkles className="w-3.5 h-3.5" /> },
                   { id: 'controls' as const, label: 'Platform Controls', icon: <Sliders className="w-3.5 h-3.5" /> },
                 ].map((tab) => (
                   <button
@@ -2202,7 +2403,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                         {(
                           [
-                            { key: 'updates', fallback: 'Groups' },
+                            { key: 'updates', fallback: 'Contacts' },
                             { key: 'calls', fallback: 'Calls' },
                             { key: 'chats', fallback: 'Chats' },
                             { key: 'settings', fallback: 'Settings' },
@@ -2220,7 +2421,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 setCmsDraft({
                                   ...cmsDraft,
                                   navLabels: {
-                                    updates: cmsDraft.navLabels?.updates ?? 'Groups',
+                                    updates: cmsDraft.navLabels?.updates ?? 'Contacts',
                                     calls: cmsDraft.navLabels?.calls ?? 'Calls',
                                     chats: cmsDraft.navLabels?.chats ?? 'Chats',
                                     settings: cmsDraft.navLabels?.settings ?? 'Settings',
@@ -2338,6 +2539,251 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         onChange={(e) => setCmsDraft({ ...cmsDraft, privacyText: e.target.value })}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
                       />
+                    </div>
+                  </div>
+                )}
+
+                {cmsSubTab === 'features' && (
+                  <div className="space-y-6">
+                    {/* Official Welcome Card Copy */}
+                    <div className="p-4 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="text-xs font-bold text-[#102A43] dark:text-white uppercase tracking-wider">
+                        Official {cmsDraft.appName} Account Welcome Card
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <input
+                          type="text"
+                          value={cmsDraft.officialWelcomeTitle || ''}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, officialWelcomeTitle: e.target.value })}
+                          placeholder={`Official ${cmsDraft.appName} Chat`}
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={cmsDraft.officialBannerLink || ''}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, officialBannerLink: e.target.value })}
+                          placeholder="Website link shown in Official Info (e.g. https://...)"
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs font-mono-tabular text-[#102A43] dark:text-white"
+                        />
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={cmsDraft.officialWelcomeBody || ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialWelcomeBody: e.target.value })}
+                        placeholder="Welcome message shown inside Official chat and info panel..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                      />
+                    </div>
+
+                    {/* Editable FAQ Items */}
+                    <div className="p-4 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="text-xs font-bold text-[#102A43] dark:text-white uppercase tracking-wider">
+                        Website FAQ Manager ({(cmsDraft.faqItems || []).length})
+                      </div>
+                      <div className="space-y-2">
+                        {(cmsDraft.faqItems || []).map((fq, i) => (
+                          <div key={fq.id} className="p-3 rounded-xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 space-y-2">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={fq.question}
+                                onChange={(e) => {
+                                  const next = [...(cmsDraft.faqItems || [])];
+                                  next[i] = { ...fq, question: e.target.value };
+                                  setCmsDraft({ ...cmsDraft, faqItems: next });
+                                }}
+                                className="flex-1 min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-semibold text-[#102A43] dark:text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCmsDraft({
+                                    ...cmsDraft,
+                                    faqItems: (cmsDraft.faqItems || []).filter((item) => item.id !== fq.id),
+                                  })
+                                }
+                                className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                            <textarea
+                              rows={2}
+                              value={fq.answer}
+                              onChange={(e) => {
+                                const next = [...(cmsDraft.faqItems || [])];
+                                next[i] = { ...fq, answer: e.target.value };
+                                setCmsDraft({ ...cmsDraft, faqItems: next });
+                              }}
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                        <input
+                          type="text"
+                          value={newFaqQ}
+                          onChange={(e) => setNewFaqQ(e.target.value)}
+                          placeholder="New FAQ question..."
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                        />
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={newFaqA}
+                            onChange={(e) => setNewFaqA(e.target.value)}
+                            placeholder="Short answer..."
+                            className="flex-1 min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!newFaqQ.trim() || !newFaqA.trim()) return;
+                              const item: FaqItem = {
+                                id: `faq_${Date.now().toString(36)}`,
+                                question: newFaqQ.trim(),
+                                answer: newFaqA.trim(),
+                              };
+                              setCmsDraft({ ...cmsDraft, faqItems: [...(cmsDraft.faqItems || []), item] });
+                              setNewFaqQ('');
+                              setNewFaqA('');
+                            }}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold shrink-0"
+                          >
+                            + Add FAQ
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Site-Wide Dynamic Feature Builder */}
+                    <div className="p-4 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="text-xs font-bold text-[#102A43] dark:text-white uppercase tracking-wider">
+                        Live Feature Builder — Place Custom Cards Anywhere ({(cmsDraft.customFeatures || []).length})
+                      </div>
+                      <div className="space-y-2">
+                        {(cmsDraft.customFeatures || []).map((feat, idx) => (
+                          <div key={feat.id} className="p-3 rounded-xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#102A43] dark:text-white">
+                                {feat.badge ? `[${feat.badge}] ` : ''}{feat.title}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Placement: <span className="font-mono-tabular">{feat.placement}</span> · {feat.description}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...(cmsDraft.customFeatures || [])];
+                                  next[idx] = { ...feat, enabled: !feat.enabled };
+                                  setCmsDraft({ ...cmsDraft, customFeatures: next });
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                                  feat.enabled
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                    : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                                }`}
+                              >
+                                {feat.enabled ? 'Enabled' : 'Hidden'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCmsDraft({
+                                    ...cmsDraft,
+                                    customFeatures: (cmsDraft.customFeatures || []).filter((f) => f.id !== feat.id),
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-[11px] font-semibold"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                        <input
+                          type="text"
+                          value={newFeature.title}
+                          onChange={(e) => setNewFeature({ ...newFeature, title: e.target.value })}
+                          placeholder="Feature card title"
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                        />
+                        <select
+                          value={newFeature.placement}
+                          onChange={(e) =>
+                            setNewFeature({ ...newFeature, placement: e.target.value as CustomSiteFeature['placement'] })
+                          }
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                        >
+                          <option value="chats_banner">Chats List Banner</option>
+                          <option value="chat_welcome">Official Chat Welcome</option>
+                          <option value="settings_card">Settings Feature Card</option>
+                          <option value="faq">Help & FAQ Section</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={newFeature.description}
+                          onChange={(e) => setNewFeature({ ...newFeature, description: e.target.value })}
+                          placeholder="Description text"
+                          className="sm:col-span-2 min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={newFeature.badge}
+                          onChange={(e) => setNewFeature({ ...newFeature, badge: e.target.value })}
+                          placeholder="Badge (optional, e.g. NEW)"
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                        />
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={newFeature.ctaLabel}
+                            onChange={(e) => setNewFeature({ ...newFeature, ctaLabel: e.target.value })}
+                            placeholder="Button label (optional)"
+                            className="flex-1 min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={newFeature.ctaUrl}
+                            onChange={(e) => setNewFeature({ ...newFeature, ctaUrl: e.target.value })}
+                            placeholder="Link URL"
+                            className="flex-1 min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newFeature.title.trim() || !newFeature.description.trim()) return;
+                            const created: CustomSiteFeature = {
+                              id: `feat_${Date.now().toString(36)}`,
+                              title: newFeature.title.trim(),
+                              description: newFeature.description.trim(),
+                              badge: newFeature.badge.trim() || undefined,
+                              ctaLabel: newFeature.ctaLabel.trim() || undefined,
+                              ctaUrl: newFeature.ctaUrl.trim() || undefined,
+                              placement: newFeature.placement,
+                              enabled: true,
+                            };
+                            setCmsDraft({ ...cmsDraft, customFeatures: [...(cmsDraft.customFeatures || []), created] });
+                            setNewFeature({
+                              title: '',
+                              description: '',
+                              badge: '',
+                              ctaLabel: '',
+                              ctaUrl: '',
+                              placement: 'chats_banner',
+                            });
+                          }}
+                          className="sm:col-span-2 min-h-[40px] px-4 rounded-xl bg-[#0284C7] text-white text-xs font-semibold"
+                        >
+                          + Add Feature Block (Remember to Click Save & Publish Below)
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2646,23 +3092,75 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 <form onSubmit={handleOfficialMessageAll} className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <label className="block text-xs font-bold text-[#102A43] dark:text-white">
-                    Send Direct Official Chat Drop to All Users (Existing &amp; New Registrations)
+                    Send Direct Official Chat Drop to All Users (Existing &amp; New Registrations — Text, Photos &amp; Videos)
                   </label>
                   <textarea
                     rows={3}
-                    required
                     value={officialMsgText}
                     onChange={(e) => setOfficialMsgText(e.target.value)}
-                    placeholder={`Write a verified message from ${siteConfig.appName} to appear in every existing and newly registered user's Chats list...`}
+                    placeholder={`Write a verified message or caption from ${siteConfig.appName} to appear in every existing and newly registered user's Chats list...`}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
                   />
+                  <input
+                    ref={officialMediaInputRef}
+                    type="file"
+                    accept="image/*,video/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setOfficialMediaUploading(true);
+                      setError(null);
+                      try {
+                        const uploaded = await uploadMediaFile(file, file.name);
+                        setOfficialMediaUrl(uploaded.mediaUrl);
+                        setOfficialMediaType(file.type.startsWith('video/') ? 'video' : 'image');
+                        flash('Media attached to Official Drop preview.');
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Unable to upload official drop media.');
+                      } finally {
+                        setOfficialMediaUploading(false);
+                      }
+                    }}
+                  />
+                  {officialMediaUrl && (
+                    <div className="p-3 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                      {officialMediaType === 'video' ? (
+                        <video src={officialMediaUrl} controls className="max-h-32 rounded-lg bg-black" />
+                      ) : (
+                        <img src={officialMediaUrl} alt="Official drop preview" className="max-h-32 rounded-lg object-cover" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOfficialMediaUrl('');
+                          setOfficialMediaType('');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-xs font-semibold shrink-0"
+                      >
+                        Remove Media
+                      </button>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Persisted globally: new sign-ups automatically receive active drops unless deleted below.
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={officialMediaUploading}
+                        onClick={() => officialMediaInputRef.current?.click()}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-semibold text-[#102A43] dark:text-[#87CEEB] flex items-center gap-1.5"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{officialMediaUploading ? 'Uploading...' : 'Attach Photo / Video'}</span>
+                      </button>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Persisted globally until deleted.
+                      </span>
+                    </div>
                     <button
                       type="submit"
-                      disabled={officialSending || !officialMsgText.trim()}
+                      disabled={officialSending || officialMediaUploading || (!officialMsgText.trim() && !officialMediaUrl)}
                       className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
@@ -2682,12 +3180,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           key={drop.id}
                           className="flex items-start justify-between gap-3 text-xs px-3 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800"
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[#102A43] dark:text-slate-100 break-words">
-                              {drop.text || (drop.mediaType === 'video' ? 'Official Video Drop' : 'Official Photo Drop')}
-                            </div>
-                            <div className="text-[10px] font-mono-tabular text-slate-400 mt-0.5">
-                              {formatTimestampShort(drop.createdAt)} · Visible to all &amp; new users
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            {drop.mediaUrl &&
+                              (drop.mediaType === 'video' ? (
+                                <video src={drop.mediaUrl} muted playsInline className="w-12 h-12 rounded-lg object-cover bg-black shrink-0" />
+                              ) : (
+                                <img src={drop.mediaUrl} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />
+                              ))}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[#102A43] dark:text-slate-100 break-words">
+                                {drop.text || (drop.mediaType === 'video' ? 'Official Video Drop' : 'Official Photo Drop')}
+                              </div>
+                              <div className="text-[10px] font-mono-tabular text-slate-400 mt-0.5">
+                                {formatTimestampShort(drop.createdAt)} · Visible to all &amp; new users
+                              </div>
                             </div>
                           </div>
                           <button
@@ -2957,21 +3463,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </div>
             </div>
-
-            {inspectingUser.starred.length > 0 && (
-              <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1929] space-y-1.5">
-                <div className="text-xs font-bold text-[#102A43] dark:text-white">
-                  Starred Messages ({inspectingUser.starred.length})
-                </div>
-                <div className="space-y-1 max-h-32 overflow-y-auto text-xs">
-                  {inspectingUser.starred.map((s) => (
-                    <div key={s.msgId} className="text-slate-600 dark:text-slate-300">
-                      <span className="font-semibold">{s.senderName}:</span> {s.previewText}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -2992,14 +3483,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {inspectingConv.members.map((m) => `${m.displayName} (${m.privateNumber || ''})`).join(', ')}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setInspectingConv(null)}
-                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleOpenLiveConv(inspectingConv.conversation.id)}
+                  className="min-h-[34px] px-3 py-1 rounded-xl bg-[#0284C7] text-white text-xs font-semibold flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Live</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportTranscript}
+                  className="min-h-[34px] px-3 py-1 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold"
+                >
+                  Export
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectingConv(null)}
+                  className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
+
+            {inspectingConv.pendingMembers && inspectingConv.pendingMembers.length > 0 && (
+              <div className="px-4 py-3 bg-[#EAF7FC] dark:bg-[#16324F] border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
+                <div className="text-xs font-bold text-[#102A43] dark:text-white">
+                  Pending Group Join Requests ({inspectingConv.pendingMembers.length})
+                </div>
+                <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                  {inspectingConv.pendingMembers.map((pm) => (
+                    <div key={pm.uid} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-[#102A43] dark:text-white truncate">
+                        {pm.displayName} ({formatPrivateNumber(pm.privateNumber)})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleAdminPendingMember(inspectingConv.conversation.id, 'approve', pm.uid)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold text-[11px]"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleAdminPendingMember(inspectingConv.conversation.id, 'decline', pm.uid)}
+                          className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-semibold text-[11px]"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#F8FAFC] dark:bg-[#0B1929]">
               {inspectingConv.messages.length === 0 ? (
@@ -3029,8 +3570,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <p className="text-xs italic text-slate-400 mt-1">Deleted message</p>
                       ) : m.type === 'sticker' && m.mediaUrl ? (
                         <div className="mt-1.5 flex items-center gap-2">
-                          <img src={m.mediaUrl} alt={m.stickerName || 'Sticker'} className="w-16 h-16 object-contain" />
+                          {isVideoUrl(m.mediaUrl) ? (
+                            <video src={m.mediaUrl} autoPlay loop muted playsInline className="w-16 h-16 object-contain rounded-lg" />
+                          ) : (
+                            <img src={m.mediaUrl} alt={m.stickerName || 'Sticker'} className="w-16 h-16 object-contain" />
+                          )}
                           <span className="text-xs text-slate-500">{m.stickerName}</span>
+                        </div>
+                      ) : m.type === 'video' && m.mediaUrl ? (
+                        <div className="mt-1.5 space-y-1">
+                          <video src={m.mediaUrl} controls playsInline className="max-h-40 rounded-lg bg-black" />
+                          {m.text && <p className="text-xs text-[#102A43] dark:text-slate-200">{m.text}</p>}
                         </div>
                       ) : m.type === 'image' && m.mediaUrl ? (
                         <div className="mt-1.5 space-y-1">
@@ -3284,6 +3834,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="checkbox"
                     checked={editForm.verified}
                     onChange={(e) => setEditForm({ ...editForm, verified: e.target.checked })}
+                    className="w-4 h-4 accent-[#0284C7]"
+                  />
+                </label>
+              </div>
+
+              {(editForm.accountStatus === 'suspended' || editForm.accountStatus === 'banned' || editForm.suspensionReason) && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Suspension / Restriction Notice</label>
+                  <input
+                    type="text"
+                    value={editForm.suspensionReason}
+                    onChange={(e) => setEditForm({ ...editForm, suspensionReason: e.target.value })}
+                    placeholder="Shown on the account restriction screen..."
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                  />
+                </div>
+              )}
+
+              {/* Custom Call Video Feed Controls */}
+              <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#102A43] dark:text-white flex items-center gap-1.5">
+                    <Video className="w-3.5 h-3.5 text-[#0284C7]" />
+                    Custom Call Video Feed
+                  </span>
+                  <input
+                    ref={targetCallVideoInputRef}
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setUploadingTargetCallVideo(true);
+                      try {
+                        const uploaded = await uploadMediaFile(file, file.name);
+                        setEditForm((f) => ({
+                          ...f,
+                          customCallVideoUrl: uploaded.mediaUrl,
+                          useCustomCallVideo: true,
+                        }));
+                        flash('Custom call video uploaded. Save changes to apply.');
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Unable to upload custom call video.');
+                      } finally {
+                        setUploadingTargetCallVideo(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingTargetCallVideo}
+                    onClick={() => targetCallVideoInputRef.current?.click()}
+                    className="min-h-[32px] px-3 py-1 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold"
+                  >
+                    {uploadingTargetCallVideo ? 'Uploading...' : 'Upload Video'}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={editForm.customCallVideoUrl}
+                  onChange={(e) => setEditForm({ ...editForm, customCallVideoUrl: e.target.value })}
+                  placeholder="Custom video URL played during calls..."
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs font-mono-tabular"
+                />
+                <label className="flex items-center justify-between text-xs font-medium cursor-pointer">
+                  <span>Stream this video instead of live camera during calls</span>
+                  <input
+                    type="checkbox"
+                    checked={editForm.useCustomCallVideo}
+                    onChange={(e) => setEditForm({ ...editForm, useCustomCallVideo: e.target.checked })}
                     className="w-4 h-4 accent-[#0284C7]"
                   />
                 </label>
@@ -3556,6 +4178,112 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold"
                 >
                   Save
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN CREATE GROUP MODAL */}
+      {showCreateGroup && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">
+                Create Organization Group
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateGroup(false)}
+                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleAdminCreateGroup} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Group Name</label>
+                <input
+                  type="text"
+                  required
+                  value={newGroupTitle}
+                  onChange={(e) => setNewGroupTitle(e.target.value)}
+                  placeholder="e.g. Executive Updates"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Description (optional)</label>
+                <textarea
+                  rows={2}
+                  value={newGroupDesc}
+                  onChange={(e) => setNewGroupDesc(e.target.value)}
+                  placeholder="Purpose of this group..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  Add Members ({newGroupMemberUids.length} selected)
+                </label>
+                <div className="max-h-36 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 bg-[#F8FAFC] dark:bg-[#0B1929]">
+                  {users
+                    .filter((u) => !u.isOfficialSystemAccount && u.uid !== currentUser.uid)
+                    .map((u) => {
+                      const checked = newGroupMemberUids.includes(u.uid);
+                      return (
+                        <label key={u.uid} className="px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer">
+                          <span className="truncate text-[#102A43] dark:text-white">
+                            {u.displayName} ({formatPrivateNumber(u.privateNumber)})
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setNewGroupMemberUids((prev) =>
+                                prev.includes(u.uid) ? prev.filter((id) => id !== u.uid) : [...prev, u.uid],
+                              )
+                            }
+                            className="w-4 h-4 accent-[#0284C7]"
+                          />
+                        </label>
+                      );
+                    })}
+                </div>
+              </div>
+              <label className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs font-semibold cursor-pointer">
+                <span>Only Admins Can Post</span>
+                <input
+                  type="checkbox"
+                  checked={newGroupOnlyAdminsPost}
+                  onChange={(e) => setNewGroupOnlyAdminsPost(e.target.checked)}
+                  className="w-4 h-4 accent-[#0284C7]"
+                />
+              </label>
+              <label className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs font-semibold cursor-pointer">
+                <span>Require Admin Approval to Join</span>
+                <input
+                  type="checkbox"
+                  checked={newGroupApproveMembers}
+                  onChange={(e) => setNewGroupApproveMembers(e.target.checked)}
+                  className="w-4 h-4 accent-[#0284C7]"
+                />
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateGroup(false)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || !newGroupTitle.trim()}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {saving ? 'Creating...' : 'Create Group'}
                 </button>
               </div>
             </form>

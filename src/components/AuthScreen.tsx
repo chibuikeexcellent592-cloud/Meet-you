@@ -8,56 +8,75 @@ import {
   Copy,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
   Loader2,
   Lock,
   Mail,
   Moon,
   QrCode,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   User as UserIcon,
-  X,
 } from 'lucide-react';
 import {
   loginAccount,
   loginAdminPortal,
   registerAccount,
+  submitSuspendedAppealApi,
   updateMyProfile,
 } from '../lib/apiClient';
 import { safeCopyText } from '../lib/browserCompat';
 import { ensureIdentityKeypair } from '../lib/crypto';
 import { wsClient } from '../lib/wsClient';
 import { BrandLogo } from './BrandLogo';
+import { LegalModal } from './LegalModal';
 import { formatPrivateNumber, type SiteConfig, type UserProfile } from '../types/meetyou';
+
+export interface SuspendedBannerState {
+  accountStatus: 'suspended' | 'banned';
+  reason: string;
+  identifier?: string;
+}
 
 interface AuthScreenProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   siteConfig: SiteConfig;
   pendingInvite?: { number: string; refName?: string } | null;
+  suspendedNotice?: SuspendedBannerState | null;
+  onClearSuspendedNotice?: () => void;
   onAuthenticated: (user: UserProfile, siteConfig: SiteConfig, openAdmin?: boolean) => void;
 }
 
-type AuthScreenView = 'welcome' | 'register' | 'signin' | 'number-reveal' | 'admin';
+type AuthScreenView = 'welcome' | 'register' | 'signin' | 'number-reveal' | 'admin' | 'suspended';
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   darkMode,
   onToggleDarkMode,
   siteConfig,
   pendingInvite,
+  suspendedNotice,
+  onClearSuspendedNotice,
   onAuthenticated,
 }) => {
-  const [view, setView] = useState<AuthScreenView>('welcome');
+  const [view, setView] = useState<AuthScreenView>(suspendedNotice ? 'suspended' : 'welcome');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [termsErrorPulse, setTermsErrorPulse] = useState(false);
+
+  const [suspendedState, setSuspendedState] = useState<SuspendedBannerState | null>(suspendedNotice || null);
+  const [showAppealForm, setShowAppealForm] = useState(false);
+  const [appealReason, setAppealReason] = useState('');
+  const [appealSending, setAppealSending] = useState(false);
+  const [appealSent, setAppealSent] = useState(false);
 
   // Secret 15-tap Admin unlock counter on app name
   const tapCountRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
 
   // Modals on welcome screen
-  const [legalModal, setLegalModal] = useState<'terms' | 'privacy' | null>(null);
+  const [legalModal, setLegalModal] = useState<'terms' | 'privacy' | 'faq' | null>(null);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [transferNumber, setTransferNumber] = useState('');
   const [transferPassword, setTransferPassword] = useState('');
@@ -85,6 +104,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const accent = siteConfig.accentColor || '#0284C7';
   const appName = siteConfig.appName || 'MEET YOU';
+
+  useEffect(() => {
+    if (suspendedNotice) {
+      setSuspendedState(suspendedNotice);
+      setView('suspended');
+    }
+  }, [suspendedNotice]);
 
   useEffect(() => {
     return () => {
@@ -150,13 +176,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         password: usePassword ? passwordInput : '',
         deviceLabel: navigator.userAgent.includes('Mobile') ? 'Mobile Browser' : 'Desktop Browser',
       });
-      // Provision client ECDH P-256 E2EE identity keypair for the new user
       let updatedUser = res.user;
       try {
         const identity = await ensureIdentityKeypair(res.user.uid);
         updatedUser = await updateMyProfile({ e2eePublicKey: identity.publicKeyString });
       } catch {
-        // Non-fatal if WebCrypto is restricted
+        // Non-fatal
       }
       setCreatedUser(updatedUser);
       setCreatedToken(res.token);
@@ -174,13 +199,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     await submitRegistration(true);
   };
 
+  const checkSuspendedError = (err: unknown, identifierValue: string): boolean => {
+    const typed = err as Error & { accountStatus?: string; suspensionReason?: string };
+    if (typed?.accountStatus === 'suspended' || typed?.accountStatus === 'banned') {
+      setSuspendedState({
+        accountStatus: typed.accountStatus,
+        reason: typed.suspensionReason || 'Violation of platform community guidelines.',
+        identifier: identifierValue,
+      });
+      setAppealSent(false);
+      setShowAppealForm(false);
+      setAppealReason('');
+      setView('suspended');
+      return true;
+    }
+    return false;
+  };
+
   const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
+    const ident = nameInput.trim();
     try {
       const res = await loginAccount({
-        identifier: nameInput.trim(),
+        identifier: ident,
         password: passwordInput,
         twoStepPin: twoStepRequired ? twoStepPin.trim() : undefined,
         deviceLabel: navigator.userAgent.includes('Mobile') ? 'Mobile Browser' : 'Desktop Browser',
@@ -205,7 +248,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       void wsClient.connect(res.token);
       onAuthenticated(syncedUser, res.siteConfig, false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid name/number or password.');
+      if (!checkSuspendedError(err, ident)) {
+        setError(err instanceof Error ? err.message : 'Invalid name/number or password.');
+      }
     } finally {
       setLoading(false);
     }
@@ -215,9 +260,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     e.preventDefault();
     setError(null);
     setLoading(true);
+    const ident = transferNumber.trim();
     try {
       const res = await loginAccount({
-        identifier: transferNumber.trim(),
+        identifier: ident,
         password: transferPassword,
         twoStepPin: twoStepRequired ? twoStepPin.trim() : undefined,
         deviceLabel: 'Transferred Device',
@@ -241,7 +287,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setShowTransferModal(false);
       onAuthenticated(syncedUser, res.siteConfig, false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to transfer account.');
+      if (checkSuspendedError(err, ident)) {
+        setShowTransferModal(false);
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to transfer account.');
+      }
     } finally {
       setLoading(false);
     }
@@ -265,6 +315,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
+  const handleAppealSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!appealReason.trim()) return;
+    setAppealSending(true);
+    setError(null);
+    try {
+      await submitSuspendedAppealApi({
+        identifier: suspendedState?.identifier || nameInput.trim() || 'Suspended Member',
+        reason: appealReason.trim(),
+      });
+      setAppealSent(true);
+      setShowAppealForm(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to submit review request.');
+    } finally {
+      setAppealSending(false);
+    }
+  };
+
   const handleCopyNumber = async () => {
     if (!createdUser?.privateNumber) return;
     const ok = await safeCopyText(createdUser.privateNumber);
@@ -282,9 +351,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   return (
     <div className="min-h-app-screen flex flex-col bg-[#F4F6F8] dark:bg-[#0D1B2A] text-[#102A43] dark:text-white transition-colors pb-safe">
-      {/* Top minimalist utility bar */}
       <header className="px-5 pt-4 flex items-center justify-between shrink-0">
-        {view !== 'welcome' && view !== 'number-reveal' ? (
+        {view !== 'welcome' && view !== 'number-reveal' && view !== 'suspended' ? (
           <button
             type="button"
             onClick={() => {
@@ -299,7 +367,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Back
           </button>
         ) : (
-          <div />
+          <button
+            type="button"
+            onClick={() => setLegalModal('faq')}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-[#16324F]"
+          >
+            <HelpCircle className="w-4 h-4" />
+            FAQ
+          </button>
         )}
 
         <button
@@ -312,11 +387,98 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </button>
       </header>
 
-      {/* Main Centered Auth Canvas */}
       <main className="flex-1 flex flex-col items-center justify-center px-6 py-6">
+        {view === 'suspended' && suspendedState && (
+          <div className="w-full max-w-md bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 text-center space-y-5 shadow-lg">
+            <div className="w-16 h-16 mx-auto rounded-full bg-red-500/15 text-red-500 flex items-center justify-center">
+              <ShieldAlert className="w-9 h-9" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="font-display text-2xl font-bold text-[#102A43] dark:text-white leading-tight">
+                This account is not allowed to use {appName}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                {suspendedState.accountStatus === 'banned'
+                  ? `Your account has been permanently restricted due to a policy violation.`
+                  : `We noticed activity on this account that goes against ${appName}'s Terms of Service.`}
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-[#F4F6F8] dark:bg-[#1F2C34] text-left space-y-1">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-red-500">
+                Status: {suspendedState.accountStatus === 'banned' ? 'Banned' : 'Suspended'}
+              </div>
+              <p className="text-xs text-[#102A43] dark:text-slate-200 leading-relaxed">
+                {suspendedState.reason}
+              </p>
+            </div>
+
+            {error && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-300 text-xs text-left">
+                {error}
+              </div>
+            )}
+
+            {appealSent ? (
+              <div className="p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 text-xs font-medium flex items-center gap-2 text-left">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Your review request has been submitted. Our safety team will review your account shortly.</span>
+              </div>
+            ) : showAppealForm ? (
+              <form onSubmit={handleAppealSubmit} className="space-y-3 text-left">
+                <textarea
+                  required
+                  rows={3}
+                  maxLength={500}
+                  value={appealReason}
+                  onChange={(e) => setAppealReason(e.target.value)}
+                  placeholder="Explain why you believe this restriction was a mistake..."
+                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs text-[#102A43] dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAppealForm(false)}
+                    className="flex-1 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={appealSending}
+                    className="flex-1 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    {appealSending ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Submit Review'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAppealForm(true)}
+                className="w-full min-h-[48px] rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
+              >
+                Request a review
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                onClearSuspendedNotice?.();
+                setSuspendedState(null);
+                setError(null);
+                setView('welcome');
+              }}
+              className="w-full min-h-[44px] rounded-full border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1F2C34]"
+            >
+              Register or Sign In with Another Account
+            </button>
+          </div>
+        )}
+
         {view === 'welcome' && (
           <div className="w-full max-w-md flex flex-col items-center text-center">
-            {/* App Name & Optional Custom Logo (Tap 15 times for Admin Login) */}
             <button
               type="button"
               onClick={handleAppNameTap}
@@ -335,7 +497,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <span>{appName}</span>
             </button>
 
-            {/* 3 Shield-Check Privacy Bullets (matching Zangi structure) */}
             <ul className="mt-8 w-full space-y-5 text-left">
               {siteConfig.welcomeBullets.map((bullet, idx) => (
                 <li key={idx} className="flex items-start gap-3.5">
@@ -347,7 +508,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               ))}
             </ul>
 
-            {/* Centered Tagline */}
             <p className="mt-9 text-lg font-medium text-slate-500 dark:text-slate-400">
               {siteConfig.tagline || 'Be Private'}
             </p>
@@ -362,7 +522,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     Invited by {pendingInvite.refName || 'a friend'}
                   </div>
                   <div className="text-[11px] text-slate-600 dark:text-slate-300 font-mono-tabular">
-                    Private Number: {formatPrivateNumber(pendingInvite.number)}
+                    MEET YOU Number: {formatPrivateNumber(pendingInvite.number)}
                   </div>
                 </div>
               </div>
@@ -375,7 +535,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             )}
 
-            {/* Primary Register CTA */}
             <button
               type="button"
               onClick={handleOpenRegister}
@@ -385,7 +544,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               Register
             </button>
 
-            {/* Terms & Privacy Checkbox */}
             <div
               className={`mt-5 w-full flex items-start gap-3 text-left transition-transform ${
                 termsErrorPulse ? 'scale-[1.02]' : ''
@@ -421,7 +579,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 >
                   Terms of Use
                 </button>{' '}
-                and{' '}
+                ,{' '}
                 <button
                   type="button"
                   onClick={() => setLegalModal('privacy')}
@@ -430,10 +588,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 >
                   Privacy Policy
                 </button>
+                , and{' '}
+                <button
+                  type="button"
+                  onClick={() => setLegalModal('faq')}
+                  style={{ color: darkMode ? '#87CEEB' : accent }}
+                  className="font-medium hover:underline"
+                >
+                  Website FAQ
+                </button>
+                .
               </p>
             </div>
 
-            {/* Transfer Data from Old Device */}
             <div className="mt-9 flex flex-col items-center gap-3">
               <button
                 type="button"
@@ -463,7 +630,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </button>
             </div>
 
-            {/* Bottom Sign In Section */}
             <div className="mt-10 flex flex-col items-center gap-2.5">
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 If you already have an account please
@@ -485,7 +651,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
-        {/* Registration Screen: Name + Password ONLY */}
         {view === 'register' && (
           <div className="w-full max-w-md bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
             <div className="text-center space-y-1.5">
@@ -507,10 +672,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <span>{appName}</span>
               </button>
               <h1 className="font-display text-xl font-bold text-[#102A43] dark:text-white">
-                Create Private Account
+                Create Account
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Enter your name to get a unique 10-digit chat number. Setting a password is completely optional.
+                Choose any display name to receive your personal 10-digit MEET YOU Number. Password is optional.
               </p>
             </div>
 
@@ -536,7 +701,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     autoFocus
                     value={nameInput}
                     onChange={(e) => setNameInput(e.target.value)}
-                    placeholder="Enter your name"
+                    placeholder="Enter any name you want"
                     className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0D1B2A] text-sm text-[#102A43] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#87CEEB]"
                   />
                 </div>
@@ -624,7 +789,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
-        {/* 10-Digit Private Number Reveal Screen */}
         {view === 'number-reveal' && createdUser && (
           <div className="w-full max-w-md bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 text-center space-y-6">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-[#EAF7FC] dark:bg-[#16324F] flex items-center justify-center">
@@ -636,13 +800,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 Welcome, {createdUser.displayName}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Your private account is ready. Share your 10-digit {appName} Number below to let others find and chat with you.
+                Your account is ready. Share your 10-digit {appName} Number below so friends can chat and call with you.
               </p>
             </div>
 
             <div className="p-5 rounded-2xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200 dark:border-slate-700 space-y-3">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-400">
-                Your 10-Digit Private Number
+                Your 10-Digit {appName} Number
               </div>
               <div
                 className="font-mono-tabular text-3xl font-bold tracking-wider"
@@ -681,7 +845,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
-        {/* Sign In Screen: Name (or 10-Digit Number) + Password */}
         {view === 'signin' && (
           <div className="w-full max-w-md bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
             <div className="text-center space-y-1.5">
@@ -706,7 +869,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 Sign in to your account
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Use your Name or 10-digit Private Number (leave password blank if you skipped it).
+                Use your Name or 10-digit MEET YOU Number (leave password blank if you skipped it).
               </p>
             </div>
 
@@ -797,7 +960,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </form>
 
             <div className="text-center text-xs text-slate-500 dark:text-slate-400">
-              Need a new Private Number?{' '}
+              Need a new number?{' '}
               <button
                 type="button"
                 onClick={() => {
@@ -816,7 +979,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
-        {/* Hidden 15-Tap Admin Login Screen */}
         {view === 'admin' && (
           <div className="w-full max-w-md bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5">
             <div className="space-y-1.5">
@@ -896,63 +1058,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         )}
       </main>
 
-      {/* Footer */}
       <footer className="pb-5 px-6 text-center text-[11px] text-slate-400">
-        {siteConfig.footerText || `${appName} Private Communication Platform`}
+        {siteConfig.footerText || `${appName} Communication Platform`}
       </footer>
 
-      {/* Terms / Privacy Modal */}
-      {legalModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setLegalModal(null)}
-        >
-          <div
-            className="max-w-lg w-full bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 max-h-[84vh] flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div>
-                <h2 className="font-display text-lg font-bold text-[#102A43] dark:text-white">
-                  {legalModal === 'terms' ? `${appName} Terms of Use` : `${appName} Privacy Policy`}
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Zero-Phone Registration · Permanent Accounts · End-to-End Encrypted
-                </p>
-              </div>
-              <button type="button" onClick={() => setLegalModal(null)} className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#16324F]">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-              {(legalModal === 'terms' ? siteConfig.termsText : siteConfig.privacyText)
-                .split(/\n{2,}/)
-                .filter(Boolean)
-                .map((section, idx) => (
-                  <div
-                    key={idx}
-                    className="p-3 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200/70 dark:border-slate-800 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap"
-                  >
-                    {section}
-                  </div>
-                ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setAcceptedTerms(true);
-                setLegalModal(null);
-              }}
-              style={{ backgroundColor: accent }}
-              className="w-full py-2.5 rounded-xl text-white text-sm font-semibold"
-            >
-              Accept &amp; Close
-            </button>
-          </div>
-        </div>
-      )}
+      <LegalModal
+        open={Boolean(legalModal)}
+        initialTab={legalModal || 'terms'}
+        siteConfig={siteConfig}
+        onClose={() => setLegalModal(null)}
+      />
 
-      {/* Transfer Data from Old Device Modal */}
       {showTransferModal && (
         <div
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
@@ -974,11 +1090,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 onClick={() => setShowTransferModal(false)}
                 className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#16324F]"
               >
-                <X className="w-4 h-4" />
+                <ArrowLeft className="w-4 h-4" />
               </button>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Enter your 10-digit Private Number and account password from your previous device to restore your chats, contacts, and active session on this device.
+              Enter your 10-digit {appName} Number and account password from your previous device to restore your chats and contacts on this device.
             </p>
             {error && (
               <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
@@ -988,7 +1104,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             )}
             <form onSubmit={handleTransferSignIn} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1">10-Digit Private Number</label>
+                <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-1">10-Digit Number</label>
                 <input
                   type="text"
                   required

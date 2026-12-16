@@ -136,7 +136,17 @@ export async function apiFetch<T = unknown>(url: string, options: RequestInit = 
             'Server rejected POST method (405). Ensure API backend / Cloudflare Worker routing is active for /api/*.',
           );
         }
-        throw new Error(typeof parsed.error === 'string' ? parsed.error : `Request failed (${res.status})`);
+        const err = new Error(
+          typeof parsed.error === 'string' ? parsed.error : `Request failed (${res.status})`,
+        ) as Error & {
+          status?: number;
+          accountStatus?: string;
+          suspensionReason?: string;
+        };
+        err.status = res.status;
+        if (typeof parsed.accountStatus === 'string') err.accountStatus = parsed.accountStatus;
+        if (typeof parsed.reason === 'string') err.suspensionReason = parsed.reason;
+        throw err;
       }
       return parsed as T;
     } catch (err) {
@@ -220,14 +230,52 @@ export async function loginAdminPortal(payload: {
   return res;
 }
 
-export async function restoreSession(): Promise<{ token: string; user: UserProfile; siteConfig: SiteConfig } | null> {
+export async function submitSuspendedAppealApi(payload: {
+  identifier: string;
+  reason: string;
+}): Promise<{ ok: boolean; id?: string }> {
+  return apiFetch('/api/auth/appeal', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function restoreSession(): Promise<{
+  token: string;
+  user: UserProfile;
+  siteConfig: SiteConfig;
+} | {
+  suspended: {
+    accountStatus: 'suspended' | 'banned';
+    reason: string;
+    name?: string;
+    number?: string;
+    siteConfig: SiteConfig;
+  };
+} | null> {
   try {
     const res = await apiFetch<{
       authenticated?: boolean;
       token?: string;
       user?: UserProfile | null;
+      accountStatus?: 'suspended' | 'banned';
+      reason?: string;
+      suspendedName?: string;
+      suspendedNumber?: string;
       siteConfig: SiteConfig;
     }>('/api/auth/me');
+    if (res.accountStatus === 'suspended' || res.accountStatus === 'banned') {
+      setSessionToken(null);
+      return {
+        suspended: {
+          accountStatus: res.accountStatus,
+          reason: res.reason || 'Violation of platform community guidelines.',
+          name: res.suspendedName,
+          number: res.suspendedNumber,
+          siteConfig: res.siteConfig,
+        },
+      };
+    }
     if (res.authenticated === false || !res.token || !res.user) {
       setSessionToken(null);
       return null;
@@ -736,9 +784,64 @@ export async function createCallRecordApi(payload: {
   return res.call;
 }
 
+let cachedRtcConfig: { iceServers: RTCIceServer[]; expiresAt: number } | null = null;
+let rtcPrefetchPromise: Promise<{ iceServers: RTCIceServer[] }> | null = null;
+
+export async function getRtcConfigCached(): Promise<{ iceServers: RTCIceServer[] }> {
+  const now = Date.now();
+  if (cachedRtcConfig && cachedRtcConfig.expiresAt > now) {
+    return { iceServers: cachedRtcConfig.iceServers };
+  }
+  if (!rtcPrefetchPromise) {
+    rtcPrefetchPromise = apiFetch<{ iceServers: RTCIceServer[] }>('/api/rtc-config')
+      .then((res) => {
+        const list =
+          Array.isArray(res?.iceServers) && res.iceServers.length > 0
+            ? res.iceServers
+            : [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+        cachedRtcConfig = { iceServers: list, expiresAt: Date.now() + 5 * 60_000 };
+        return { iceServers: list };
+      })
+      .catch(() => ({
+        iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }],
+      }))
+      .finally(() => {
+        rtcPrefetchPromise = null;
+      });
+  }
+  return rtcPrefetchPromise;
+}
+
+export function prefetchRtcConfig(): void {
+  void getRtcConfigCached();
+}
+
+export async function pollPendingCallsApi(): Promise<{
+  offers: Array<{ offer: Record<string, unknown>; candidates: Array<{ fromUid: string; candidate: unknown }> }>;
+  signals: Array<Record<string, unknown>>;
+}> {
+  return apiFetch('/api/calls/pending');
+}
+
+export async function sendCallSignalFallbackApi(
+  callId: string,
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; delivered?: number; queued?: boolean }> {
+  return apiFetch(`/api/calls/${encodeURIComponent(callId)}/signal`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function updateCallRecordApi(
   callId: string,
-  patch: { status?: CallRecord['status']; durationSec?: number },
+  patch: {
+    status?: CallRecord['status'];
+    durationSec?: number;
+    recordingUrl?: string;
+    recordingMime?: string;
+    recordingSize?: number;
+  },
 ): Promise<CallRecord> {
   const res = await apiFetch<{ call: CallRecord }>(`/api/calls/${encodeURIComponent(callId)}`, {
     method: 'PATCH',
@@ -834,9 +937,35 @@ export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
 export async function adminFetchConversationMessages(convId: string): Promise<{
   conversation: Conversation;
   members: ConversationMember[];
+  pendingMembers?: PendingGroupMember[];
   messages: ChatMessage[];
 }> {
   return apiFetch(`/api/admin/conversations/${encodeURIComponent(convId)}/messages`);
+}
+
+export async function adminJoinConversationApi(convId: string): Promise<{ ok: boolean; conversation: Conversation }> {
+  return apiFetch(`/api/admin/conversations/${encodeURIComponent(convId)}/join`, { method: 'POST' });
+}
+
+export async function adminCreateGroupApi(payload: {
+  title: string;
+  description?: string;
+  photoURL?: string;
+  memberUids?: string[];
+  onlyAdminsPost?: boolean;
+  approveNewMembers?: boolean;
+  allowMediaSharing?: boolean;
+  allowPollsAndEvents?: boolean;
+  topicsEnabled?: boolean;
+}): Promise<{ conversation: Conversation }> {
+  return apiFetch('/api/admin/conversations', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminClearConversationApi(convId: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/admin/conversations/${encodeURIComponent(convId)}/clear`, { method: 'POST' });
 }
 
 export async function adminInjectMessage(

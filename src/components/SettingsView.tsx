@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Ban,
   Bell,
-  Calendar,
   Camera,
   Check,
   CheckCircle2,
@@ -13,6 +12,7 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   Fingerprint,
   Heart,
   HelpCircle,
@@ -36,7 +36,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Star,
+  Sparkles,
   Sticker as StickerIcon,
   Sun,
   Timer,
@@ -44,6 +44,7 @@ import {
   Upload,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -54,8 +55,6 @@ import {
   deletePasskeyApi,
   deleteStickerApi,
   fetchBlockedUsers,
-  fetchScheduledCallsApi,
-  fetchStarredMessages,
   fetchStickersApi,
   fetchStorageSummaryApi,
   linkDeviceSessionApi,
@@ -80,7 +79,7 @@ import {
   type MessageFontSize,
 } from '../lib/appearance';
 import { safeCopyText } from '../lib/browserCompat';
-import { formatFileSize, uploadMediaFile } from '../lib/media';
+import { formatFileSize, isVideoUrl, uploadMediaFile } from '../lib/media';
 import { requestBrowserNotificationPermission } from '../lib/notifications';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
@@ -91,9 +90,7 @@ import {
   type BlockedUser,
   type ContactItem,
   type PrivacySettings,
-  type ScheduledCallItem,
   type SiteConfig,
-  type StarredMessage,
   type StickerItem,
   type StorageLargeFileItem,
   type StorageSummaryResponse,
@@ -193,8 +190,6 @@ type ActiveSubSheet =
   | 'qr'
   | 'mood'
   | 'favourites'
-  | 'events'
-  | 'starred'
   | 'devices'
   | 'account'
   | 'privacy'
@@ -237,10 +232,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [privacy, setPrivacy] = useState<PrivacySettings>(currentUser.privacy || DEFAULT_PRIVACY);
 
   const [blockedUsers, setBlockedUsers] = useState<BlockedUser[]>([]);
-  const [starred, setStarred] = useState<StarredMessage[]>([]);
   const [stickers, setStickers] = useState<StickerItem[]>([]);
-  const [scheduledCalls, setScheduledCalls] = useState<ScheduledCallItem[]>([]);
   const [showStickerCreator, setShowStickerCreator] = useState(false);
+  const [uploadingCallVideo, setUploadingCallVideo] = useState(false);
 
   const [copiedNumber, setCopiedNumber] = useState(false);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
@@ -348,7 +342,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [helpTab, setHelpTab] = useState<'terms' | 'privacy'>('terms');
+  const [helpTab, setHelpTab] = useState<'terms' | 'privacy' | 'faq'>('terms');
 
   const inviteUrl = useMemo(() => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -384,16 +378,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const loadAuxData = async () => {
     try {
-      const [b, s, stk, sched] = await Promise.all([
+      const [b, stk] = await Promise.all([
         fetchBlockedUsers().catch(() => []),
-        fetchStarredMessages().catch(() => []),
         fetchStickersApi().catch(() => []),
-        fetchScheduledCallsApi().catch(() => []),
       ]);
       setBlockedUsers(b);
-      setStarred(s);
       setStickers(stk);
-      setScheduledCalls(sched);
     } catch {
       // ignore
     }
@@ -571,7 +561,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       exportedAt: new Date().toISOString(),
       profile: currentUser,
       blockedUsers,
-      starredMessages: starred,
     };
     const blob = new Blob([JSON.stringify(exportObj, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -594,8 +583,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleQrConnectTarget = async (rawValue: string) => {
-    const digits = rawValue.replace(/\D/g, '');
-    const match10 = digits.length >= 10 ? digits.slice(0, 10) : '';
+    const inviteMatch = rawValue.match(/invite=(\d{10})/i);
+    const collapsed = rawValue.replace(/[-.\s()]/g, '');
+    const tenMatch = collapsed.match(/([2-9]\d{9})/);
+    const digitsOnly = rawValue.replace(/\D/g, '');
+    const match10 =
+      inviteMatch?.[1] || tenMatch?.[1] || (digitsOnly.length >= 10 ? digitsOnly.slice(-10) : '');
     if (match10.length !== 10) {
       setError('Enter or scan a valid 10-digit Private Number or profile QR link.');
       return;
@@ -757,20 +750,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       detail: favourites.length ? `${favourites.length}` : undefined,
       icon: <ListChecks className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('favourites'),
-    },
-    {
-      id: 'events',
-      label: 'Events & Scheduled calls',
-      detail: scheduledCalls.length ? `${scheduledCalls.length}` : 'New',
-      icon: <Calendar className="w-4.5 h-4.5" />,
-      onClick: () => setActiveSheet('events'),
-    },
-    {
-      id: 'starred',
-      label: 'Starred',
-      detail: starred.length ? `${starred.length}` : undefined,
-      icon: <Star className="w-4.5 h-4.5" />,
-      onClick: () => setActiveSheet('starred'),
     },
     {
       id: 'devices',
@@ -962,6 +941,145 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <ChevronRight className="w-4 h-4 text-[#87CEEB]" />
           </button>
         )}
+
+        {/* Founder-only Custom Video Call Stream */}
+        {currentUser.role === 'founder' && (
+          <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Video className="w-4.5 h-4.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold text-[#102A43] dark:text-white">
+                    Founder Video Call Stream
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Plays your uploaded video while ringing and during video calls instead of live camera.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(currentUser.useCustomCallVideo)}
+                onClick={async () => {
+                  try {
+                    const updated = await updateMyProfile({
+                      useCustomCallVideo: !currentUser.useCustomCallVideo,
+                    });
+                    onProfileUpdated(updated);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Unable to toggle call video.');
+                  }
+                }}
+                className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                  currentUser.useCustomCallVideo ? 'bg-[#0284C7] dark:bg-[#87CEEB]' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                    currentUser.useCustomCallVideo ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+            {currentUser.customCallVideoUrl && (
+              <video
+                src={currentUser.customCallVideoUrl}
+                controls
+                muted
+                playsInline
+                className="w-full max-h-40 rounded-xl bg-black object-cover"
+              />
+            )}
+            <div className="flex items-center gap-2">
+              <label className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{uploadingCallVideo ? 'Uploading video...' : 'Upload Call Video'}</span>
+                <input
+                  type="file"
+                  accept="video/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setUploadingCallVideo(true);
+                    setError(null);
+                    try {
+                      const uploaded = await uploadMediaFile(file, file.name);
+                      const updated = await updateMyProfile({
+                        customCallVideoUrl: uploaded.mediaUrl,
+                        useCustomCallVideo: true,
+                      });
+                      onProfileUpdated(updated);
+                      flash('Founder video call stream saved.');
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Unable to upload call video.');
+                    } finally {
+                      setUploadingCallVideo(false);
+                    }
+                  }}
+                />
+              </label>
+              {currentUser.customCallVideoUrl && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const updated = await updateMyProfile({ customCallVideoUrl: '', useCustomCallVideo: false });
+                      onProfileUpdated(updated);
+                      flash('Cleared custom call video.');
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Unable to clear call video.');
+                    }
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-red-500"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Admin CMS Custom Features (settings_card) */}
+        {(siteConfig?.customFeatures || [])
+          .filter((f) => f.enabled && f.placement === 'settings_card')
+          .map((feat) => {
+            const safeUrl = feat.ctaUrl && /^(https?:\/\/|\/)/i.test(feat.ctaUrl.trim()) ? feat.ctaUrl.trim() : '';
+            return (
+              <div
+                key={feat.id}
+                className="p-4 rounded-2xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-display font-bold text-sm text-[#102A43] dark:text-white">
+                    <Sparkles className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB]" />
+                    <span>{feat.title}</span>
+                  </div>
+                  {feat.badge && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[10px] font-semibold">
+                      {feat.badge}
+                    </span>
+                  )}
+                </div>
+                {feat.description && (
+                  <p className="text-xs text-slate-500 dark:text-slate-300 leading-relaxed">{feat.description}</p>
+                )}
+                {safeUrl && (
+                  <a
+                    href={safeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline"
+                  >
+                    <span>{feat.ctaLabel || 'Open link'}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            );
+          })}
 
         {/* Group 1 Card (matching IMG_6992) */}
         <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
@@ -1517,79 +1635,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            {activeSheet === 'events' && (
-              <div className="space-y-3">
-                {scheduledCalls.length === 0 ? (
-                  <p className="text-xs text-slate-500">No upcoming scheduled calls or events.</p>
-                ) : (
-                  scheduledCalls.map((sc) => (
-                    <div key={sc.id} className="p-3 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] text-xs space-y-1">
-                      <div className="font-semibold text-[#102A43] dark:text-white">{sc.title}</div>
-                      <div className="text-slate-500">
-                        With {sc.peerName} · {new Date(sc.scheduledAt).toLocaleString()}
-                      </div>
-                    </div>
-                  ))
-                )}
-                {onOpenCalls && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSheet(null);
-                      onOpenCalls();
-                    }}
-                    className="w-full min-h-[42px] rounded-xl bg-[#0284C7] text-white text-xs font-semibold"
-                  >
-                    Open Calls &amp; Schedule
-                  </button>
-                )}
-              </div>
-            )}
-
-            {activeSheet === 'starred' && (
-              <div className="min-h-[340px] flex flex-col">
-                {starred.length === 0 ? (
-                  <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-10 space-y-4">
-                    <div className="w-20 h-20 rounded-full bg-[#0284C7]/15 dark:bg-[#0284C7]/20 flex items-center justify-center">
-                      <div className="w-14 h-14 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] flex items-center justify-center text-white dark:text-[#102A43] shadow-sm">
-                        <Star className="w-7 h-7" />
-                      </div>
-                    </div>
-                    <div className="space-y-1.5 max-w-xs">
-                      <h3 className="font-display font-bold text-lg text-[#102A43] dark:text-white">
-                        No starred messages
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                        Tap and hold on any message to star it, so you can easily find it later.
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-2 max-h-80 overflow-y-auto">
-                    {starred.map((s) => (
-                      <button
-                        key={s.msgId}
-                        type="button"
-                        onClick={() => {
-                          if (onOpenChat) {
-                            setActiveSheet(null);
-                            onOpenChat(s.convId);
-                          }
-                        }}
-                        className="w-full text-left p-3.5 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 text-xs hover:border-[#87CEEB] transition-colors"
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="font-semibold text-[#102A43] dark:text-white">{s.senderName}</span>
-                          <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
-                        </div>
-                        <div className="text-slate-500 dark:text-slate-300 truncate">{s.previewText}</div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
             {activeSheet === 'devices' && (
               <div className="space-y-5 pt-1">
                 {/* Illustration matching IMG_7021 */}
@@ -1621,28 +1666,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </p>
                     {showDevicesLearnMore && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 bg-[#F4F6F8] dark:bg-[#0B1929] rounded-xl p-2.5">
-                        Linked devices stay synced in real time via encrypted session tokens. You can revoke any device anytime.
+                        Linked devices stay synced in real time so you can continue your chats anywhere.
                       </p>
                     )}
                   </div>
-                </div>
-
-                {/* Services card matching IMG_7021 */}
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">Services</div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveSheet('events')}
-                    className="w-full px-4 py-3.5 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 flex items-center justify-between text-sm text-[#102A43] dark:text-white hover:border-[#87CEEB]"
-                  >
-                    <span className="flex items-center gap-3">
-                      <span className="w-8 h-8 rounded-full bg-slate-200 dark:bg-[#1C2A33] flex items-center justify-center">
-                        <Calendar className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-                      </span>
-                      <span className="font-medium">Connected calendars</span>
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400" />
-                  </button>
                 </div>
 
                 {/* Active sessions */}
@@ -2544,7 +2571,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {activeSheet === 'stickers' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <div className="text-xs text-slate-500">Create custom die-cut or photo stickers for chats.</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Turn photos or short videos into custom chat stickers.
+                  </div>
                   <button
                     type="button"
                     onClick={() => setShowStickerCreator(true)}
@@ -2556,8 +2585,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="grid grid-cols-4 gap-2 max-h-64 overflow-y-auto">
                   {stickers.map((s) => (
                     <div key={s.id} className="relative group p-2 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] flex flex-col items-center">
-                      <img src={s.imageUrl} alt={s.name} className="w-16 h-16 object-contain" />
-                      <span className="text-[10px] truncate w-full text-center mt-1">{s.name}</span>
+                      {isVideoUrl(s.imageUrl) ? (
+                        <video
+                          src={s.imageUrl}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          className="w-16 h-16 object-contain rounded"
+                        />
+                      ) : (
+                        <img src={s.imageUrl} alt={s.name} className="w-16 h-16 object-contain" />
+                      )}
+                      <span className="text-[10px] truncate w-full text-center mt-1 text-[#102A43] dark:text-slate-200">{s.name}</span>
                       {!s.isBuiltIn && (s.creatorUid === currentUser.uid || currentUser.role !== 'user') && (
                         <button
                           type="button"
@@ -3162,7 +3202,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {showNetworkStats && (
                         <div className="mt-2 text-xs text-slate-500 dark:text-slate-300 space-y-1 font-mono-tabular">
                           <div>Active sessions: {currentUser.sessions?.length || 1}</div>
-                          <div>Saved contacts: {contacts.length} · Starred items: {starred.length}</div>
+                          <div>Saved contacts: {contacts.length} · Favourites: {favourites.length}</div>
                           <div>Custom stickers synced: {myCustomStickers.length}</div>
                         </div>
                       )}
@@ -3359,15 +3399,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div className="p-2.5 rounded-xl bg-[#EAF7FC] dark:bg-[#0B1929] border border-[#87CEEB]/30 flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
-                    <span className="font-semibold text-[#102A43] dark:text-white">ECDH P-256 + AES-256</span>
+                    <span className="font-semibold text-[#102A43] dark:text-white">Private Messaging</span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-[#EAF7FC] dark:bg-[#0B1929] border border-[#87CEEB]/30 flex items-center gap-2">
                     <Lock className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
-                    <span className="font-semibold text-[#102A43] dark:text-white">Zero Phone / Email</span>
+                    <span className="font-semibold text-[#102A43] dark:text-white">Safe Community</span>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800">
+                <div className="grid grid-cols-3 p-1 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800">
                   <button
                     type="button"
                     onClick={() => setHelpTab('terms')}
@@ -3390,23 +3430,91 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     Privacy Policy
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setHelpTab('faq')}
+                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                      helpTab === 'faq'
+                        ? 'bg-white dark:bg-[#1C2A33] text-[#102A43] dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    FAQ
+                  </button>
                 </div>
 
                 <div className="space-y-2.5 max-h-[48vh] overflow-y-auto pr-1">
-                  {(helpTab === 'terms'
-                    ? siteConfig?.termsText || 'MEET YOU Terms of Use.'
-                    : siteConfig?.privacyText || 'MEET YOU Privacy Policy.'
-                  )
-                    .split(/\n{2,}/)
-                    .filter(Boolean)
-                    .map((para, idx) => (
-                      <div
-                        key={idx}
-                        className="p-3 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap"
-                      >
-                        {para}
-                      </div>
-                    ))}
+                  {helpTab === 'faq' ? (
+                    <>
+                      {(siteConfig?.faqItems && siteConfig.faqItems.length > 0
+                        ? siteConfig.faqItems
+                        : [
+                            {
+                              id: 'faq_1',
+                              question: 'How do I add a friend?',
+                              answer: 'Tap the Start Chat button on the Chats tab and select Add Contact, then enter their 10-digit Private Number.',
+                            },
+                            {
+                              id: 'faq_2',
+                              question: 'How do I send photos or videos?',
+                              answer: 'Tap the camera button next to the message box to take a photo or record a video immediately, or tap + to pick from your gallery.',
+                            },
+                          ]
+                      ).map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800 space-y-1"
+                        >
+                          <div className="text-xs font-bold text-[#102A43] dark:text-white">{item.question}</div>
+                          <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
+                            {item.answer}
+                          </div>
+                        </div>
+                      ))}
+                      {(siteConfig?.customFeatures || [])
+                        .filter((f) => f.enabled && f.placement === 'faq')
+                        .map((feat) => {
+                          const safeUrl = feat.ctaUrl && /^(https?:\/\/|\/)/i.test(feat.ctaUrl.trim()) ? feat.ctaUrl.trim() : '';
+                          return (
+                            <div
+                              key={feat.id}
+                              className="p-3.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] border border-[#87CEEB]/30 space-y-1"
+                            >
+                              <div className="text-xs font-bold text-[#102A43] dark:text-white">{feat.title}</div>
+                              {feat.description && (
+                                <div className="text-xs text-slate-600 dark:text-slate-300">{feat.description}</div>
+                              )}
+                              {safeUrl && (
+                                <a
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline"
+                                >
+                                  <span>{feat.ctaLabel || 'Learn more'}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </>
+                  ) : (
+                    (helpTab === 'terms'
+                      ? siteConfig?.termsText || 'Welcome to MEET YOU. Be respectful and enjoy staying connected.'
+                      : siteConfig?.privacyText || 'MEET YOU respects your privacy and keeps your profile controls in your hands.'
+                    )
+                      .split(/\n{2,}/)
+                      .filter(Boolean)
+                      .map((para, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap"
+                        >
+                          {para}
+                        </div>
+                      ))
+                  )}
                 </div>
               </div>
             )}

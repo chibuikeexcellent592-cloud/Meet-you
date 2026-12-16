@@ -5,7 +5,6 @@ import {
   BarChart3,
   Bell,
   BellOff,
-  Calendar,
   Camera,
   Check,
   CheckCheck,
@@ -46,7 +45,6 @@ import {
   Shield,
   Smile,
   Sparkles,
-  Star,
   Sticker as StickerIcon,
   Timer,
   Trash2,
@@ -71,7 +69,6 @@ import {
   fetchConversationDetail,
   fetchMessagesApi,
   fetchScheduledMessagesApi,
-  fetchStarredMessages,
   fetchStickersApi,
   fetchUserById,
   fetchUserDirectory,
@@ -82,7 +79,6 @@ import {
   scheduleMessageApi,
   searchUsersApi,
   sendMessageApi,
-  toggleStarMessageApi,
   unblockUserApi,
   updateChatPrefsApi,
   updateConversationApi,
@@ -102,7 +98,8 @@ import {
   type ChatAppearanceSettings,
 } from '../lib/appearance';
 import { safeCopyText, safeRandomUUID } from '../lib/browserCompat';
-import { formatDuration, formatFileSize, uploadMediaFile } from '../lib/media';
+import { formatDuration, formatFileSize, isVideoUrl, uploadMediaFile } from '../lib/media';
+import { loadCachedMessages, saveCachedMessages } from '../lib/offlineCache';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
 import { ForwardModal } from './ForwardModal';
@@ -124,7 +121,6 @@ import {
   type PendingGroupMember,
   type ScheduledMessageItem,
   type SiteConfig,
-  type StarredMessage,
   type StickerItem,
   type UserChatPointer,
   type UserProfile,
@@ -492,11 +488,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
-  const [infoSubView, setInfoSubView] = useState<'main' | 'media' | 'starred'>('main');
+  const [infoSubView, setInfoSubView] = useState<'main' | 'media'>('main');
   const [infoMediaTab, setInfoMediaTab] = useState<'media' | 'docs' | 'links'>('media');
   const [editingNickname, setEditingNickname] = useState(false);
   const [convSettings, setConvSettings] = useState<LocalConvSettings>(() => loadLocalConvSettings(convId));
-  const [chatStarred, setChatStarred] = useState<StarredMessage[]>([]);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<'terms' | 'privacy' | null>(null);
   const [dismissedSmartMsgId, setDismissedSmartMsgId] = useState<string | null>(null);
@@ -521,16 +516,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
+  const [cameraMode, setCameraMode] = useState<'photo' | 'video'>('photo');
+  const [cameraRecording, setCameraRecording] = useState(false);
+  const [cameraRecordSec, setCameraRecordSec] = useState(0);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [msgWindowCount, setMsgWindowCount] = useState(80);
   const [showPollModal, setShowPollModal] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
   const [pollAllowMultiple, setPollAllowMultiple] = useState(false);
-  const [showEventModal, setShowEventModal] = useState(false);
-  const [eventTitle, setEventTitle] = useState('');
-  const [eventStartsAt, setEventStartsAt] = useState('');
-  const [eventLocation, setEventLocation] = useState('');
-  const [eventDescription, setEventDescription] = useState('');
   const [appearance, setAppearance] = useState<ChatAppearanceSettings>(() =>
     currentUser.chatAppearance || loadChatAppearance(currentUser.uid),
   );
@@ -577,6 +571,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const cameraFallbackRef = useRef<HTMLInputElement | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraRecorderRef = useRef<MediaRecorder | null>(null);
+  const cameraChunksRef = useRef<Blob[]>([]);
+  const cameraRecordTimerRef = useRef<number | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
@@ -600,6 +597,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       setMembers(detail.members);
       setPendingMembers(nextPending);
       setRawMessages(msgs);
+      saveCachedMessages(convId, msgs);
       setGroupTitleDraft(detail.conversation.title || '');
       setGroupDescDraft(detail.conversation.description || '');
 
@@ -671,11 +669,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       }
     } else {
       setPendingMembers([]);
+      const diskMsgs = loadCachedMessages(convId);
+      if (diskMsgs.length > 0) {
+        setRawMessages(diskMsgs);
+      }
     }
 
     const initialUnread = chats.find((c) => c.convId === convId)?.unreadCount || 0;
     setUnreadDividerCount(initialUnread);
     setFloatingUnreadCount(0);
+    setMsgWindowCount(80);
     setReplyingTo(null);
     setEditingMsg(null);
     setFocusedMsg(null);
@@ -708,12 +711,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     void loadConversation();
     void loadStickers();
     void loadScheduledQueue();
-    void fetchStarredMessages()
-      .then((list) => setChatStarred(list.filter((s) => s.convId === convId)))
-      .catch(() => {});
   }, [convId, currentUser.uid]);
 
   useEffect(() => {
+    if (rawMessages.length > 0) {
+      saveCachedMessages(convId, rawMessages);
+    }
     if (!conversation) return;
     setConversationCache(convId, {
       conversation,
@@ -723,7 +726,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       peerProfile,
       fetchedAt: Date.now(),
     });
-  }, [convId, conversation, members, pendingMembers, rawMessages, peerProfile]);
+  }, [convId, currentUser.uid, conversation, members, pendingMembers, rawMessages, peerProfile]);
 
   useEffect(() => {
     if (openInfoInitially) {
@@ -774,6 +777,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     return () => {
       window.removeEventListener(APPEARANCE_EVENT, handleAppearance);
       observer.disconnect();
+      if (cameraRecordTimerRef.current) {
+        clearInterval(cameraRecordTimerRef.current);
+        cameraRecordTimerRef.current = null;
+      }
+      if (cameraRecorderRef.current && cameraRecorderRef.current.state !== 'inactive') {
+        try {
+          cameraRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+        cameraRecorderRef.current = null;
+      }
       if (cameraStreamRef.current) {
         cameraStreamRef.current.getTracks().forEach((t) => t.stop());
         cameraStreamRef.current = null;
@@ -1283,10 +1298,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   };
 
   const closeCameraModal = () => {
+    if (cameraRecordTimerRef.current) {
+      clearInterval(cameraRecordTimerRef.current);
+      cameraRecordTimerRef.current = null;
+    }
+    if (cameraRecorderRef.current && cameraRecorderRef.current.state !== 'inactive') {
+      try {
+        cameraRecorderRef.current.onstop = null;
+        cameraRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+      cameraRecorderRef.current = null;
+    }
     if (cameraStreamRef.current) {
       cameraStreamRef.current.getTracks().forEach((t) => t.stop());
       cameraStreamRef.current = null;
     }
+    cameraChunksRef.current = [];
+    setCameraRecording(false);
+    setCameraRecordSec(0);
     setCameraError(null);
     setShowCameraModal(false);
   };
@@ -1294,13 +1325,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const openCameraModal = async () => {
     setShowAttachMenu(false);
     setCameraError(null);
+    setCameraMode('photo');
+    setCameraRecording(false);
+    setCameraRecordSec(0);
     setShowCameraModal(true);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Live camera preview is unavailable here. Use Take / Upload Photo below.');
+      setCameraError('Live camera preview is unavailable here. Use Take / Upload Photo or Video below.');
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: true });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      }
       cameraStreamRef.current = stream;
       setTimeout(() => {
         if (cameraVideoRef.current) {
@@ -1308,7 +1347,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         }
       }, 40);
     } catch {
-      setCameraError('Camera permission denied or unavailable. Use Take / Upload Photo below.');
+      setCameraError('Camera permission denied or unavailable. Use Take / Upload Photo or Video below.');
     }
   };
 
@@ -1341,6 +1380,67 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       setErrorBanner(err instanceof Error ? err.message : 'Unable to send photo.');
     } finally {
       setUploadProgress(null);
+    }
+  };
+
+  const startCameraVideoRecording = () => {
+    const stream = cameraStreamRef.current;
+    if (!stream || typeof MediaRecorder === 'undefined') {
+      cameraFallbackRef.current?.click();
+      return;
+    }
+    const candidates = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+    try {
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      cameraChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) cameraChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        if (cameraRecordTimerRef.current) {
+          clearInterval(cameraRecordTimerRef.current);
+          cameraRecordTimerRef.current = null;
+        }
+        const finalMime = rec.mimeType || mimeType || 'video/webm';
+        const blob = new Blob(cameraChunksRef.current, { type: finalMime });
+        closeCameraModal();
+        if (blob.size === 0) return;
+        const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
+        const file = new File([blob], `video-${Date.now()}.${ext}`, { type: finalMime });
+        try {
+          setUploadProgress(0);
+          const uploaded = await uploadMediaFile(file, file.name, setUploadProgress);
+          const sent = await sendMessageApi(convId, {
+            type: 'video',
+            mediaUrl: uploaded.mediaUrl,
+            mediaName: uploaded.fileName,
+            mediaMime: uploaded.mimeType,
+            mediaSize: uploaded.size,
+          });
+          setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
+          onDataChanged?.();
+        } catch (err) {
+          setErrorBanner(err instanceof Error ? err.message : 'Unable to send video.');
+        } finally {
+          setUploadProgress(null);
+        }
+      };
+      cameraRecorderRef.current = rec;
+      rec.start(250);
+      setCameraRecording(true);
+      setCameraRecordSec(0);
+      cameraRecordTimerRef.current = window.setInterval(() => {
+        setCameraRecordSec((s) => s + 1);
+      }, 1000);
+    } catch {
+      cameraFallbackRef.current?.click();
+    }
+  };
+
+  const stopCameraVideoRecording = () => {
+    if (cameraRecorderRef.current && cameraRecorderRef.current.state !== 'inactive') {
+      cameraRecorderRef.current.stop();
     }
   };
 
@@ -1383,37 +1483,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       setRawMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to submit vote.');
-    }
-  };
-
-  const handleCreateEvent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = eventTitle.trim();
-    const startsAt = eventStartsAt.trim();
-    if (!title || !startsAt) {
-      setErrorBanner('Enter an event title and date/time.');
-      return;
-    }
-    try {
-      const sent = await sendMessageApi(convId, {
-        type: 'event',
-        text: title,
-        eventPayload: {
-          title,
-          startsAt,
-          location: eventLocation.trim() || undefined,
-          description: eventDescription.trim() || undefined,
-        },
-      });
-      setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
-      setShowEventModal(false);
-      setEventTitle('');
-      setEventStartsAt('');
-      setEventLocation('');
-      setEventDescription('');
-      onDataChanged?.();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to send event.');
     }
   };
 
@@ -1486,21 +1555,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     setSelectedMsgIds(new Set());
   };
 
-  const handleBatchStarSelected = async () => {
-    const picked = rawMessages.filter((m) => selectedMsgIds.has(m.id));
-    for (const m of picked) {
-      await toggleStarMessageApi({
-        msgId: m.id,
-        convId,
-        senderName: m.senderName || 'Member',
-        previewText: (getDisplayText(m) || m.mediaName || `[${m.type}]`).slice(0, 140),
-      }).catch(() => {});
-    }
-    setSelectedMsgIds(new Set());
-    setCopiedNotice(`Starred ${picked.length} messages`);
-    setTimeout(() => setCopiedNotice(null), 1600);
-  };
-
   const handleBatchDeleteSelected = async () => {
     const picked = rawMessages.filter((m) => selectedMsgIds.has(m.id));
     for (const m of picked) {
@@ -1571,23 +1625,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       void loadConversation();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to update pin.');
-    }
-  };
-
-  const handleStarMessage = async (m: ChatMessage) => {
-    setFocusedMsg(null);
-    try {
-      const res = await toggleStarMessageApi({
-        msgId: m.id,
-        convId,
-        senderName: m.senderName || 'Member',
-        previewText: (getDisplayText(m) || m.mediaName || `[${m.type}]`).slice(0, 140),
-      });
-      setChatStarred(res.items.filter((s) => s.convId === convId));
-      setCopiedNotice(res.starred ? 'Message starred' : 'Removed from starred');
-      setTimeout(() => setCopiedNotice(null), 1800);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to star message.');
     }
   };
 
@@ -1768,14 +1805,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => void handleBatchStarSelected()}
-                title="Star selected"
-                className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center"
-              >
-                <Star className="w-4.5 h-4.5" />
-              </button>
-              <button
-                type="button"
                 onClick={() => void handleBatchDeleteSelected()}
                 title="Delete for me"
                 className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center"
@@ -1810,7 +1839,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       {headerTitle}
                     </span>
                     <VerifiedBadge verified={isPeerVerified} size="xs" />
-                    {isDirect && !isSelfChat && safetyNumber && (
+                    {isDirect && !isSelfChat && !isOfficialChat && safetyNumber && (
                       <Lock className="w-3 h-3 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
                     )}
                     {disappearingSec > 0 && (
@@ -1823,7 +1852,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       : isSelfChat
                         ? 'Private personal cloud notes'
                         : isOfficialChat
-                          ? 'Official Announcements Channel'
+                          ? `Official ${siteConfig?.appName || 'MEET YOU'} account`
                           : isDirect
                             ? peerOnline
                               ? `Online · ${formatPrivateNumber(peerProfile?.privateNumber)}`
@@ -1835,7 +1864,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {isDirect && !isSelfChat && peerProfile && (
+              {isDirect && !isSelfChat && !isOfficialChat && peerProfile && (
                 <div className="flex items-center rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 p-0.5 shadow-2xs">
                   <button
                     type="button"
@@ -2125,7 +2154,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     : ''
           }`}
         >
-          {isDirect && (
+          {isDirect && !isOfficialChat && (
             <button
               type="button"
               onClick={() => setLegalModalTab('privacy')}
@@ -2137,13 +2166,86 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </button>
           )}
 
+          {isDirect && isOfficialChat && (
+            <div className="max-w-md mx-auto my-2 space-y-2">
+              <div className="px-4 py-3 rounded-2xl bg-white/95 dark:bg-[#161F27]/95 border border-slate-200/80 dark:border-slate-800 text-xs text-[#102A43] dark:text-slate-200 space-y-1.5 shadow-xs">
+                <div className="font-display font-bold text-sm text-[#102A43] dark:text-white flex items-center gap-1.5">
+                  <span>{siteConfig?.officialWelcomeTitle || `Welcome to ${siteConfig?.appName || 'MEET YOU'}`}</span>
+                  <VerifiedBadge verified size="xs" />
+                </div>
+                <p className="leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                  {siteConfig?.officialWelcomeBody ||
+                    `This is the verified ${siteConfig?.appName || 'MEET YOU'} official chat for updates, tips, and announcements.`}
+                </p>
+                {siteConfig?.officialBannerLink && /^(https?:\/\/|\/)/i.test(siteConfig.officialBannerLink.trim()) && (
+                  <a
+                    href={siteConfig.officialBannerLink.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline pt-0.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{siteConfig.officialBannerLink.trim()}</span>
+                  </a>
+                )}
+              </div>
+              {(siteConfig?.customFeatures || [])
+                .filter((f) => f.enabled && f.placement === 'chat_welcome')
+                .map((feat) => (
+                  <div
+                    key={feat.id}
+                    className="px-4 py-2.5 rounded-2xl bg-[#EAF7FC]/95 dark:bg-[#16324F]/95 border border-[#87CEEB]/40 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#102A43] dark:text-white">{feat.title}</span>
+                      {feat.badge && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#0284C7] text-white text-[10px] font-bold">
+                          {feat.badge}
+                        </span>
+                      )}
+                    </div>
+                    {feat.description && <p className="text-slate-600 dark:text-slate-300">{feat.description}</p>}
+                    {feat.ctaLabel && feat.ctaUrl && /^(https?:\/\/|\/)/i.test(feat.ctaUrl.trim()) && (
+                      <a
+                        href={feat.ctaUrl.trim()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>{feat.ctaLabel}</span>
+                      </a>
+                    )}
+                  </div>
+                ))}
+            </div>
+          )}
+
           {(() => {
+            const displayMessages =
+              !showSearch && !searchQuery.trim() && visibleMessages.length > msgWindowCount
+                ? visibleMessages.slice(-msgWindowCount)
+                : visibleMessages;
+            const hasEarlier = displayMessages.length < visibleMessages.length;
             const firstUnreadIdx =
-              unreadDividerCount > 0 && visibleMessages.length > 0 && !searchQuery.trim()
-                ? Math.max(0, visibleMessages.length - unreadDividerCount)
+              unreadDividerCount > 0 && displayMessages.length > 0 && !searchQuery.trim()
+                ? Math.max(0, displayMessages.length - unreadDividerCount)
                 : -1;
-            return visibleMessages.map((m, msgIndex) => {
-            const prevMsg = msgIndex > 0 ? visibleMessages[msgIndex - 1] : null;
+            return (
+              <>
+                {hasEarlier && (
+                  <div className="flex justify-center py-1">
+                    <button
+                      type="button"
+                      onClick={() => setMsgWindowCount((n) => n + 80)}
+                      className="px-3.5 py-1.5 rounded-full bg-white/95 dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB] shadow-2xs"
+                    >
+                      Load earlier messages ({visibleMessages.length - displayMessages.length} older)
+                    </button>
+                  </div>
+                )}
+                {displayMessages.map((m, msgIndex) => {
+            const prevMsg = msgIndex > 0 ? displayMessages[msgIndex - 1] : null;
             const dayLabel = formatChatDateSeparator(m.createdAt);
             const prevDayLabel = prevMsg ? formatChatDateSeparator(prevMsg.createdAt) : '';
             const showDateHeader = Boolean(dayLabel && dayLabel !== prevDayLabel);
@@ -2249,12 +2351,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           {m.senderName}
                         </div>
                       )}
-                      <img
-                        src={m.mediaUrl}
-                        alt={m.stickerName || 'Sticker'}
-                        className="w-36 h-36 object-contain drop-shadow-sm select-none cursor-pointer"
-                        onClick={() => openHoldOverlay(m)}
-                      />
+                      {isVideoUrl(m.mediaUrl!) ? (
+                        <video
+                          src={m.mediaUrl}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          className="w-36 h-36 object-contain drop-shadow-sm select-none cursor-pointer rounded-xl"
+                          onClick={() => openHoldOverlay(m)}
+                        />
+                      ) : (
+                        <img
+                          src={m.mediaUrl}
+                          alt={m.stickerName || 'Sticker'}
+                          className="w-36 h-36 object-contain drop-shadow-sm select-none cursor-pointer"
+                          onClick={() => openHoldOverlay(m)}
+                        />
+                      )}
                       <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/90 dark:bg-[#1C2A33]/90 text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300 mt-1 shadow-2xs">
                         <span>{formatTimestampTime(m.createdAt) || '...'}</span>
                         {isOwn &&
@@ -2499,36 +2613,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                             );
                           })()}
 
-                          {m.type === 'event' && m.eventPayload && (
-                            <div
-                              className={`min-w-[230px] p-3 rounded-xl border space-y-1.5 ${
-                                isOwn
-                                  ? 'bg-white/10 border-white/25'
-                                  : 'bg-[#F8FAFC] dark:bg-[#162129] border-slate-200 dark:border-slate-700'
-                              }`}
-                            >
-                              <div className="flex items-center gap-2">
-                                <div className="w-8 h-8 rounded-lg bg-rose-500/20 text-rose-500 dark:text-rose-400 flex items-center justify-center shrink-0">
-                                  <Calendar className="w-4 h-4" />
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="font-display font-bold text-sm truncate">{m.eventPayload.title}</div>
-                                  <div className="text-[11px] opacity-80 font-mono-tabular">{m.eventPayload.startsAt}</div>
-                                </div>
-                              </div>
-                              {m.eventPayload.location && (
-                                <div className="text-xs opacity-85 flex items-center gap-1.5">
-                                  <MapPin className="w-3.5 h-3.5 shrink-0" />
-                                  <span className="truncate">{m.eventPayload.location}</span>
-                                </div>
-                              )}
-                              {m.eventPayload.description && (
-                                <p className="text-xs opacity-85 leading-relaxed">{m.eventPayload.description}</p>
-                              )}
-                            </div>
-                          )}
-
-                          {bodyText && m.type !== 'poll' && m.type !== 'event' && (
+                          {bodyText && m.type !== 'poll' && (
                             <>
                               <p className={`${msgFontCls} whitespace-pre-wrap break-words leading-relaxed`}>
                                 {renderSmartMessageBody(bodyText, isOwn)}
@@ -2677,7 +2762,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </div>
               </React.Fragment>
             );
-          });
+          })}
+              </>
+            );
           })()}
           <div ref={messagesEndRef} />
 
@@ -2810,7 +2897,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           <input
             ref={cameraFallbackRef}
             type="file"
-            accept="image/*"
+            accept="image/*,video/*"
             capture="environment"
             onChange={(e) => {
               closeCameraModal();
@@ -2822,7 +2909,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           {!canPost ? (
             <div className="py-2.5 text-center text-xs text-slate-500 dark:text-slate-400">
               {isOfficialChat
-                ? 'Messaging to the official MEET YOU account is disabled for your account.'
+                ? `Only ${siteConfig?.appName || 'MEET YOU'} can send messages`
                 : isMutedInGroup
                   ? 'You have been muted in this group by an administrator.'
                   : 'Only administrators can send announcements here.'}
@@ -3119,21 +3206,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
                 <button
                   type="button"
-                  disabled={!canSharePollsInConv}
-                  onClick={() => {
-                    setShowAttachMenu(false);
-                    setShowEventModal(true);
-                  }}
-                  className="flex flex-col items-center gap-1.5 disabled:opacity-40"
-                >
-                  <span className="w-13 h-13 rounded-full bg-slate-200/80 dark:bg-[#1F2C34] flex items-center justify-center">
-                    <Calendar className="w-5.5 h-5.5 text-rose-500 dark:text-rose-400" />
-                  </span>
-                  <span className="text-[11px] font-medium text-[#102A43] dark:text-slate-300">Event</span>
-                </button>
-
-                <button
-                  type="button"
                   disabled={!canShareStickersInConv}
                   onClick={() => {
                     setShowAttachMenu(false);
@@ -3167,9 +3239,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <ChevronLeft className="w-5 h-5" />
                 </button>
                 <span className="font-display font-bold text-sm text-[#102A43] dark:text-white">
-                  {isDirect ? 'Contact info' : 'Chat info'}
+                  {isDirect && !isOfficialChat ? 'Contact info' : 'Chat info'}
                 </span>
-                {isDirect ? (
+                {isDirect && !isOfficialChat ? (
                   <button
                     type="button"
                     onClick={() => setEditingNickname((v) => !v)}
@@ -3240,7 +3312,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   {isDirect && peerProfile && (
                     <>
                       <div className="text-sm font-mono-tabular text-slate-500 dark:text-slate-400">
-                        {formatPrivateNumber(peerProfile.privateNumber)}
+                        {isOfficialChat
+                          ? `Official ${siteConfig?.appName || 'MEET YOU'} account`
+                          : formatPrivateNumber(peerProfile.privateNumber)}
                       </div>
                       {peerProfile.profileLinks && peerProfile.profileLinks.length > 0 && (
                         <div className="flex flex-wrap justify-center gap-1.5 pt-1">
@@ -3262,8 +3336,46 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   )}
                 </div>
 
-                {/* 3 Rounded Tiles: Voice, Video, Search matching IMG_6999 */}
-                {isDirect && peerProfile && (
+                {/* Official Chat centered Search tile OR normal 3 Rounded Tiles */}
+                {isDirect && peerProfile && isOfficialChat ? (
+                  <div className="space-y-3">
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowInfoDrawer(false);
+                          setShowSearch(true);
+                          setTimeout(() => searchInputRef.current?.focus(), 40);
+                        }}
+                        className="w-28 py-3 rounded-2xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-1 hover:border-[#87CEEB] transition-colors"
+                      >
+                        <Search className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB]" />
+                        <span className="text-xs font-medium text-[#102A43] dark:text-white">Search</span>
+                      </button>
+                    </div>
+                    <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5 text-xs">
+                      <div className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                        {siteConfig?.officialWelcomeTitle || `Hi! Welcome to this official ${siteConfig?.appName || 'MEET YOU'} chat.`}
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                        {siteConfig?.officialWelcomeBody ||
+                          `This is where you can get tips, see announcements, and hear about the newest features straight from us. Official chats from ${siteConfig?.appName || 'MEET YOU'} will always have a blue verified badge.`}
+                      </p>
+                      {siteConfig?.officialBannerLink && /^(https?:\/\/|\/)/i.test(siteConfig.officialBannerLink.trim()) && (
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                          <a
+                            href={siteConfig.officialBannerLink.trim()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline break-all"
+                          >
+                            {siteConfig.officialBannerLink.trim()}
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : isDirect && peerProfile ? (
                   <div className="grid grid-cols-3 gap-2.5">
                     <button
                       type="button"
@@ -3306,10 +3418,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       <span className="text-xs font-medium text-[#102A43] dark:text-white">Search</span>
                     </button>
                   </div>
-                )}
+                ) : null}
 
-                {/* About Section Card (under Profile in Chat, WhatsApp-style) */}
+                {/* About Section Card (under Profile in Chat, hidden on Official chat which has its welcome card) */}
                 {isDirect &&
+                  !isOfficialChat &&
                   peerProfile &&
                   peerProfile.privacy?.about !== 'nobody' &&
                   (peerProfile.privacy?.about !== 'contacts' ||
@@ -3330,7 +3443,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     </div>
                   )}
 
-                {/* Grouped Card 1: Media, Free up storage, Starred */}
+                {/* Grouped Card 1: Media, Free up storage */}
                 <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
                   <button
                     type="button"
@@ -3366,21 +3479,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     </div>
                     <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono-tabular">
                       <span>{totalChatMediaMb} MB</span>
-                      <ChevronRight className="w-4 h-4" />
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setInfoSubView('starred')}
-                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-[#1C2A33]"
-                  >
-                    <div className="flex items-center gap-3 text-[#102A43] dark:text-white">
-                      <Star className="w-4.5 h-4.5 text-slate-500 dark:text-slate-300" />
-                      <span className="text-sm font-medium">Starred</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono-tabular">
-                      <span>{chatStarred.length > 0 ? chatStarred.length : 'None'}</span>
                       <ChevronRight className="w-4 h-4" />
                     </div>
                   </button>
@@ -3526,7 +3624,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     })()}
                   </div>
 
-                  {isDirect && peerProfile && (
+                  {isDirect && !isOfficialChat && peerProfile && (
                     <button
                       type="button"
                       onClick={() => setShowSafetyModal((v) => !v)}
@@ -3553,8 +3651,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   )}
                 </div>
 
-                {/* Actions Card: Save Contact, Block, Report */}
-                {isDirect && peerProfile && (
+                {/* Actions Card: Save Contact, Block, Report (hidden on Official chat) */}
+                {isDirect && !isOfficialChat && peerProfile && (
                   <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
                     <button
                       type="button"
@@ -3843,7 +3941,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           />
                         </label>
                         <label className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white cursor-pointer">
-                          <span>Allow polls &amp; group events</span>
+                          <span>Allow polls</span>
                           <input
                             type="checkbox"
                             checked={conversation.allowPollsAndEvents !== false}
@@ -4070,7 +4168,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 )}
               </div>
             </>
-          ) : infoSubView === 'media' ? (
+          ) : (
             <div className="flex flex-col h-full">
               <div className="h-14 px-3 flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102A43]">
                 <button
@@ -4165,38 +4263,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   ))}
               </div>
             </div>
-          ) : (
-            <div className="flex flex-col h-full">
-              <div className="h-14 px-3 flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102A43]">
-                <button
-                  type="button"
-                  onClick={() => setInfoSubView('main')}
-                  className="w-9 h-9 rounded-full text-[#102A43] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-                <span className="font-display font-bold text-sm text-[#102A43] dark:text-white">
-                  Starred messages
-                </span>
-              </div>
-              <div className="flex-1 overflow-y-auto p-3 space-y-2">
-                {chatStarred.length === 0 ? (
-                  <div className="text-xs text-slate-400 text-center py-10">
-                    Hold any message and tap Star to keep important messages here.
-                  </div>
-                ) : (
-                  chatStarred.map((s) => (
-                    <div
-                      key={s.msgId}
-                      className="p-3 rounded-xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 text-xs space-y-1"
-                    >
-                      <div className="font-bold text-[#0284C7] dark:text-[#87CEEB]">{s.senderName}</div>
-                      <div className="text-[#102A43] dark:text-slate-200">{s.previewText}</div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
           )}
         </aside>
       )}
@@ -4241,11 +4307,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             {/* Focused Message Bubble */}
             {focusedMsg.type === 'sticker' && focusedMsg.mediaUrl ? (
               <div className="flex flex-col items-end">
-                <img
-                  src={focusedMsg.mediaUrl}
-                  alt={focusedMsg.stickerName || 'Sticker'}
-                  className="w-32 h-32 object-contain drop-shadow-xl"
-                />
+                {isVideoUrl(focusedMsg.mediaUrl) ? (
+                  <video
+                    src={focusedMsg.mediaUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="w-32 h-32 object-contain drop-shadow-xl rounded-xl"
+                  />
+                ) : (
+                  <img
+                    src={focusedMsg.mediaUrl}
+                    alt={focusedMsg.stickerName || 'Sticker'}
+                    className="w-32 h-32 object-contain drop-shadow-xl"
+                  />
+                )}
               </div>
             ) : (
               <div
@@ -4324,15 +4401,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <Copy className="w-4 h-4 opacity-80" />
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => void handleStarMessage(focusedMsg)}
-                className="w-full px-4 py-3 flex items-center justify-between text-sm text-[#102A43] dark:text-white hover:bg-black/5 dark:hover:bg-white/5"
-              >
-                <span>Star</span>
-                <Star className="w-4 h-4 opacity-80" />
-              </button>
 
               <button
                 type="button"
@@ -4510,17 +4578,50 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         />
       )}
 
-      {/* Camera Capture Modal */}
+      {/* Camera Photo & Video Modal */}
       {showCameraModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white dark:bg-[#111B21] rounded-2xl max-w-md w-full overflow-hidden border border-slate-200 dark:border-slate-800">
             <div className="px-4 py-3 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-              <span className="font-display font-bold text-sm text-[#102A43] dark:text-white">Camera</span>
-              <button type="button" onClick={closeCameraModal}>
+              <div className="flex items-center gap-2">
+                <span className="font-display font-bold text-sm text-[#102A43] dark:text-white">Camera</span>
+                {cameraRecording && (
+                  <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-mono tabular-nums animate-pulse">
+                    REC {formatDuration(cameraRecordSec)}
+                  </span>
+                )}
+              </div>
+              <button type="button" onClick={closeCameraModal} aria-label="Close camera">
                 <X className="w-5 h-5 text-slate-500" />
               </button>
             </div>
             <div className="p-4 space-y-3">
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#1F2C34]">
+                <button
+                  type="button"
+                  disabled={cameraRecording}
+                  onClick={() => setCameraMode('photo')}
+                  className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    cameraMode === 'photo'
+                      ? 'bg-[#0284C7] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Photo
+                </button>
+                <button
+                  type="button"
+                  disabled={cameraRecording}
+                  onClick={() => setCameraMode('video')}
+                  className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    cameraMode === 'video'
+                      ? 'bg-[#0284C7] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Video
+                </button>
+              </div>
               {cameraError ? (
                 <div className="py-8 px-4 rounded-xl bg-slate-100 dark:bg-[#1F2C34] text-center text-xs text-slate-600 dark:text-slate-300">
                   {cameraError}
@@ -4535,21 +4636,39 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 />
               )}
               <div className="flex items-center gap-2">
-                {!cameraError && (
-                  <button
-                    type="button"
-                    onClick={() => void captureCameraPhoto()}
-                    className="flex-1 min-h-[42px] rounded-xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold"
-                  >
-                    Capture &amp; Send
-                  </button>
-                )}
+                {!cameraError &&
+                  (cameraMode === 'photo' ? (
+                    <button
+                      type="button"
+                      onClick={() => void captureCameraPhoto()}
+                      className="flex-1 min-h-[42px] rounded-xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold"
+                    >
+                      Capture Photo &amp; Send
+                    </button>
+                  ) : cameraRecording ? (
+                    <button
+                      type="button"
+                      onClick={stopCameraVideoRecording}
+                      className="flex-1 min-h-[42px] rounded-xl bg-red-600 text-white text-xs font-semibold"
+                    >
+                      Stop &amp; Send Video ({formatDuration(cameraRecordSec)})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={startCameraVideoRecording}
+                      className="flex-1 min-h-[42px] rounded-xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold"
+                    >
+                      Start Recording Video
+                    </button>
+                  ))}
                 <button
                   type="button"
+                  disabled={cameraRecording}
                   onClick={() => cameraFallbackRef.current?.click()}
-                  className="flex-1 min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#1F2C34] text-[#102A43] dark:text-white text-xs font-semibold"
+                  className="flex-1 min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#1F2C34] text-[#102A43] dark:text-white text-xs font-semibold disabled:opacity-50"
                 >
-                  Take / Upload Photo
+                  Choose Photo / Video
                 </button>
               </div>
             </div>
@@ -4628,55 +4747,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         </div>
       )}
 
-      {/* Create Event Modal */}
-      {showEventModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreateEvent}
-            className="bg-white dark:bg-[#111B21] rounded-2xl max-w-sm w-full p-5 space-y-3 border border-slate-200 dark:border-slate-800"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">Create Event</h3>
-              <button type="button" onClick={() => setShowEventModal(false)}>
-                <X className="w-4 h-4 text-slate-500" />
-              </button>
-            </div>
-            <input
-              type="text"
-              value={eventTitle}
-              onChange={(e) => setEventTitle(e.target.value)}
-              placeholder="Event name"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#1F2C34] text-sm text-[#102A43] dark:text-white focus:outline-none"
-            />
-            <input
-              type="datetime-local"
-              value={eventStartsAt}
-              onChange={(e) => setEventStartsAt(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#1F2C34] text-sm text-[#102A43] dark:text-white focus:outline-none"
-            />
-            <input
-              type="text"
-              value={eventLocation}
-              onChange={(e) => setEventLocation(e.target.value)}
-              placeholder="Location (optional)"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#1F2C34] text-xs text-[#102A43] dark:text-white focus:outline-none"
-            />
-            <textarea
-              rows={2}
-              value={eventDescription}
-              onChange={(e) => setEventDescription(e.target.value)}
-              placeholder="Description (optional)"
-              className="w-full px-3.5 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#1F2C34] text-xs text-[#102A43] dark:text-white focus:outline-none resize-none"
-            />
-            <button
-              type="submit"
-              className="w-full min-h-[42px] rounded-xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold"
-            >
-              Send Event
-            </button>
-          </form>
-        </div>
-      )}
+      {/* Poll modal ended cleanly; event creation removed */}
 
       {/* Delete Options Modal (Delete for me / Delete for everyone) */}
       {deleteTargetMsg && (
