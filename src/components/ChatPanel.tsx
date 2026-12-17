@@ -22,10 +22,10 @@ import {
   FileText,
   Flag,
   Forward,
-  Hash,
   History,
   Image as ImageIcon,
   Link2,
+  Loader2,
   Lock,
   LogOut,
   MapPin,
@@ -41,9 +41,7 @@ import {
   Search,
   Send,
   Settings,
-  Shield,
   Smile,
-  Sparkles,
   Sticker as StickerIcon,
   Timer,
   Trash2,
@@ -85,9 +83,7 @@ import {
   votePollMessageApi,
 } from '../lib/apiClient';
 import {
-  computeSafetyFingerprint,
   decryptE2EEText,
-  encryptE2EEText,
   ensureIdentityKeypair,
 } from '../lib/crypto';
 import {
@@ -99,8 +95,16 @@ import {
 import { safeCopyText, safeRandomUUID } from '../lib/browserCompat';
 import { formatDuration, formatFileSize, isVideoUrl, uploadMediaFile } from '../lib/media';
 import { loadCachedMessages, saveCachedMessages } from '../lib/offlineCache';
+import {
+  enqueueOfflineMessage,
+  getPendingMessagesForConversation,
+  getUploadSummaryForConversation,
+  startBackgroundMediaUpload,
+  subscribeUploadAndOutbox,
+} from '../lib/uploadManager';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
+import { CameraCaptureModal, type MediaDraftPayload } from './CameraCaptureModal';
 import { ForwardModal } from './ForwardModal';
 import { LegalModal } from './LegalModal';
 import { MediaViewerModal } from './MediaViewerModal';
@@ -307,6 +311,28 @@ interface ChatPanelProps {
   onToggleLockChat?: (convId: string, currentlyLocked: boolean, title: string) => void | Promise<void>;
   onBackMobile: () => void;
   onStartCall: (peer: { uid: string; name: string; photo?: string }, callType: 'voice' | 'video', convId: string) => void;
+  onStartGroupCall?: (
+    group: { convId: string; title: string; photoURL?: string; participantUids: string[] },
+    callType: 'voice' | 'video',
+  ) => void;
+  activeGroupCall?: {
+    callId: string;
+    convId: string;
+    callType: 'voice' | 'video';
+    groupTitle: string;
+    groupPhoto?: string;
+    participantCount?: number;
+  } | null;
+  onJoinGroupCall?: (call: {
+    callId: string;
+    convId: string;
+    callType: 'voice' | 'video';
+    groupTitle: string;
+    groupPhoto?: string;
+  }) => void;
+  onOpenLegalPage?: (tab: 'terms' | 'privacy' | 'faq') => void;
+  onOpenEditContactPage?: (peer: UserProfile, convId: string) => void;
+  onOpenDisappearingPage?: (convId: string, currentSec: number, title: string) => void;
   onSelectConversation: (convId: string) => void;
   onDataChanged?: () => void;
 }
@@ -467,6 +493,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onToggleLockChat,
   onBackMobile,
   onStartCall,
+  onStartGroupCall,
+  activeGroupCall,
+  onJoinGroupCall,
+  onOpenLegalPage,
+  onOpenEditContactPage,
+  onOpenDisappearingPage,
   onSelectConversation,
   onDataChanged,
 }) => {
@@ -476,7 +508,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [rawMessages, setRawMessages] = useState<ChatMessage[]>([]);
   const [decryptedMap, setDecryptedMap] = useState<Record<string, string>>({});
   const [peerProfile, setPeerProfile] = useState<UserProfile | null>(null);
-  const [safetyNumber, setSafetyNumber] = useState<string | null>(null);
+  const [pendingOutboxVersion, setPendingOutboxVersion] = useState(0);
 
   const [textInput, setTextInput] = useState('');
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
@@ -496,7 +528,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [infoMediaTab, setInfoMediaTab] = useState<'media' | 'docs' | 'links'>('media');
   const [editingNickname, setEditingNickname] = useState(false);
   const [convSettings, setConvSettings] = useState<LocalConvSettings>(() => loadLocalConvSettings(convId));
-  const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<'terms' | 'privacy' | null>(null);
   const [dismissedSmartMsgId, setDismissedSmartMsgId] = useState<string | null>(null);
   const [focusedMsg, setFocusedMsg] = useState<ChatMessage | null>(null);
@@ -507,8 +538,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     type: 'image' | 'video' | 'document';
     name?: string;
     size?: number;
+    viewOnce?: boolean;
   } | null>(null);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [reportTarget, setReportTarget] = useState<{
@@ -520,17 +551,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
-  const [cameraMode, setCameraMode] = useState<'photo' | 'video'>('photo');
-  const [cameraRecording, setCameraRecording] = useState(false);
-  const [cameraRecordSec, setCameraRecordSec] = useState(0);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [mediaDraftPreview, setMediaDraftPreview] = useState<{
+    file: File;
+    previewUrl: string;
+    mediaType: 'image' | 'video';
+  } | null>(null);
+  const [showGroupCallMenu, setShowGroupCallMenu] = useState(false);
   const [msgWindowCount, setMsgWindowCount] = useState(80);
   const [showPollModal, setShowPollModal] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
   const [pollAllowMultiple, setPollAllowMultiple] = useState(false);
   const [appearance, setAppearance] = useState<ChatAppearanceSettings>(() =>
-    currentUser.chatAppearance || loadChatAppearance(currentUser.uid),
+    currentUser.chatAppearance || loadChatAppearance(currentUser.uid, siteConfig?.chatViewDefaults),
   );
   const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false,
@@ -542,11 +575,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   // Telegram & Advanced WhatsApp features
   const [searchFilterType, setSearchFilterType] = useState<'all' | 'media' | 'docs' | 'links' | 'text'>('all');
   const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(new Set());
-  const [activeTopicId, setActiveTopicId] = useState<string>('all');
-  const [showAddTopicModal, setShowAddTopicModal] = useState(false);
-  const [newTopicTitle, setNewTopicTitle] = useState('');
   const [sendSilently, setSendSilently] = useState(false);
-  const [viewOnceNextMedia, setViewOnceNextMedia] = useState(false);
   const [historyModalMsg, setHistoryModalMsg] = useState<ChatMessage | null>(null);
   const [deleteTargetMsg, setDeleteTargetMsg] = useState<ChatMessage | null>(null);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
@@ -571,12 +600,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const groupPhotoInputRef = useRef<HTMLInputElement | null>(null);
-  const cameraFallbackRef = useRef<HTMLInputElement | null>(null);
-  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
-  const cameraRecorderRef = useRef<MediaRecorder | null>(null);
-  const cameraChunksRef = useRef<Blob[]>([]);
-  const cameraRecordTimerRef = useRef<number | null>(null);
   const pendingMicStreamRef = useRef<Promise<MediaStream> | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -611,20 +634,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         if (peerMem) {
           resolvedPeer = await fetchUserById(peerMem.uid);
           setPeerProfile(resolvedPeer);
-          if (resolvedPeer?.e2eePublicKey && currentUser.e2eePublicKey) {
-            const fp = await computeSafetyFingerprint(currentUser.e2eePublicKey, resolvedPeer.e2eePublicKey);
-            setSafetyNumber(fp);
-          } else {
-            setSafetyNumber(null);
-          }
         } else {
           resolvedPeer = currentUser;
           setPeerProfile(currentUser);
-          setSafetyNumber(null);
         }
       } else {
         setPeerProfile(null);
-        setSafetyNumber(null);
       }
 
       setConversationCache(convId, {
@@ -637,7 +652,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       });
       onDataChanged?.();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to load conversation.');
+      const cachedMsgs = loadCachedMessages(convId);
+      if (cachedMsgs.length > 0 && rawMessages.length === 0) {
+        setRawMessages(cachedMsgs);
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg && !/failed to fetch|network|offline|load failed/i.test(msg)) {
+          setErrorBanner(msg);
+        }
+      }
     }
   };
 
@@ -693,9 +717,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     setSearchQuery('');
     setSearchFilterType('all');
     setSelectedMsgIds(new Set());
-    setActiveTopicId('all');
     setEditingGroupMeta(false);
     setConfirmDeleteGroup(false);
+    setShowGroupCallMenu(false);
     try {
       const savedDraft = localStorage.getItem(getDraftStorageKey(currentUser.uid, convId)) || '';
       setTextInput(savedDraft);
@@ -766,11 +790,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   }, [currentUser.chatAppearance]);
 
   useEffect(() => {
-    setAppearance(currentUser.chatAppearance || loadChatAppearance(currentUser.uid));
+    setAppearance(
+      currentUser.chatAppearance || loadChatAppearance(currentUser.uid, siteConfig?.chatViewDefaults),
+    );
+    const unsubOutbox = subscribeUploadAndOutbox(() => setPendingOutboxVersion((v) => v + 1));
     const handleAppearance = (ev: Event) => {
       const detail = (ev as CustomEvent<ChatAppearanceSettings>).detail;
       if (detail) setAppearance(detail);
-      else setAppearance(loadChatAppearance(currentUser.uid));
+      else setAppearance(loadChatAppearance(currentUser.uid, siteConfig?.chatViewDefaults));
     };
     window.addEventListener(APPEARANCE_EVENT, handleAppearance);
     const observer = new MutationObserver(() => {
@@ -778,24 +805,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     });
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     return () => {
+      unsubOutbox();
       window.removeEventListener(APPEARANCE_EVENT, handleAppearance);
       observer.disconnect();
-      if (cameraRecordTimerRef.current) {
-        clearInterval(cameraRecordTimerRef.current);
-        cameraRecordTimerRef.current = null;
-      }
-      if (cameraRecorderRef.current && cameraRecorderRef.current.state !== 'inactive') {
-        try {
-          cameraRecorderRef.current.stop();
-        } catch {
-          // ignore
-        }
-        cameraRecorderRef.current = null;
-      }
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
-        cameraStreamRef.current = null;
-      }
       if (gestureRef.current?.timer) {
         clearTimeout(gestureRef.current.timer);
         gestureRef.current.timer = null;
@@ -805,7 +817,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         typingTimerRef.current = null;
       }
     };
-  }, [currentUser.uid]);
+  }, [currentUser.uid, siteConfig?.chatViewDefaults]);
 
   // Real-time WebSocket handlers
   useEffect(() => {
@@ -994,7 +1006,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     : conversation?.photoURL || chatPointer?.photoURL;
 
   const isPeerVerified = isDirect ? Boolean(peerProfile?.verified ?? chatPointer?.peerVerified) : false;
-  const activeTopic = (conversation?.topics || []).find((t) => t.id === activeTopicId) || null;
   const disappearingSec = conversation?.disappearingSec || 0;
   const disappearingLabel =
     disappearingSec === 86400
@@ -1004,6 +1015,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         : disappearingSec === 7776000
           ? '90d'
           : 'Off';
+
+  const pendingOutboxMsgs = useMemo(
+    () => getPendingMessagesForConversation(currentUser.uid, convId),
+    [currentUser.uid, convId, pendingOutboxVersion],
+  );
+  const bgUploadSummary = useMemo(
+    () => getUploadSummaryForConversation(currentUser.uid, convId),
+    [currentUser.uid, convId, pendingOutboxVersion],
+  );
 
   const updateConvSetting = <K extends keyof LocalConvSettings>(key: K, val: LocalConvSettings[K]) => {
     setConvSettings((prev) => {
@@ -1093,10 +1113,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   }, [rawMessages]);
 
   const visibleMessages = useMemo(() => {
-    let list = rawMessages;
-    if (!isDirect && activeTopicId !== 'all') {
-      list = list.filter((m) => (m.topicId || 'general') === activeTopicId);
-    }
+    const existingIds = new Set(rawMessages.map((m) => m.id));
+    let list = [...rawMessages, ...pendingOutboxMsgs.filter((p) => !existingIds.has(p.id))];
     if (showSearch && searchFilterType !== 'all') {
       list = list.filter((m) => {
         if (m.deletedForAll) return false;
@@ -1113,7 +1131,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       const body = getDisplayText(m).toLowerCase();
       return body.includes(q) || (m.mediaName || '').toLowerCase().includes(q);
     });
-  }, [rawMessages, decryptedMap, searchQuery, showSearch, searchFilterType, isDirect, activeTopicId]);
+  }, [rawMessages, pendingOutboxMsgs, decryptedMap, searchQuery, showSearch, searchFilterType]);
 
   const mentionMatches = useMemo(() => {
     if (isDirect) return [];
@@ -1173,39 +1191,48 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     const replySnapshot = replyingTo
       ? getDisplayText(replyingTo).slice(0, 120) || `[${replyingTo.type}]`
       : undefined;
+
+    const payload: Partial<ChatMessage> & { type: 'text' } = {
+      type: 'text',
+      text: trimmed,
+      e2ee: false,
+      silent: sendSilently || undefined,
+      replyToId: replyingTo?.id,
+      replyPreview: replySnapshot,
+    };
+
+    setReplyingTo(null);
+    setSendSilently(false);
+
     const optimisticMsg: ChatMessage = {
       id: optimisticId,
       convId,
       senderId: currentUser.uid,
       senderName: currentUser.displayName,
+      senderNumber: currentUser.privateNumber,
+      senderVerified: Boolean(currentUser.verified),
       type: 'text',
       text: trimmed,
       e2ee: false,
-      replyToId: replyingTo?.id,
-      replyPreview: replySnapshot,
-      silent: sendSilently || undefined,
-      topicId: !isDirect && activeTopic ? activeTopic.id : undefined,
-      topicTitle: !isDirect && activeTopic ? activeTopic.title : undefined,
+      replyToId: payload.replyToId,
+      replyPreview: payload.replyPreview,
+      silent: payload.silent,
       deliveryStatus: 'sent',
+      pendingStatus: 'sending',
       createdAt: Date.now(),
     };
 
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      enqueueOfflineMessage(currentUser.uid, convId, payload, {
+        ...optimisticMsg,
+        pendingStatus: 'queued',
+      });
+      return;
+    }
+
     setRawMessages((prev) => [...prev, optimisticMsg]);
-    setReplyingTo(null);
-    setSendSilently(false);
 
     try {
-      const payload: Partial<ChatMessage> & { type: 'text' } = {
-        type: 'text',
-        text: trimmed,
-        e2ee: false,
-        silent: optimisticMsg.silent,
-        topicId: optimisticMsg.topicId,
-        topicTitle: optimisticMsg.topicTitle,
-        replyToId: optimisticMsg.replyToId,
-        replyPreview: optimisticMsg.replyPreview,
-      };
-
       const sent = await sendMessageApi(convId, payload);
       setRawMessages((prev) => {
         const hasReal = prev.some((m) => m.id === sent.id);
@@ -1214,45 +1241,95 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       });
       onDataChanged?.();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const isNetworkIssue =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        /failed to fetch|network|offline|load failed|timed out|abort/i.test(msg);
       setRawMessages((prev) => prev.filter((m) => m.id !== optimisticId));
-      setTextInput(trimmed);
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to send message.');
+      if (isNetworkIssue) {
+        enqueueOfflineMessage(currentUser.uid, convId, payload, {
+          ...optimisticMsg,
+          pendingStatus: 'queued',
+        });
+      } else {
+        setTextInput(trimmed);
+        setErrorBanner(msg || 'Failed to send message.');
+      }
     }
+  };
+
+  const handleSendMediaDraft = (draft: MediaDraftPayload) => {
+    setErrorBanner(null);
+    startBackgroundMediaUpload({
+      uid: currentUser.uid,
+      senderName: currentUser.displayName,
+      senderNumber: currentUser.privateNumber,
+      senderVerified: Boolean(currentUser.verified),
+      convId,
+      file: draft.file,
+      fileName: draft.file.name || `${draft.mediaType}_${Date.now()}`,
+      mimeType: draft.file.type || (draft.mediaType === 'video' ? 'video/mp4' : 'image/jpeg'),
+      msgType: draft.mediaType,
+      caption: draft.caption || undefined,
+      viewOnce: draft.viewOnce,
+      durationSec: draft.durationSec,
+      silent: sendSilently || undefined,
+      onSent: (_tempId, sent) => {
+        setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
+        onDataChanged?.();
+      },
+      onError: (message) => {
+        setErrorBanner(message);
+      },
+    });
+    setSendSilently(false);
   };
 
   const handleFileSelection = async (files: FileList | null, forceDoc = false) => {
     if (!files || files.length === 0) return;
     setShowAttachMenu(false);
     setErrorBanner(null);
-    const shouldViewOnce = viewOnceNextMedia;
-    setViewOnceNextMedia(false);
+    const fileList = Array.from(files);
 
-    for (const file of Array.from(files)) {
-      try {
-        setUploadProgress(0);
-        const uploaded = await uploadMediaFile(file, file.name, setUploadProgress);
-        const isImg = !forceDoc && uploaded.mimeType.startsWith('image/');
-        const isVid = !forceDoc && uploaded.mimeType.startsWith('video/');
-        const msgType = isImg ? 'image' : isVid ? 'video' : 'document';
-
-        const sent = await sendMessageApi(convId, {
-          type: msgType,
-          mediaUrl: uploaded.mediaUrl,
-          mediaName: uploaded.fileName,
-          mediaMime: uploaded.mimeType,
-          mediaSize: uploaded.size,
-          viewOnce: (isImg || isVid) && shouldViewOnce ? true : undefined,
-          silent: sendSilently || undefined,
-          topicId: !isDirect && activeTopic ? activeTopic.id : undefined,
-          topicTitle: !isDirect && activeTopic ? activeTopic.title : undefined,
+    if (!forceDoc && fileList.length === 1) {
+      const file = fileList[0];
+      const isImg = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|heic|avif)$/i.test(file.name);
+      const isVid = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+      if (isImg || isVid) {
+        const previewUrl = URL.createObjectURL(file);
+        setMediaDraftPreview({
+          file,
+          previewUrl,
+          mediaType: isVid ? 'video' : 'image',
         });
-        setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
-        onDataChanged?.();
-      } catch (err) {
-        setErrorBanner(err instanceof Error ? err.message : `Upload failed for ${file.name}`);
-      } finally {
-        setUploadProgress(null);
+        setShowCameraModal(true);
+        return;
       }
+    }
+
+    for (const file of fileList) {
+      const isImg = !forceDoc && (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name));
+      const isVid = !forceDoc && (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name));
+      const msgType: 'image' | 'video' | 'document' = isImg ? 'image' : isVid ? 'video' : 'document';
+      startBackgroundMediaUpload({
+        uid: currentUser.uid,
+        senderName: currentUser.displayName,
+        senderNumber: currentUser.privateNumber,
+        senderVerified: Boolean(currentUser.verified),
+        convId,
+        file,
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        msgType,
+        silent: sendSilently || undefined,
+        onSent: (_tempId, sent) => {
+          setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
+          onDataChanged?.();
+        },
+        onError: (message) => {
+          setErrorBanner(message);
+        },
+      });
     }
   };
 
@@ -1305,151 +1382,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
   };
 
-  const closeCameraModal = () => {
-    if (cameraRecordTimerRef.current) {
-      clearInterval(cameraRecordTimerRef.current);
-      cameraRecordTimerRef.current = null;
-    }
-    if (cameraRecorderRef.current && cameraRecorderRef.current.state !== 'inactive') {
-      try {
-        cameraRecorderRef.current.onstop = null;
-        cameraRecorderRef.current.stop();
-      } catch {
-        // ignore
-      }
-      cameraRecorderRef.current = null;
-    }
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
-      cameraStreamRef.current = null;
-    }
-    cameraChunksRef.current = [];
-    setCameraRecording(false);
-    setCameraRecordSec(0);
-    setCameraError(null);
-    setShowCameraModal(false);
-  };
-
-  const openCameraModal = async () => {
+  const openCameraModal = () => {
     setShowAttachMenu(false);
-    setCameraError(null);
-    setCameraMode('photo');
-    setCameraRecording(false);
-    setCameraRecordSec(0);
+    setMediaDraftPreview(null);
     setShowCameraModal(true);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Live camera preview is unavailable here. Use Take / Upload Photo or Video below.');
-      return;
-    }
-    try {
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: true });
-      } catch {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-      }
-      cameraStreamRef.current = stream;
-      setTimeout(() => {
-        if (cameraVideoRef.current) {
-          cameraVideoRef.current.srcObject = stream;
-        }
-      }, 40);
-    } catch {
-      setCameraError('Camera permission denied or unavailable. Use Take / Upload Photo or Video below.');
-    }
-  };
-
-  const captureCameraPhoto = async () => {
-    const video = cameraVideoRef.current;
-    if (!video || video.videoWidth === 0) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-    if (!blob) return;
-    closeCameraModal();
-    const file = new File([blob], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' });
-    try {
-      setUploadProgress(0);
-      const uploaded = await uploadMediaFile(file, file.name, setUploadProgress);
-      const sent = await sendMessageApi(convId, {
-        type: 'image',
-        mediaUrl: uploaded.mediaUrl,
-        mediaName: uploaded.fileName,
-        mediaMime: uploaded.mimeType,
-        mediaSize: uploaded.size,
-      });
-      setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
-      onDataChanged?.();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to send photo.');
-    } finally {
-      setUploadProgress(null);
-    }
-  };
-
-  const startCameraVideoRecording = () => {
-    const stream = cameraStreamRef.current;
-    if (!stream || typeof MediaRecorder === 'undefined') {
-      cameraFallbackRef.current?.click();
-      return;
-    }
-    const candidates = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
-    const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
-    try {
-      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      cameraChunksRef.current = [];
-      rec.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) cameraChunksRef.current.push(ev.data);
-      };
-      rec.onstop = async () => {
-        if (cameraRecordTimerRef.current) {
-          clearInterval(cameraRecordTimerRef.current);
-          cameraRecordTimerRef.current = null;
-        }
-        const finalMime = rec.mimeType || mimeType || 'video/webm';
-        const blob = new Blob(cameraChunksRef.current, { type: finalMime });
-        closeCameraModal();
-        if (blob.size === 0) return;
-        const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
-        const file = new File([blob], `video-${Date.now()}.${ext}`, { type: finalMime });
-        try {
-          setUploadProgress(0);
-          const uploaded = await uploadMediaFile(file, file.name, setUploadProgress);
-          const sent = await sendMessageApi(convId, {
-            type: 'video',
-            mediaUrl: uploaded.mediaUrl,
-            mediaName: uploaded.fileName,
-            mediaMime: uploaded.mimeType,
-            mediaSize: uploaded.size,
-          });
-          setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
-          onDataChanged?.();
-        } catch (err) {
-          setErrorBanner(err instanceof Error ? err.message : 'Unable to send video.');
-        } finally {
-          setUploadProgress(null);
-        }
-      };
-      cameraRecorderRef.current = rec;
-      rec.start(250);
-      setCameraRecording(true);
-      setCameraRecordSec(0);
-      cameraRecordTimerRef.current = window.setInterval(() => {
-        setCameraRecordSec((s) => s + 1);
-      }, 1000);
-    } catch {
-      cameraFallbackRef.current?.click();
-    }
-  };
-
-  const stopCameraVideoRecording = () => {
-    if (cameraRecorderRef.current && cameraRecorderRef.current.state !== 'inactive') {
-      cameraRecorderRef.current.stop();
-    }
   };
 
   const handleCreatePoll = async (e: React.FormEvent) => {
@@ -1584,6 +1520,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       type: m.type === 'video' ? 'video' : 'image',
       name: m.mediaName || 'View Once Media',
       size: m.mediaSize,
+      viewOnce: true,
     });
     try {
       const updated = await markViewOnceApi(convId, m.id);
@@ -1601,25 +1538,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       setTimeout(() => setCopiedNotice(null), 1800);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to update disappearing timer.');
-    }
-  };
-
-  const handleCreateTopic = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newTopicTitle.trim().slice(0, 48);
-    if (!clean) return;
-    try {
-      const updated = await updateConversationApi(convId, {
-        topicAction: 'add',
-        topicTitle: clean,
-      });
-      setConversation(updated);
-      const added = (updated.topics || [])[updated.topics ? updated.topics.length - 1 : 0];
-      if (added) setActiveTopicId(added.id);
-      setNewTopicTitle('');
-      setShowAddTopicModal(false);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to add topic.');
     }
   };
 
@@ -1828,7 +1746,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 type="button"
                 onClick={onBackMobile}
                 aria-label="Back to chats"
-                className="md:hidden w-10 h-10 rounded-full bg-white/90 dark:bg-[#1F2C34] hover:bg-[#F4F6F8] dark:hover:bg-[#2A3942] flex items-center justify-center text-[#102A43] dark:text-white shrink-0 shadow-2xs"
+                style={{ touchAction: 'manipulation' }}
+                className="md:hidden w-11 h-11 rounded-full bg-white/90 dark:bg-[#1F2C34] hover:bg-[#F4F6F8] dark:hover:bg-[#2A3942] flex items-center justify-center text-[#102A43] dark:text-white shrink-0 shadow-2xs"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
@@ -1838,6 +1757,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   setInfoSubView('main');
                   setShowInfoDrawer(true);
                 }}
+                style={{ touchAction: 'manipulation' }}
                 className="flex items-center gap-2.5 min-w-0 text-left px-2.5 py-1.5 rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 shadow-2xs hover:opacity-95 transition-opacity"
               >
                 <Avatar src={headerPhoto} name={headerTitle} size="sm" online={isDirect && !isSelfChat ? peerOnline : undefined} />
@@ -1846,10 +1766,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     <span className="font-display font-bold text-sm text-[#102A43] dark:text-white truncate">
                       {headerTitle}
                     </span>
-                    <VerifiedBadge verified={isPeerVerified} size="xs" />
-                    {isDirect && !isSelfChat && !isOfficialChat && safetyNumber && (
-                      <Lock className="w-3 h-3 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
-                    )}
+                    <VerifiedBadge verified={isPeerVerified || isOfficialChat} size="xs" />
                     {disappearingSec > 0 && (
                       <Timer className="w-3 h-3 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
                     )}
@@ -1860,18 +1777,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       : isSelfChat
                         ? 'Private personal cloud notes'
                         : isOfficialChat
-                          ? `Official ${siteConfig?.appName || 'MEET YOU'} account`
+                          ? siteConfig?.officialSubtitle || `Official ${siteConfig?.appName || 'MEET YOU'} account`
                           : isDirect
                             ? peerOnline
                               ? `Online · ${formatPrivateNumber(peerProfile?.privateNumber)}`
-                              : formatPrivateNumber(peerProfile?.privateNumber) || 'Encrypted'
-                            : `${members.length} members`}
+                              : formatPrivateNumber(peerProfile?.privateNumber) || 'Tap for info'
+                            : members
+                                .slice(0, 3)
+                                .map((mem) => mem.displayName || formatPrivateNumber(mem.privateNumber))
+                                .filter(Boolean)
+                                .join(', ') || `${members.length} members`}
                   </div>
                 </div>
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0 relative">
               {isDirect && !isSelfChat && !isOfficialChat && peerProfile && (
                 <div className="flex items-center rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 p-0.5 shadow-2xs">
                   <button
@@ -1884,7 +1805,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       )
                     }
                     title="Video call"
-                    className="w-9 h-9 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#0B141A] text-[#102A43] dark:text-white flex items-center justify-center transition-colors"
+                    style={{ touchAction: 'manipulation' }}
+                    className="w-10 h-10 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#0B141A] text-[#102A43] dark:text-white flex items-center justify-center transition-colors"
                   >
                     <Video className="w-4 h-4" />
                   </button>
@@ -1898,65 +1820,93 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       )
                     }
                     title="Voice call"
-                    className="w-9 h-9 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#0B141A] text-[#102A43] dark:text-white flex items-center justify-center transition-colors"
+                    style={{ touchAction: 'manipulation' }}
+                    className="w-10 h-10 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#0B141A] text-[#102A43] dark:text-white flex items-center justify-center transition-colors"
                   >
                     <Phone className="w-4 h-4" />
                   </button>
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSearch((v) => !v);
-                  setTimeout(() => searchInputRef.current?.focus(), 40);
-                }}
-                aria-label="Search messages"
-                className="w-9 h-9 rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 hover:bg-[#EAF7FC] dark:hover:bg-[#2A3942] text-[#102A43] dark:text-slate-200 flex items-center justify-center transition-colors shadow-2xs"
-              >
-                <Search className="w-4 h-4" />
-              </button>
+
+              {!isDirect && onStartGroupCall && (isGroupAdmin || currentUser.role !== 'user') && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowGroupCallMenu((v) => !v)}
+                    title="Start Group Call"
+                    style={{ touchAction: 'manipulation' }}
+                    className="w-10 h-10 rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 hover:bg-[#EAF7FC] dark:hover:bg-[#2A3942] text-[#102A43] dark:text-white flex items-center justify-center transition-colors shadow-2xs"
+                  >
+                    <Phone className="w-4 h-4" />
+                  </button>
+                  {showGroupCallMenu && (
+                    <div className="absolute right-0 top-12 w-48 rounded-2xl bg-white dark:bg-[#1F2C34] border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 z-40">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGroupCallMenu(false);
+                          onStartGroupCall(
+                            {
+                              convId,
+                              title: headerTitle,
+                              photoURL: headerPhoto,
+                              participantUids: memberUids.filter((id) => id !== currentUser.uid),
+                            },
+                            'voice',
+                          );
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl hover:bg-[#EAF7FC] dark:hover:bg-[#2A3942] flex items-center gap-2.5 text-xs font-semibold text-[#102A43] dark:text-white text-left"
+                      >
+                        <Phone className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB]" />
+                        <span>Host Voice Call</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGroupCallMenu(false);
+                          onStartGroupCall(
+                            {
+                              convId,
+                              title: headerTitle,
+                              photoURL: headerPhoto,
+                              participantUids: memberUids.filter((id) => id !== currentUser.uid),
+                            },
+                            'video',
+                          );
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl hover:bg-[#EAF7FC] dark:hover:bg-[#2A3942] flex items-center gap-2.5 text-xs font-semibold text-[#102A43] dark:text-white text-left"
+                      >
+                        <Video className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB]" />
+                        <span>Host Video Call</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </header>
         )}
 
-        {/* Group Topics Strip */}
-        {!isDirect && conversation && conversation.topicsEnabled !== false && (
-          <div className="px-3 sm:px-4 py-2 bg-white/95 dark:bg-[#111B21] border-b border-slate-200/70 dark:border-slate-800/80 flex items-center gap-1.5 overflow-x-auto shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveTopicId('all')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition-colors shrink-0 ${
-                activeTopicId === 'all'
-                  ? 'bg-[#0284C7] text-white dark:bg-[#87CEEB] dark:text-[#102A43]'
-                  : 'bg-[#F4F6F8] dark:bg-[#1F2C34] text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <Hash className="w-3 h-3" /> All
-            </button>
-            {(conversation.topics || []).map((topic) => (
-              <button
-                key={topic.id}
-                type="button"
-                onClick={() => setActiveTopicId(topic.id)}
-                className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition-colors shrink-0 ${
-                  activeTopicId === topic.id
-                    ? 'bg-[#0284C7] text-white dark:bg-[#87CEEB] dark:text-[#102A43]'
-                    : 'bg-[#F4F6F8] dark:bg-[#1F2C34] text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <Hash className="w-3 h-3" /> {topic.title}
-              </button>
-            ))}
-            {isGroupAdmin && (
-              <button
-                type="button"
-                onClick={() => setShowAddTopicModal(true)}
-                className="px-2.5 py-1 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center gap-1 shrink-0"
-              >
-                <Plus className="w-3 h-3" /> Topic
-              </button>
-            )}
-          </div>
+        {activeGroupCall && activeGroupCall.convId === convId && onJoinGroupCall && (
+          <button
+            type="button"
+            onClick={() =>
+              onJoinGroupCall({
+                callId: activeGroupCall.callId,
+                convId,
+                callType: activeGroupCall.callType,
+                groupTitle: activeGroupCall.groupTitle || headerTitle,
+                groupPhoto: activeGroupCall.groupPhoto || headerPhoto,
+              })
+            }
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-between gap-2 shrink-0 transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              {activeGroupCall.callType === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+              <span>Ongoing Group {activeGroupCall.callType === 'video' ? 'Video' : 'Voice'} Call</span>
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-white text-emerald-700 text-[11px] font-bold">Join</span>
+          </button>
         )}
 
         {showSearch && (
@@ -2052,6 +2002,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         {/* Messages Feed with subtle doodle wallpaper & appearance customization */}
         <div
           ref={feedScrollRef}
+          onClick={() => {
+            if (showStickerPicker) setShowStickerPicker(false);
+            if (showAttachMenu) setShowAttachMenu(false);
+            if (showGroupCallMenu) setShowGroupCallMenu(false);
+          }}
           onScroll={(e) => {
             const el = e.currentTarget;
             const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -2072,41 +2027,56 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     : ''
           }`}
         >
-          {isDirect && !isOfficialChat && (
-            <button
-              type="button"
-              onClick={() => setLegalModalTab('privacy')}
-              className="block max-w-md mx-auto my-2 px-4 py-2.5 rounded-2xl bg-[#FFF6D9]/95 dark:bg-[#1C2A33]/95 border border-amber-200/70 dark:border-slate-700/60 text-center text-xs text-slate-800 dark:text-amber-200 shadow-xs hover:brightness-98 transition-all"
-            >
-              <Lock className="w-3.5 h-3.5 inline mr-1.5 text-slate-700 dark:text-amber-300" />
-              Messages and calls are end-to-end encrypted. Only people in this chat can read, listen to, or share them.{' '}
-              <span className="font-bold underline text-[#102A43] dark:text-[#87CEEB]">Learn more</span>
-            </button>
-          )}
-
           {isDirect && isOfficialChat && (
-            <div className="max-w-md mx-auto my-2 space-y-2">
-              <div className="px-4 py-3 rounded-2xl bg-white/95 dark:bg-[#161F27]/95 border border-slate-200/80 dark:border-slate-800 text-xs text-[#102A43] dark:text-slate-200 space-y-1.5 shadow-xs">
-                <div className="font-display font-bold text-sm text-[#102A43] dark:text-white flex items-center gap-1.5">
-                  <span>{siteConfig?.officialWelcomeTitle || `Welcome to ${siteConfig?.appName || 'MEET YOU'}`}</span>
-                  <VerifiedBadge verified size="xs" />
-                </div>
-                <p className="leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line">
-                  {siteConfig?.officialWelcomeBody ||
-                    `This is the verified ${siteConfig?.appName || 'MEET YOU'} official chat for updates, tips, and announcements.`}
-                </p>
-                {siteConfig?.officialBannerLink && /^(https?:\/\/|\/)/i.test(siteConfig.officialBannerLink.trim()) && (
-                  <a
-                    href={siteConfig.officialBannerLink.trim()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline pt-0.5"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>{siteConfig.officialBannerLink.trim()}</span>
-                  </a>
-                )}
+            <div className="max-w-md mx-auto my-2 space-y-2.5">
+              <div className="px-4 py-2.5 rounded-2xl bg-white/95 dark:bg-[#1F2C34]/95 border border-slate-200/80 dark:border-slate-700/70 text-center text-xs text-slate-700 dark:text-amber-200/95 shadow-2xs leading-relaxed">
+                <span>
+                  {siteConfig?.officialNoticeText ||
+                    `This is an official account of ${siteConfig?.appName || 'MEET YOU'}.`}{' '}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const url = (siteConfig?.officialLearnMoreUrl || '').trim();
+                    if (url && /^https?:\/\//i.test(url)) {
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.target = '_blank';
+                      link.rel = 'noopener noreferrer';
+                      link.click();
+                      return;
+                    }
+                    if (onOpenLegalPage) onOpenLegalPage('privacy');
+                    else setLegalModalTab('privacy');
+                  }}
+                  className="font-bold text-[#0284C7] dark:text-[#FBBF24] hover:underline"
+                >
+                  {siteConfig?.officialLearnMoreText || 'Learn more'}
+                </button>
               </div>
+              {siteConfig?.officialWelcomeBody && (
+                <div className="px-4 py-3 rounded-2xl bg-white/95 dark:bg-[#161F27]/95 border border-slate-200/80 dark:border-slate-800 text-xs text-[#102A43] dark:text-slate-200 space-y-1.5 shadow-xs">
+                  <div className="font-display font-bold text-sm text-[#102A43] dark:text-white flex items-center gap-1.5">
+                    <span>{siteConfig?.officialWelcomeTitle || `Welcome to ${siteConfig?.appName || 'MEET YOU'}`}</span>
+                    <VerifiedBadge verified size="xs" />
+                  </div>
+                  <p className="leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                    {siteConfig.officialWelcomeBody}
+                  </p>
+                  {siteConfig?.officialBannerLink && /^(https?:\/\/|\/)/i.test(siteConfig.officialBannerLink.trim()) && (
+                    <a
+                      href={siteConfig.officialBannerLink.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline pt-0.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>{siteConfig.officialBannerLink.trim()}</span>
+                    </a>
+                  )}
+                </div>
+              )}
               {(siteConfig?.customFeatures || [])
                 .filter((f) => f.enabled && f.placement === 'chat_welcome')
                 .map((feat) => (
@@ -2264,11 +2234,25 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       }}
                       className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}
                     >
-                      {!isOwn && !isDirect && (
-                        <div className="self-start text-[11px] font-semibold text-[#0284C7] dark:text-[#87CEEB] mb-1 px-2 py-0.5 rounded-lg bg-white/80 dark:bg-[#1C2A33]/80">
-                          {m.senderName}
-                        </div>
-                      )}
+                      {!isOwn && !isDirect && (() => {
+                        const savedContact = contacts.find((c) => c.contactUid === m.senderId);
+                        const memberInfo = members.find((mem) => mem.uid === m.senderId);
+                        const phone = formatPrivateNumber(m.senderNumber || memberInfo?.privateNumber);
+                        const label = savedContact ? savedContact.displayName : `~ ${m.senderName || 'Member'}`;
+                        return (
+                          <div className="w-full flex items-center justify-between gap-3 text-[11px] mb-1 px-2 py-0.5 rounded-lg bg-white/85 dark:bg-[#1C2A33]/85">
+                            <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8] flex items-center gap-1 truncate">
+                              <span>{label}</span>
+                              <VerifiedBadge verified={Boolean(m.senderVerified || savedContact?.verified)} size="xs" />
+                            </span>
+                            {!savedContact && phone && (
+                              <span className="font-mono tabular-nums text-[10.5px] text-slate-400 shrink-0">
+                                {phone}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {isVideoUrl(m.mediaUrl!) ? (
                         <video
                           src={m.mediaUrl}
@@ -2295,7 +2279,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/90 dark:bg-[#1C2A33]/90 text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300 mt-1 shadow-2xs">
                         <span>{formatTimestampTime(m.createdAt) || '...'}</span>
                         {isOwn &&
-                          (m.deliveryStatus === 'read' ? (
+                          (m.pendingStatus ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+                          ) : m.deliveryStatus === 'read' ? (
                             <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
                           ) : m.deliveryStatus === 'delivered' ? (
                             <CheckCheck className="w-3.5 h-3.5 text-slate-400" />
@@ -2323,7 +2309,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       >
                         <span>{formatTimestampTime(m.createdAt) || '...'}</span>
                         {isOwn &&
-                          (m.deliveryStatus === 'read' ? (
+                          (m.pendingStatus ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+                          ) : m.deliveryStatus === 'read' ? (
                             <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
                           ) : m.deliveryStatus === 'delivered' ? (
                             <CheckCheck className="w-3.5 h-3.5 text-slate-400" />
@@ -2331,6 +2319,71 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                             <Check className="w-3 h-3 text-slate-400" />
                           ))}
                       </div>
+                    </div>
+                  ) : isOfficialChat && !isOwn && (m.title || m.ctaLabel || m.mediaUrl) ? (
+                    <div
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openHoldOverlay(m);
+                      }}
+                      className="rounded-2xl overflow-hidden bg-white dark:bg-[#1F2C34] border border-slate-200/80 dark:border-slate-700/80 shadow-sm text-[#102A43] dark:text-slate-100 max-w-[330px]"
+                    >
+                      <div className="px-3.5 py-2 bg-slate-50/90 dark:bg-[#24323B] border-b border-slate-200/60 dark:border-slate-700/60 flex items-center gap-1.5 text-xs font-bold text-[#102A43] dark:text-white">
+                        <span>{m.senderName || siteConfig?.officialDisplayName || siteConfig?.appName || 'MEET YOU'}</span>
+                        <VerifiedBadge verified size="xs" />
+                      </div>
+
+                      {m.type === 'image' && m.mediaUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewerMedia({ url: m.mediaUrl!, type: 'image', name: m.mediaName, size: m.mediaSize })
+                          }
+                          className="block w-full bg-black/5"
+                        >
+                          <img src={m.mediaUrl} alt={m.title || 'Official broadcast'} className="w-full max-h-72 object-cover" />
+                        </button>
+                      )}
+
+                      {m.type === 'video' && m.mediaUrl && (
+                        <video src={m.mediaUrl} controls playsInline preload="metadata" className="w-full max-h-72 bg-black" />
+                      )}
+
+                      <div className="px-3.5 py-3 space-y-1.5">
+                        {m.title && <div className="font-display font-bold text-sm text-[#102A43] dark:text-white">{m.title}</div>}
+                        {bodyText && (
+                          <p className={`${msgFontCls} whitespace-pre-wrap break-words leading-relaxed`}>
+                            {renderSmartMessageBody(bodyText, false)}
+                          </p>
+                        )}
+                        <div className="flex items-center justify-end text-[10px] opacity-65 font-mono tabular-nums pt-0.5">
+                          <span>{formatTimestampTime(m.createdAt) || '...'}</span>
+                        </div>
+                      </div>
+
+                      {m.ctaLabel && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const targetUrl = (m.ctaUrl || '').trim();
+                            if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
+                              const link = document.createElement('a');
+                              link.href = targetUrl;
+                              link.target = '_blank';
+                              link.rel = 'noopener noreferrer';
+                              link.click();
+                            } else if (onOpenLegalPage) {
+                              onOpenLegalPage('faq');
+                            } else {
+                              setShowInfoDrawer(true);
+                            }
+                          }}
+                          className="w-full py-2.5 px-4 border-t border-slate-200/70 dark:border-slate-700/70 text-center text-xs font-bold text-[#059669] dark:text-[#34D399] hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
+                        >
+                          {m.ctaLabel}
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div
@@ -2345,17 +2398,25 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           : 'bg-white dark:bg-[#1F2C34] text-[#102A43] dark:text-slate-100 border border-slate-200/70 dark:border-slate-800 rounded-bl-sm'
                       }`}
                     >
-                      {!isOwn && !isDirect && (
-                        <div className="text-[11px] font-semibold text-[#0284C7] dark:text-[#87CEEB] mb-1 flex items-center gap-1.5">
-                          <span>{m.senderName}</span>
-                          {m.topicTitle && activeTopicId === 'all' && (
-                            <span className="opacity-75 font-normal">#{m.topicTitle}</span>
-                          )}
-                        </div>
-                      )}
-                      {isOwn && !isDirect && m.topicTitle && activeTopicId === 'all' && (
-                        <div className="text-[10.5px] opacity-80 mb-0.5">#{m.topicTitle}</div>
-                      )}
+                      {!isOwn && !isDirect && (() => {
+                        const savedContact = contacts.find((c) => c.contactUid === m.senderId);
+                        const memberInfo = members.find((mem) => mem.uid === m.senderId);
+                        const phone = formatPrivateNumber(m.senderNumber || memberInfo?.privateNumber);
+                        const label = savedContact ? savedContact.displayName : `~ ${m.senderName || 'Member'}`;
+                        return (
+                          <div className="w-full flex items-center justify-between gap-4 text-[11px] mb-1">
+                            <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8] flex items-center gap-1 truncate">
+                              <span>{label}</span>
+                              <VerifiedBadge verified={Boolean(m.senderVerified || savedContact?.verified)} size="xs" />
+                            </span>
+                            {!savedContact && phone && (
+                              <span className="font-mono tabular-nums text-[10.5px] text-slate-400 shrink-0">
+                                {phone}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {m.forwardedFrom && !m.deletedForAll && (
                         <div className="text-[11px] italic opacity-75 mb-1 flex items-center gap-1">
@@ -2639,7 +2700,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         )}
                         <span>{formatTimestampTime(m.createdAt) || '...'}</span>
                         {isOwn &&
-                          (m.deliveryStatus === 'read' ? (
+                          (m.pendingStatus ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin opacity-90" />
+                          ) : m.deliveryStatus === 'read' ? (
                             <CheckCheck className="w-3.5 h-3.5 text-[#BAE6FD]" />
                           ) : m.deliveryStatus === 'delivered' ? (
                             <CheckCheck className="w-3.5 h-3.5 opacity-80" />
@@ -2695,6 +2758,23 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </>
             );
           })()}
+          {typingList.length > 0 && (
+            <div className="flex items-start py-1">
+              <div className="px-3.5 py-2 rounded-2xl rounded-bl-sm bg-white dark:bg-[#1F2C34] border border-slate-200/70 dark:border-slate-800 shadow-2xs flex items-center gap-2 text-xs text-slate-500 dark:text-slate-300">
+                <span className="flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#0284C7] dark:bg-[#38BDF8] animate-bounce" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#0284C7] dark:bg-[#38BDF8] animate-bounce [animation-delay:120ms]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#0284C7] dark:bg-[#38BDF8] animate-bounce [animation-delay:240ms]" />
+                </span>
+                <span className="font-medium">
+                  {typingList.length === 1
+                    ? `${typingList[0]} is typing...`
+                    : `${typingList.slice(0, 2).join(', ')} typing...`}
+                </span>
+              </div>
+            </div>
+          )}
+
           <div ref={messagesEndRef} />
 
           {showScrollDown && (
@@ -2705,7 +2785,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
               }}
               aria-label="Scroll to latest messages"
-              className="sticky bottom-3 left-full w-9 h-9 rounded-full bg-white dark:bg-[#1C2A33] border border-slate-200/80 dark:border-slate-700 text-[#102A43] dark:text-white shadow-md flex items-center justify-center ml-auto hover:scale-105 transition-transform relative"
+              className="sticky bottom-3 left-full w-10 h-10 rounded-full bg-white dark:bg-[#1C2A33] border border-slate-200/80 dark:border-slate-700 text-[#102A43] dark:text-white shadow-md flex items-center justify-center ml-auto hover:scale-105 transition-transform relative"
             >
               <ChevronDown className="w-4 h-4" />
               {floatingUnreadCount > 0 && (
@@ -2717,13 +2797,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           )}
         </div>
 
-        {uploadProgress !== null && (
+        {bgUploadSummary.count > 0 && (
           <div className="px-4 py-2 bg-[#EAF7FC] dark:bg-[#16324F] border-t border-[#87CEEB]/40 text-xs flex items-center gap-3">
-            <span className="font-semibold text-[#102A43] dark:text-[#87CEEB]">Uploading media...</span>
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0284C7] dark:text-[#87CEEB]" />
+            <span className="font-semibold text-[#102A43] dark:text-[#87CEEB]">
+              Uploading {bgUploadSummary.count} media item{bgUploadSummary.count > 1 ? 's' : ''} in background...
+            </span>
             <div className="flex-1 h-1.5 bg-white dark:bg-[#0B1929] rounded-full overflow-hidden">
-              <div className="h-full bg-[#0284C7] dark:bg-[#87CEEB]" style={{ width: `${uploadProgress}%` }} />
+              <div className="h-full bg-[#0284C7] dark:bg-[#87CEEB] transition-all" style={{ width: `${bgUploadSummary.avgProgress ?? 0}%` }} />
             </div>
-            <span className="font-mono-tabular">{uploadProgress}%</span>
+            <span className="font-mono-tabular">{bgUploadSummary.avgProgress ?? 0}%</span>
           </div>
         )}
 
@@ -2823,22 +2906,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             onChange={(e) => void handleFileSelection(e.target.files, true)}
             className="hidden"
           />
-          <input
-            ref={cameraFallbackRef}
-            type="file"
-            accept="image/*,video/*"
-            capture="environment"
-            onChange={(e) => {
-              closeCameraModal();
-              void handleFileSelection(e.target.files, false);
-            }}
-            className="hidden"
-          />
 
           {!canPost ? (
             <div className="py-2.5 text-center text-xs text-slate-500 dark:text-slate-400">
               {isOfficialChat
-                ? `Only ${siteConfig?.appName || 'MEET YOU'} can send messages`
+                ? `Only ${siteConfig?.officialDisplayName || siteConfig?.appName || 'MEET YOU'} can send messages`
                 : isMutedInGroup
                   ? 'You have been muted in this group by an administrator.'
                   : 'Only administrators can send announcements here.'}
@@ -2861,8 +2933,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   mediaSize: res.mediaSize,
                   durationSec: res.durationSec,
                   silent: sendSilently || undefined,
-                  topicId: !isDirect && activeTopic ? activeTopic.id : undefined,
-                  topicTitle: !isDirect && activeTopic ? activeTopic.title : undefined,
                 });
                 setRawMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
                 onDataChanged?.();
@@ -2936,13 +3006,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
                       typingTimerRef.current = window.setTimeout(() => notifyTyping(false), 1800);
                     }}
-                    placeholder={
-                      activeTopic
-                        ? `Message #${activeTopic.title}...`
-                        : isDirect && safetyNumber
-                          ? 'Message'
-                          : 'Write a message...'
-                    }
+                    placeholder="Message"
                     className="flex-1 w-full min-w-0 py-1.5 bg-transparent text-sm text-[#102A43] dark:text-white focus:outline-none"
                   />
                   {canShareStickersInConv && (
@@ -2953,7 +3017,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         setShowStickerPicker((v) => !v);
                       }}
                       aria-label="Stickers and Emoji"
-                      className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                      style={{ touchAction: 'manipulation' }}
+                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                         showStickerPicker
                           ? 'bg-[#0284C7] text-white'
                           : 'text-slate-500 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10'
@@ -2969,7 +3034,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     type="button"
                     onClick={() => setSendSilently((v) => !v)}
                     title={sendSilently ? 'Silent send active (tap to turn off)' : 'Send silently without notification chime'}
-                    className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                    style={{ touchAction: 'manipulation' }}
+                    className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                       sendSilently
                         ? 'bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB]'
                         : 'hover:bg-[#F4F6F8] dark:hover:bg-[#1F2C34] text-slate-400 dark:text-slate-400'
@@ -2982,9 +3048,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 {canShareMediaInConv && !textInput.trim() && (
                   <button
                     type="button"
-                    onClick={() => void openCameraModal()}
+                    onClick={() => openCameraModal()}
                     aria-label="Camera"
-                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#1F2C34] text-[#102A43] dark:text-slate-200 flex items-center justify-center shrink-0"
+                    style={{ touchAction: 'manipulation' }}
+                    className="w-10 h-10 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#1F2C34] text-[#102A43] dark:text-slate-200 flex items-center justify-center shrink-0"
                   >
                     <Camera className="w-5 h-5" />
                   </button>
@@ -2994,7 +3061,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <button
                     type="submit"
                     aria-label="Send message"
-                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-95 transition-opacity"
+                    style={{ touchAction: 'manipulation' }}
+                    className="w-10 h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-95 transition-opacity"
                   >
                     <Send className="w-4.5 h-4.5" />
                   </button>
@@ -3014,7 +3082,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       setShowVoiceRecorder(true);
                     }}
                     aria-label="Record voice note"
-                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-90"
+                    style={{ touchAction: 'manipulation' }}
+                    className="w-10 h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-90"
                   >
                     <Mic className="w-5 h-5" />
                   </button>
@@ -3026,30 +3095,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           {/* Attachment Tray */}
           {showAttachMenu && (
             <div className="pt-3 pb-2 border-t border-slate-200/70 dark:border-slate-800 bg-[#F8FAFC] dark:bg-[#0B141A] rounded-2xl px-2 space-y-3">
-              {canShareMediaInConv && (
-                <div className="max-w-md mx-auto flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-[#1C2A33] border border-slate-200/70 dark:border-slate-800 text-xs">
-                  <span className="flex items-center gap-2 font-medium text-[#102A43] dark:text-white">
-                    <Eye className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB]" />
-                    View-once photo / video
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={viewOnceNextMedia}
-                    onClick={() => setViewOnceNextMedia((v) => !v)}
-                    className={`w-10 h-5 rounded-full transition-colors p-0.5 ${
-                      viewOnceNextMedia ? 'bg-[#0284C7] dark:bg-[#87CEEB]' : 'bg-slate-300 dark:bg-slate-700'
-                    }`}
-                  >
-                    <span
-                      className={`block w-4 h-4 rounded-full bg-white transition-transform ${
-                        viewOnceNextMedia ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-              )}
-
               <div className="grid grid-cols-4 gap-y-4 gap-x-2 max-w-md mx-auto">
                 <button
                   type="button"
@@ -3187,13 +3232,20 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 <span className="font-display font-bold text-sm text-[#102A43] dark:text-white">
                   {isDirect && !isOfficialChat ? 'Contact info' : 'Chat info'}
                 </span>
-                {isDirect && !isOfficialChat ? (
+                {isDirect && !isOfficialChat && peerProfile ? (
                   <button
                     type="button"
-                    onClick={() => setEditingNickname((v) => !v)}
+                    onClick={() => {
+                      if (onOpenEditContactPage) {
+                        setShowInfoDrawer(false);
+                        onOpenEditContactPage(peerProfile, convId);
+                      } else {
+                        setEditingNickname((v) => !v);
+                      }
+                    }}
                     className="text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB] px-2 py-1"
                   >
-                    {editingNickname ? 'Done' : 'Edit'}
+                    {onOpenEditContactPage ? 'Edit' : editingNickname ? 'Done' : 'Edit'}
                   </button>
                 ) : (
                   <div className="w-9" />
@@ -3366,29 +3418,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </div>
                 ) : null}
 
-                {/* Bio Section Card (under Profile in Chat, hidden on Official chat which has its welcome card) */}
+                {/* Bio Section Card */}
                 {isDirect &&
                   !isOfficialChat &&
                   peerProfile &&
                   peerProfile.privacy?.about !== 'nobody' &&
                   (peerProfile.privacy?.about !== 'contacts' ||
                     contacts.some((c) => c.contactUid === peerProfile.uid)) &&
-                  (Boolean(peerProfile.bio?.trim()) || Boolean(peerProfile.moodNote)) && (
+                  Boolean(peerProfile.bio?.trim()) && (
                     <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3.5 space-y-1.5">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
                         Bio
                       </div>
-                      {peerProfile.bio?.trim() && (
-                        <p className="text-sm text-[#102A43] dark:text-white leading-relaxed break-words">
-                          {peerProfile.bio.trim()}
-                        </p>
-                      )}
-                      {peerProfile.moodNote && (
-                        <div className="pt-1 flex items-center gap-1.5 text-xs text-[#0284C7] dark:text-[#87CEEB]">
-                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{peerProfile.moodNote}</span>
-                        </div>
-                      )}
+                      <p className="text-sm text-[#102A43] dark:text-white leading-relaxed break-words">
+                        {peerProfile.bio?.trim()}
+                      </p>
                     </div>
                   )}
 
@@ -3538,9 +3582,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const order = [0, 86400, 604800, 7776000];
-                      const next = order[(order.indexOf(disappearingSec) + 1) % order.length];
-                      void handleSetDisappearingSec(next);
+                      if (onOpenDisappearingPage) {
+                        setShowInfoDrawer(false);
+                        onOpenDisappearingPage(convId, disappearingSec, headerTitle);
+                      } else {
+                        const order = [0, 86400, 604800, 7776000];
+                        const next = order[(order.indexOf(disappearingSec) + 1) % order.length];
+                        void handleSetDisappearingSec(next);
+                      }
                     }}
                     className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-[#1C2A33]"
                   >
@@ -3597,32 +3646,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       );
                     })()}
                   </div>
-
-                  {isDirect && !isOfficialChat && peerProfile && (
-                    <button
-                      type="button"
-                      onClick={() => setShowSafetyModal((v) => !v)}
-                      className="w-full px-4 py-3.5 text-left hover:bg-slate-50 dark:hover:bg-[#1C2A33]"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 text-[#102A43] dark:text-white">
-                          <Shield className="w-4.5 h-4.5 text-slate-500 dark:text-slate-300" />
-                          <div>
-                            <div className="text-sm font-medium">Encryption</div>
-                            <div className="text-[11px] text-slate-400">
-                              Messages and calls are end-to-end encrypted.
-                            </div>
-                          </div>
-                        </div>
-                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                      </div>
-                      {showSafetyModal && safetyNumber && (
-                        <div className="mt-2.5 p-2.5 rounded-xl bg-[#EAF7FC] dark:bg-[#102A43] font-mono-tabular text-[11px] text-[#102A43] dark:text-white break-words">
-                          {safetyNumber}
-                        </div>
-                      )}
-                    </button>
-                  )}
                 </div>
 
                 {/* Actions Card: Save Contact, Block, Report (hidden on Official chat) */}
@@ -3936,19 +3959,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                             checked={conversation.allowPollsAndEvents !== false}
                             onChange={(e) =>
                               void updateConversationApi(convId, { allowPollsAndEvents: e.target.checked })
-                                .then(setConversation)
-                                .catch(() => {})
-                            }
-                            className="accent-[#0284C7] w-4 h-4"
-                          />
-                        </label>
-                        <label className="px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#102A43] dark:text-white cursor-pointer">
-                          <span>Enable topic channels</span>
-                          <input
-                            type="checkbox"
-                            checked={conversation.topicsEnabled !== false}
-                            onChange={(e) =>
-                              void updateConversationApi(convId, { topicsEnabled: e.target.checked })
                                 .then(setConversation)
                                 .catch(() => {})
                             }
@@ -4532,7 +4542,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         </div>
       )}
 
-      <MediaViewerModal media={viewerMedia} onClose={() => setViewerMedia(null)} />
+      <MediaViewerModal
+        media={viewerMedia}
+        viewerLabel={`${currentUser.displayName} (${formatPrivateNumber(currentUser.privateNumber)})`}
+        onClose={() => setViewerMedia(null)}
+      />
 
       <ForwardModal
         open={Boolean(forwardingMsg)}
@@ -4583,103 +4597,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         />
       )}
 
-      {/* Camera Photo & Video Modal */}
-      {showCameraModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#111B21] rounded-2xl max-w-md w-full overflow-hidden border border-slate-200 dark:border-slate-800">
-            <div className="px-4 py-3 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <span className="font-display font-bold text-sm text-[#102A43] dark:text-white">Camera</span>
-                {cameraRecording && (
-                  <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-mono tabular-nums animate-pulse">
-                    REC {formatDuration(cameraRecordSec)}
-                  </span>
-                )}
-              </div>
-              <button type="button" onClick={closeCameraModal} aria-label="Close camera">
-                <X className="w-5 h-5 text-slate-500" />
-              </button>
-            </div>
-            <div className="p-4 space-y-3">
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#1F2C34]">
-                <button
-                  type="button"
-                  disabled={cameraRecording}
-                  onClick={() => setCameraMode('photo')}
-                  className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    cameraMode === 'photo'
-                      ? 'bg-[#0284C7] text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Photo
-                </button>
-                <button
-                  type="button"
-                  disabled={cameraRecording}
-                  onClick={() => setCameraMode('video')}
-                  className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    cameraMode === 'video'
-                      ? 'bg-[#0284C7] text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Video
-                </button>
-              </div>
-              {cameraError ? (
-                <div className="py-8 px-4 rounded-xl bg-slate-100 dark:bg-[#1F2C34] text-center text-xs text-slate-600 dark:text-slate-300">
-                  {cameraError}
-                </div>
-              ) : (
-                <video
-                  ref={cameraVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="w-full rounded-xl bg-black aspect-[4/3] object-cover"
-                />
-              )}
-              <div className="flex items-center gap-2">
-                {!cameraError &&
-                  (cameraMode === 'photo' ? (
-                    <button
-                      type="button"
-                      onClick={() => void captureCameraPhoto()}
-                      className="flex-1 min-h-[42px] rounded-xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold"
-                    >
-                      Capture Photo &amp; Send
-                    </button>
-                  ) : cameraRecording ? (
-                    <button
-                      type="button"
-                      onClick={stopCameraVideoRecording}
-                      className="flex-1 min-h-[42px] rounded-xl bg-red-600 text-white text-xs font-semibold"
-                    >
-                      Stop &amp; Send Video ({formatDuration(cameraRecordSec)})
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={startCameraVideoRecording}
-                      className="flex-1 min-h-[42px] rounded-xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold"
-                    >
-                      Start Recording Video
-                    </button>
-                  ))}
-                <button
-                  type="button"
-                  disabled={cameraRecording}
-                  onClick={() => cameraFallbackRef.current?.click()}
-                  className="flex-1 min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#1F2C34] text-[#102A43] dark:text-white text-xs font-semibold disabled:opacity-50"
-                >
-                  Choose Photo / Video
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <CameraCaptureModal
+        open={showCameraModal}
+        recipientLabel={headerTitle}
+        initialDraft={mediaDraftPreview}
+        onClose={() => {
+          setShowCameraModal(false);
+          if (mediaDraftPreview?.previewUrl) {
+            URL.revokeObjectURL(mediaDraftPreview.previewUrl);
+          }
+          setMediaDraftPreview(null);
+        }}
+        onSendMedia={handleSendMediaDraft}
+      />
 
       {/* Create Poll Modal */}
       {showPollModal && (
@@ -4876,8 +4806,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     type: 'text',
                     text: clean,
                     silent: scheduleSilent || undefined,
-                    topicId: !isDirect && activeTopic ? activeTopic.id : undefined,
-                    topicTitle: !isDirect && activeTopic ? activeTopic.title : undefined,
                     scheduledAt: whenMs,
                   });
                   setScheduledList((prev) => [...prev, created].sort((a, b) => a.scheduledAt - b.scheduledAt));
@@ -4958,44 +4886,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </div>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Add Group Topic Modal */}
-      {showAddTopicModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowAddTopicModal(false)}
-        >
-          <form
-            onSubmit={handleCreateTopic}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-5 space-y-3 shadow-2xl"
-          >
-            <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">New Group Topic</h3>
-            <input
-              type="text"
-              required
-              autoFocus
-              maxLength={48}
-              value={newTopicTitle}
-              onChange={(e) => setNewTopicTitle(e.target.value)}
-              placeholder="e.g. Announcements, Design, General"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-700 text-xs text-[#102A43] dark:text-white"
-            />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAddTopicModal(false)}
-                className="flex-1 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
-              >
-                Cancel
-              </button>
-              <button type="submit" className="flex-1 py-2 rounded-xl bg-[#0284C7] text-white text-xs font-semibold">
-                Create Topic
-              </button>
-            </div>
-          </form>
         </div>
       )}
 

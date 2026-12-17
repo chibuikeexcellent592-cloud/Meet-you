@@ -32,7 +32,6 @@ import {
   Sun,
   Trash2,
   Users,
-  WifiOff,
   X,
   XCircle,
 } from 'lucide-react';
@@ -55,6 +54,7 @@ import {
   prefetchRtcConfig,
   restoreAdminReturnSession,
   restoreSession,
+  sendMessageApi,
   toggleFavouriteApi,
   unblockUserApi,
   updateChatPrefsApi,
@@ -70,13 +70,17 @@ import {
   toneEngine,
 } from './lib/notifications';
 import { loadCachedChats, saveCachedChats } from './lib/offlineCache';
+import { flushOfflineOutbox } from './lib/uploadManager';
 import { wsClient } from './lib/wsClient';
 import { AuthScreen, type SuspendedBannerState } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
 import { BrandLogo } from './components/BrandLogo';
 import { CallOverlay, createCallId, type ActiveCallSession } from './components/CallOverlay';
 import { ChatPanel } from './components/ChatPanel';
+import { DisappearingMessagesPage } from './components/DisappearingMessagesPage';
+import { EditContactPage } from './components/EditContactPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LegalPage } from './components/LegalPage';
 import { NewChatModal, type StartChatInitialView } from './components/NewChatModal';
 import { ReportModal } from './components/ReportModal';
 import { VerifiedBadge } from './components/VerifiedBadge';
@@ -205,6 +209,21 @@ function MeetYouApp() {
   const [suspendedNotice, setSuspendedNotice] = useState<SuspendedBannerState | null>(null);
   const [openKeypadOnCalls, setOpenKeypadOnCalls] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const [activeGroupCall, setActiveGroupCall] = useState<{
+    callId: string;
+    convId: string;
+    callType: 'voice' | 'video';
+    groupTitle: string;
+    groupPhoto?: string;
+    participantCount?: number;
+  } | null>(null);
+  const [legalPageTab, setLegalPageTab] = useState<'terms' | 'privacy' | 'faq' | null>(null);
+  const [editContactPage, setEditContactPage] = useState<{ peer: UserProfile; convId: string } | null>(null);
+  const [disappearingPage, setDisappearingPage] = useState<{
+    convId: string;
+    currentSec: number;
+    title: string;
+  } | null>(null);
   const [liveBanner, setLiveBanner] = useState<{ title: string; body: string } | null>(null);
 
   const openStartChat = useCallback((view: StartChatInitialView = 'menu') => {
@@ -249,9 +268,6 @@ function MeetYouApp() {
   );
   const [returningToAdmin, setReturningToAdmin] = useState(false);
   const [draftVersion, setDraftVersion] = useState(0);
-  const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
-  );
   const refreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -265,8 +281,13 @@ function MeetYouApp() {
 
   useEffect(() => {
     const handleDraftChanged = () => setDraftVersion((v) => v + 1);
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
+    const handleOnline = () => {
+      if (profile?.uid) {
+        void flushOfflineOutbox(profile.uid).then((count) => {
+          if (count > 0) scheduleWorkspaceRefresh();
+        });
+      }
+    };
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -275,15 +296,37 @@ function MeetYouApp() {
     };
     window.addEventListener('meetyou:draft-changed', handleDraftChanged);
     window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('meetyou:draft-changed', handleDraftChanged);
       window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [profile?.uid]);
+
+  // Strict Locked Chats auto-relock whenever leaving the vault or backgrounding the app
+  useEffect(() => {
+    if (nav !== 'chats' || chatFilter !== 'locked') {
+      setLockedVaultUnlocked(false);
+      return;
+    }
+    if (selectedConvId) {
+      const sel = chats.find((c) => c.convId === selectedConvId);
+      if (sel && !sel.locked) {
+        setLockedVaultUnlocked(false);
+      }
+    }
+  }, [nav, chatFilter, selectedConvId, chats]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        setLockedVaultUnlocked(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   useEffect(() => {
     document.title = `${siteConfig.appName} — ${siteConfig.tagline}`;
@@ -407,7 +450,13 @@ function MeetYouApp() {
     });
 
     const unsubReconnected = wsClient.on('ws:reconnected', () => {
-      scheduleWorkspaceRefresh();
+      if (profile?.uid) {
+        void flushOfflineOutbox(profile.uid).then(() => {
+          scheduleWorkspaceRefresh();
+        });
+      } else {
+        scheduleWorkspaceRefresh();
+      }
     });
 
     const unsubPresence = wsClient.on('presence:update', (data) => {
@@ -496,6 +545,45 @@ function MeetYouApp() {
       });
     });
 
+    const unsubGroupOffer = wsClient.on('call:group-offer', (data) => {
+      const callId = String(data.callId || '');
+      const convId = String(data.convId || '');
+      const callType = data.callType === 'video' ? 'video' : 'voice';
+      const groupTitle = String(data.groupTitle || 'Group Call');
+      const groupPhoto = String(data.groupPhoto || '');
+      if (!callId || !convId) return;
+
+      setActiveGroupCall({
+        callId,
+        convId,
+        callType,
+        groupTitle,
+        groupPhoto,
+      });
+
+      setActiveCall((curr) => {
+        if (curr) return curr;
+        return {
+          callId,
+          direction: 'incoming',
+          callType,
+          peerUid: String(data.hostUid || 'group'),
+          peerName: String(data.hostName || groupTitle),
+          peerPhoto: groupPhoto || String(data.hostPhoto || ''),
+          convId,
+          isGroupCall: true,
+          isGroupHost: false,
+          groupTitle,
+          groupPhoto,
+        };
+      });
+    });
+
+    const unsubGroupEnd = wsClient.on('call:group-end', (data) => {
+      const callId = String(data.callId || '');
+      setActiveGroupCall((curr) => (curr && curr.callId === callId ? null : curr));
+    });
+
     const unsubAnn = wsClient.on('platform:announcement', (data) => {
       const ann: Announcement = {
         id: String(data.id || safeRandomUUID()),
@@ -535,6 +623,8 @@ function MeetYouApp() {
       unsubSiteConfig();
       unsubNotif();
       unsubCallOffer();
+      unsubGroupOffer();
+      unsubGroupEnd();
       unsubAnn();
     };
   }, [profile?.uid, selectedConvId, refreshWorkspaceData, scheduleWorkspaceRefresh]);
@@ -896,6 +986,64 @@ function MeetYouApp() {
     });
   };
 
+  const startGroupCall = (
+    group: { convId: string; title: string; photoURL?: string; participantUids: string[] },
+    callType: 'voice' | 'video',
+  ) => {
+    if (siteConfig.allowCalls === false && !hasAdminAccess) {
+      setLiveBanner({
+        title: 'Calls Temporarily Disabled',
+        body: 'Voice and video calling is currently paused by platform administration.',
+      });
+      return;
+    }
+    const callId = createCallId();
+    setActiveGroupCall({
+      callId,
+      convId: group.convId,
+      callType,
+      groupTitle: group.title,
+      groupPhoto: group.photoURL,
+      participantCount: group.participantUids.length,
+    });
+    setActiveCall({
+      callId,
+      direction: 'outgoing',
+      callType,
+      peerUid: group.convId,
+      peerName: group.title,
+      peerPhoto: group.photoURL,
+      convId: group.convId,
+      isGroupCall: true,
+      isGroupHost: true,
+      groupTitle: group.title,
+      groupPhoto: group.photoURL,
+      participantUids: group.participantUids,
+    });
+  };
+
+  const handleJoinGroupCall = (call: {
+    callId: string;
+    convId: string;
+    callType: 'voice' | 'video';
+    groupTitle: string;
+    groupPhoto?: string;
+  }) => {
+    setActiveCall({
+      callId: call.callId,
+      direction: 'outgoing',
+      callType: call.callType,
+      peerUid: call.convId,
+      peerName: call.groupTitle,
+      peerPhoto: call.groupPhoto,
+      convId: call.convId,
+      isGroupCall: true,
+      isGroupHost: false,
+      groupTitle: call.groupTitle,
+      groupPhoto: call.groupPhoto,
+    });
+  };
+
   const navLabels = siteConfig.navLabels || {
     updates: 'Contacts',
     calls: 'Calls',
@@ -986,12 +1134,6 @@ function MeetYouApp() {
           >
             {returningToAdmin ? 'Returning...' : `Return to ${adminReturnSession.label}`}
           </button>
-        </div>
-      )}
-      {!isOnline && (
-        <div className="px-4 py-1.5 bg-amber-500/95 text-[#102A43] text-xs font-semibold flex items-center justify-center gap-2 shrink-0">
-          <WifiOff className="w-3.5 h-3.5 shrink-0" />
-          <span>Offline mode — messages and updates will sync automatically when reconnected.</span>
         </div>
       )}
       {siteConfig.maintenanceMode && !hasAdminAccess && (
@@ -1086,12 +1228,12 @@ function MeetYouApp() {
       )}
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Desktop Primary Icon Rail */}
+        {/* Desktop Telegram-Style Frosted Icon Rail */}
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex flex-col items-center justify-between w-[72px] py-4 bg-[#EAF7FC] dark:bg-[#102A43] border-r border-slate-200 dark:border-slate-800 shrink-0"
+          className="hidden md:flex flex-col items-center justify-between w-[76px] py-4 bg-[#EAF7FC]/85 dark:bg-[#102A43]/90 backdrop-blur-xl border-r border-slate-200/80 dark:border-white/10 shrink-0"
         >
-          <div className="flex flex-col items-center gap-4">
+          <div className="flex flex-col items-center gap-5">
             <BrandLogo
               size="sm"
               showWordmark={false}
@@ -1099,51 +1241,66 @@ function MeetYouApp() {
               logoUrl={siteConfig.logoUrl}
               accentColor={siteConfig.accentColor}
             />
-            <div className="flex flex-col items-center gap-1.5">
-              {desktopRailItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setNav(item.id)}
-                  title={item.label}
-                  className={`w-12 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                    nav === item.id
-                      ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
-                      : 'text-[#102A43]/75 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-[#16324F]'
-                  }`}
-                >
-                  {item.icon}
-                  <span className="text-[9px] font-semibold leading-none">{item.label}</span>
-                </button>
-              ))}
+            <div className="flex flex-col items-center gap-2">
+              {desktopRailItems.map((item) => {
+                const isActive = nav === item.id;
+                const badgeCount = item.id === 'chats' ? unreadChatsCount : 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setNav(item.id)}
+                    title={item.label}
+                    className={`relative w-13 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all ${
+                      isActive
+                        ? 'bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] shadow-md shadow-[#0284C7]/25'
+                        : 'text-[#102A43]/75 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-[#16324F]'
+                    }`}
+                  >
+                    {item.icon}
+                    <span className="text-[9.5px] font-semibold leading-none">{item.label}</span>
+                    {badgeCount > 0 && (
+                      <span
+                        className={`absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center font-mono-tabular ${
+                          isActive
+                            ? 'bg-white text-[#0284C7] dark:bg-[#102A43] dark:text-[#87CEEB]'
+                            : 'bg-[#0284C7] text-white dark:bg-[#87CEEB] dark:text-[#102A43]'
+                        }`}
+                      >
+                        {badgeCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
               {hasAdminAccess && (
                 <button
                   type="button"
                   onClick={() => setNav('admin')}
                   title={isFounder ? 'Founder God Console' : 'Admin Console'}
-                  className={`w-12 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  className={`w-13 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all ${
                     nav === 'admin'
-                      ? 'bg-[#0284C7] text-white'
-                      : 'text-[#0284C7] dark:text-[#87CEEB] hover:bg-white/70 dark:hover:bg-[#16324F]'
+                      ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] shadow-md'
+                      : 'text-[#0284C7] dark:text-[#87CEEB] hover:bg-white/80 dark:hover:bg-[#16324F]'
                   }`}
                 >
                   <ShieldCheck className="w-5 h-5" />
-                  <span className="text-[9px] font-semibold leading-none">God Mode</span>
+                  <span className="text-[9.5px] font-semibold leading-none">God Mode</span>
                 </button>
               )}
             </div>
           </div>
 
-          <div className="flex flex-col items-center gap-2">
+          <div className="flex flex-col items-center gap-2.5">
             <button
               type="button"
               onClick={handleToggleDarkMode}
               title="Toggle theme"
-              className="w-11 h-11 rounded-xl hover:bg-white/70 dark:hover:bg-[#16324F] text-[#102A43] dark:text-slate-200 flex items-center justify-center"
+              className="w-11 h-11 rounded-2xl hover:bg-white/80 dark:hover:bg-[#16324F] text-[#102A43] dark:text-slate-200 flex items-center justify-center transition-colors"
             >
               {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
-            <button type="button" onClick={() => setNav('settings')} title={profile.displayName}>
+            <button type="button" onClick={() => setNav('settings')} title={profile.displayName} className="rounded-full ring-2 ring-[#0284C7]/25 dark:ring-[#87CEEB]/30">
               <Avatar src={profile.photoURL} name={profile.displayName} size="sm" online />
             </button>
           </div>
@@ -1813,6 +1970,14 @@ function MeetYouApp() {
                   onToggleLockChat={handleRequestToggleLockChat}
                   onBackMobile={() => setSelectedConvId('')}
                   onStartCall={startCall}
+                  onStartGroupCall={startGroupCall}
+                  activeGroupCall={activeGroupCall}
+                  onJoinGroupCall={handleJoinGroupCall}
+                  onOpenLegalPage={(tab) => setLegalPageTab(tab)}
+                  onOpenEditContactPage={(peer, cid) => setEditContactPage({ peer, convId: cid })}
+                  onOpenDisappearingPage={(cid, currentSec, title) =>
+                    setDisappearingPage({ convId: cid, currentSec, title })
+                  }
                   onSelectConversation={(id) => setSelectedConvId(id)}
                   onDataChanged={() => void refreshWorkspaceData()}
                 />
@@ -1928,6 +2093,7 @@ function MeetYouApp() {
                 setSelectedConvId(convId);
                 setNav('chats');
               }}
+              onOpenLegalPage={(tab) => setLegalPageTab(tab)}
               onLoggedOut={() => {
                 clearAdminReturnToken();
                 setAdminReturnSession(null);
@@ -1975,48 +2141,42 @@ function MeetYouApp() {
         )}
       </div>
 
-      {/* Mobile Bottom Tab Bar (Updates, Calls, Chats, Settings — IMG_7017 pill highlight) */}
+      {/* Telegram-Style Floating Frosted Bottom Tab Bar */}
       {!showMobileChatPane && (
-        <nav
-          aria-label="Mobile navigation"
-          className="md:hidden min-h-[68px] pt-1 pb-safe bg-white/95 dark:bg-[#111B21]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center shrink-0 px-2"
-        >
-          {mobileTabs.map((item) => {
-            const isActive = nav === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setNav(item.id)}
-                className={`min-h-[48px] relative flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  isActive ? 'text-[#0284C7] dark:text-[#87CEEB]' : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <div
-                  className={`relative flex items-center justify-center transition-all ${
-                    item.id === 'settings'
-                      ? `w-8 h-8 rounded-full border ${
-                          isActive
-                            ? 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/45 border-[#0284C7]/40 dark:border-[#87CEEB]/50'
-                            : 'border-transparent'
-                        }`
-                      : `px-4 py-1 rounded-full ${
-                          isActive ? 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/45' : ''
-                        }`
+        <div className="md:hidden px-3 pt-1 pb-safe bg-gradient-to-t from-white via-white/90 to-transparent dark:from-[#0B141A] dark:via-[#0B141A]/90 shrink-0">
+          <nav
+            aria-label="Mobile navigation"
+            className="min-h-[60px] rounded-3xl bg-white/85 dark:bg-[#16222A]/90 backdrop-blur-xl border border-slate-200/90 dark:border-white/10 shadow-lg grid grid-cols-4 items-center px-1.5 py-1"
+          >
+            {mobileTabs.map((item) => {
+              const isActive = nav === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setNav(item.id)}
+                  className={`min-h-[48px] relative rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all ${
+                    isActive
+                      ? 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/45 text-[#0284C7] dark:text-[#87CEEB]'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-[#102A43] dark:hover:text-white'
                   }`}
                 >
-                  {item.icon}
-                  {item.badge && item.badge > 0 ? (
-                    <span className="absolute -top-0.5 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-[9px] font-bold flex items-center justify-center font-mono-tabular">
-                      {item.badge}
-                    </span>
-                  ) : null}
-                </div>
-                <span className={`text-[10.5px] ${isActive ? 'font-bold' : 'font-semibold'}`}>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+                  <div className="relative flex items-center justify-center">
+                    {item.icon}
+                    {item.badge && item.badge > 0 ? (
+                      <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-[9px] font-bold flex items-center justify-center font-mono-tabular shadow-xs">
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </div>
+                  <span className={`text-[10.5px] leading-tight ${isActive ? 'font-bold' : 'font-semibold'}`}>
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
       )}
 
 
@@ -2668,6 +2828,41 @@ function MeetYouApp() {
             </div>
           </div>
         </div>
+      )}
+
+      {legalPageTab && (
+        <LegalPage
+          initialTab={legalPageTab}
+          siteConfig={siteConfig}
+          onBack={() => setLegalPageTab(null)}
+        />
+      )}
+
+      {editContactPage && (
+        <EditContactPage
+          peer={editContactPage.peer}
+          convId={editContactPage.convId}
+          existingContact={contacts.find((c) => c.contactUid === editContactPage.peer.uid)}
+          isFavourite={favSet.has(editContactPage.peer.uid)}
+          isBlocked={blockedUids.has(editContactPage.peer.uid)}
+          appName={siteConfig.appName}
+          onBack={() => setEditContactPage(null)}
+          onSaved={() => void refreshWorkspaceData()}
+          onReportPeer={(peer) => {
+            setEditContactPage(null);
+            setReportChatUser(peer);
+          }}
+        />
+      )}
+
+      {disappearingPage && (
+        <DisappearingMessagesPage
+          convId={disappearingPage.convId}
+          currentSec={disappearingPage.currentSec}
+          title={disappearingPage.title}
+          onBack={() => setDisappearingPage(null)}
+          onUpdated={() => void refreshWorkspaceData()}
+        />
       )}
 
       <CallOverlay

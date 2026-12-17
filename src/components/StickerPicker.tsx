@@ -2,9 +2,11 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Check,
   Clock,
+  Eye,
   Film,
   Heart,
   Pencil,
+  Pin,
   Plus,
   Search,
   Smile,
@@ -36,6 +38,7 @@ const CHAT_EMOJIS = [
 
 const RECENT_KEY = 'meetyou_recent_stickers';
 const FAV_KEY = 'meetyou_fav_stickers';
+const PINNED_PACKS_KEY = 'meetyou_pinned_sticker_packs';
 
 function readIds(key: string): string[] {
   try {
@@ -43,6 +46,14 @@ function readIds(key: string): string[] {
     return raw ? (JSON.parse(raw) as string[]) : [];
   } catch {
     return [];
+  }
+}
+
+function saveIds(key: string, list: string[]) {
+  try {
+    localStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    // ignore
   }
 }
 
@@ -61,14 +72,26 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
   onOpenCreator,
   onDeleteSticker,
 }) => {
+  const recentStorageKey = `${RECENT_KEY}_${currentUser.uid}`;
+  const favStorageKey = `${FAV_KEY}_${currentUser.uid}`;
+  const pinnedStorageKey = `${PINNED_PACKS_KEY}_${currentUser.uid}`;
+
   const [tab, setTab] = useState<'emoji' | 'stickers'>('stickers');
   const [activeJump, setActiveJump] = useState<string>('Trending');
   const [showSearch, setShowSearch] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [manageMode, setManageMode] = useState(false);
   const [expandedPacks, setExpandedPacks] = useState<Record<string, boolean>>({});
-  const [recentIds, setRecentIds] = useState<string[]>(() => readIds(RECENT_KEY));
-  const [favIds] = useState<string[]>(() => readIds(FAV_KEY));
+  const [previewPackKey, setPreviewPackKey] = useState<string | null>(null);
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    const perUser = readIds(recentStorageKey);
+    return perUser.length > 0 ? perUser : readIds(RECENT_KEY);
+  });
+  const [favIds, setFavIds] = useState<string[]>(() => {
+    const perUser = readIds(favStorageKey);
+    return perUser.length > 0 ? perUser : readIds(FAV_KEY);
+  });
+  const [pinnedPacks, setPinnedPacks] = useState<string[]>(() => readIds(pinnedStorageKey));
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -91,8 +114,7 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
 
     if (activeJump === 'Favourites') {
       const favList = favIds.map((id) => mapById.get(id)).filter((x): x is StickerItem => Boolean(x));
-      const fallback = favList.length > 0 ? favList : filtered.filter((s) => s.packName === 'Love');
-      return [{ key: 'Favourites', title: 'Favourites', items: fallback }];
+      return [{ key: 'Favourites', title: 'Favourites', items: favList }];
     }
 
     const myStickers = filtered.filter(
@@ -139,6 +161,9 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
 
     const priorityOrder = ['Hi', 'Haha', 'Love', 'Wow', 'Sad'];
     namedPacks.sort((a, b) => {
+      const ap = pinnedPacks.includes(a);
+      const bp = pinnedPacks.includes(b);
+      if (ap !== bp) return ap ? -1 : 1;
       const ia = priorityOrder.indexOf(a);
       const ib = priorityOrder.indexOf(b);
       if (ia !== -1 && ib !== -1) return ia - ib;
@@ -158,8 +183,14 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
       }
     }
 
-    return sections;
-  }, [stickers, searchTerm, activeJump, recentIds, favIds, currentUser.uid]);
+    // Reorder non-MyStickers sections so any pinned section (including Video Stickers or Trending) bubbles right after My Stickers
+    const pinnedSet = new Set(pinnedPacks);
+    const pinnedSecs = sections.filter((s) => !s.isMyPack && pinnedSet.has(s.key));
+    const unpinnedSecs = sections.filter((s) => !s.isMyPack && !pinnedSet.has(s.key));
+    const mySec = sections.filter((s) => s.isMyPack);
+
+    return [...mySec, ...pinnedSecs, ...unpinnedSecs];
+  }, [stickers, searchTerm, activeJump, recentIds, favIds, pinnedPacks, currentUser.uid]);
 
   const jumpToPack = (packKey: string) => {
     setActiveJump(packKey);
@@ -178,13 +209,38 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
   const handlePickSticker = (stk: StickerItem) => {
     const next = [stk.id, ...recentIds.filter((id) => id !== stk.id)].slice(0, 20);
     setRecentIds(next);
-    try {
-      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
+    saveIds(recentStorageKey, next);
     onSelectSticker(stk);
   };
+
+  const toggleFavSticker = (stickerId: string) => {
+    setFavIds((prev) => {
+      const exists = prev.includes(stickerId);
+      const next = exists ? prev.filter((id) => id !== stickerId) : [stickerId, ...prev];
+      saveIds(favStorageKey, next);
+      return next;
+    });
+  };
+
+  const togglePinPack = (packKey: string) => {
+    setPinnedPacks((prev) => {
+      const exists = prev.includes(packKey);
+      const next = exists ? prev.filter((k) => k !== packKey) : [packKey, ...prev];
+      saveIds(pinnedStorageKey, next);
+      return next;
+    });
+  };
+
+  const clearRecentStickers = () => {
+    setRecentIds([]);
+    saveIds(recentStorageKey, []);
+    saveIds(RECENT_KEY, []);
+  };
+
+  const previewSection = useMemo(
+    () => (previewPackKey ? packSections.find((s) => s.key === previewPackKey) || null : null),
+    [previewPackKey, packSections],
+  );
 
   const bottomPackThumbs = useMemo(() => {
     const seen = new Set<string>();
@@ -321,25 +377,82 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                   }}
                   className="space-y-2"
                 >
-                  <div className="flex items-center justify-between px-0.5">
-                    <h4 className="text-sm font-bold text-[#102A43] dark:text-white">{sec.title}</h4>
-                    {hiddenCount > 0 ? (
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <button
                         type="button"
-                        onClick={() => setExpandedPacks((prev) => ({ ...prev, [sec.key]: true }))}
-                        className="px-2 py-0.5 rounded-full bg-[#F1F4F7] dark:bg-[#1F2C34] text-[11px] font-semibold text-slate-500 dark:text-slate-300"
+                        onClick={() => {
+                          if (sec.key !== 'Recent' && sec.key !== 'Favourites') {
+                            setPreviewPackKey(sec.key);
+                          }
+                        }}
+                        className="text-sm font-bold text-[#102A43] dark:text-white hover:text-[#0284C7] dark:hover:text-[#87CEEB] truncate flex items-center gap-1.5"
                       >
-                        +{hiddenCount}
+                        <span>{sec.title}</span>
+                        <span className="text-[11px] font-medium text-slate-400">({sec.items.length})</span>
                       </button>
-                    ) : sec.items.length > cap && isExpanded ? (
-                      <button
-                        type="button"
-                        onClick={() => setExpandedPacks((prev) => ({ ...prev, [sec.key]: false }))}
-                        className="text-[11px] font-semibold text-[#0284C7] dark:text-[#87CEEB]"
-                      >
-                        Less
-                      </button>
-                    ) : null}
+                      {pinnedPacks.includes(sec.key) && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#EAF7FC] dark:bg-[#1F2C34] text-[10px] font-semibold text-[#0284C7] dark:text-[#87CEEB]">
+                          Pinned
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {sec.key === 'Recent' && sec.items.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={clearRecentStickers}
+                          className="px-2 py-0.5 rounded-full bg-red-50 dark:bg-red-950/30 text-[11px] font-semibold text-red-600 dark:text-red-400"
+                        >
+                          Clear
+                        </button>
+                      )}
+                      {sec.key !== 'Recent' && sec.key !== 'Favourites' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewPackKey(sec.key)}
+                            title="Preview pack"
+                            className="w-6 h-6 rounded-full hover:bg-slate-100 dark:hover:bg-[#1F2C34] text-slate-400 hover:text-[#0284C7] flex items-center justify-center"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          {!sec.isMyPack && (
+                            <button
+                              type="button"
+                              onClick={() => togglePinPack(sec.key)}
+                              title={pinnedPacks.includes(sec.key) ? 'Unpin pack' : 'Pin pack to top'}
+                              className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors ${
+                                pinnedPacks.includes(sec.key)
+                                  ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
+                                  : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1F2C34]'
+                              }`}
+                            >
+                              <Pin className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {hiddenCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedPacks((prev) => ({ ...prev, [sec.key]: true }))}
+                          className="px-2 py-0.5 rounded-full bg-[#F1F4F7] dark:bg-[#1F2C34] text-[11px] font-semibold text-slate-500 dark:text-slate-300"
+                        >
+                          +{hiddenCount}
+                        </button>
+                      ) : sec.items.length > cap && isExpanded ? (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedPacks((prev) => ({ ...prev, [sec.key]: false }))}
+                          className="text-[11px] font-semibold text-[#0284C7] dark:text-[#87CEEB]"
+                        >
+                          Less
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-5 gap-2">
@@ -357,6 +470,7 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                     {visible.map((stk) => {
                       const canDelete =
                         !stk.isBuiltIn && (stk.creatorUid === currentUser.uid || currentUser.role !== 'user');
+                      const isFav = favIds.includes(stk.id);
                       const isVideoFile = isVideoUrl(stk.imageUrl);
                       const isVideoPack =
                         isVideoFile ||
@@ -398,6 +512,25 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                               </span>
                             )}
                           </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavSticker(stk.id);
+                            }}
+                            title={isFav ? 'Remove from favourites' : 'Add to favourites'}
+                            className={`${
+                              manageMode || isFav ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                            } absolute -top-1 -left-1 w-5 h-5 rounded-full flex items-center justify-center transition-opacity shadow-xs ${
+                              isFav
+                                ? 'bg-rose-500 text-white'
+                                : 'bg-white/90 dark:bg-[#1F2C34] text-slate-400 hover:text-rose-500'
+                            }`}
+                          >
+                            <Heart className={`w-2.5 h-2.5 ${isFav ? 'fill-current' : ''}`} />
+                          </button>
+
                           {canDelete && (
                             <button
                               type="button"
@@ -420,6 +553,14 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                     {sec.isMyPack && sec.items.length === 0 && (
                       <div className="col-span-4 flex items-center text-xs text-slate-400 dark:text-slate-500 pl-2">
                         Tap Create to turn any photo or video into a sticker.
+                      </div>
+                    )}
+
+                    {(sec.key === 'Recent' || sec.key === 'Favourites') && sec.items.length === 0 && (
+                      <div className="col-span-5 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
+                        {sec.key === 'Recent'
+                          ? 'No recently sent stickers yet.'
+                          : 'Tap the heart on any sticker to save it to Favourites.'}
                       </div>
                     )}
                   </div>
@@ -503,6 +644,85 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
               <Plus className="w-4 h-4" />
             </button>
           </div>
+          {/* Pack Preview Drawer */}
+          {previewSection && (
+            <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+              <div className="w-full sm:max-w-md bg-white dark:bg-[#111B21] rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#102A43] dark:text-white">{previewSection.title}</h3>
+                    <p className="text-[11px] text-slate-500">{previewSection.items.length} stickers in pack</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {!previewSection.isMyPack && (
+                      <button
+                        type="button"
+                        onClick={() => togglePinPack(previewSection.key)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1 ${
+                          pinnedPacks.includes(previewSection.key)
+                            ? 'bg-[#0284C7] text-white'
+                            : 'bg-[#F1F4F7] dark:bg-[#1F2C34] text-[#102A43] dark:text-white'
+                        }`}
+                      >
+                        <Pin className="w-3.5 h-3.5" />
+                        <span>{pinnedPacks.includes(previewSection.key) ? 'Pinned' : 'Pin Pack'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewPackKey(null)}
+                      aria-label="Close pack preview"
+                      className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-[#1F2C34] flex items-center justify-center text-slate-500"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                <div className="p-4 overflow-y-auto grid grid-cols-4 gap-3">
+                  {previewSection.items.map((stk) => {
+                    const isVideoFile = isVideoUrl(stk.imageUrl);
+                    return (
+                      <button
+                        key={stk.id}
+                        type="button"
+                        onClick={() => {
+                          handlePickSticker(stk);
+                          setPreviewPackKey(null);
+                        }}
+                        className="aspect-square rounded-2xl p-2 bg-[#F8FAFC] dark:bg-[#1A262E] hover:bg-[#EAF7FC] dark:hover:bg-[#23323C] flex flex-col items-center justify-center gap-1"
+                      >
+                        {isVideoFile ? (
+                          <video src={stk.imageUrl} autoPlay loop muted playsInline className="w-12 h-12 object-contain" />
+                        ) : (
+                          <img src={stk.imageUrl} alt={stk.name} className="w-12 h-12 object-contain" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewPackKey(null);
+                      onOpenCreator();
+                    }}
+                    className="text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB] flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Create Custom Sticker</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPackKey(null)}
+                    className="px-4 py-1.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       ) : (
         <div className="grid grid-cols-8 gap-1.5 max-h-56 overflow-y-auto py-1">

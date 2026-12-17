@@ -10,6 +10,7 @@ import {
   PhoneOff,
   PictureInPicture2,
   RefreshCw,
+  Users,
   Video,
   VideoOff,
   Volume2,
@@ -38,7 +39,60 @@ export interface ActiveCallSession {
   peerPhoto?: string;
   convId?: string;
   remoteOfferSdp?: RTCSessionDescriptionInit;
+  isGroupCall?: boolean;
+  isGroupHost?: boolean;
+  groupTitle?: string;
+  groupPhoto?: string;
+  participantUids?: string[];
 }
+
+interface GroupRemoteParticipant {
+  uid: string;
+  name: string;
+  photo?: string;
+  stream: MediaStream;
+}
+
+const GroupParticipantTile: React.FC<{
+  participant: GroupRemoteParticipant;
+  isVideoCall: boolean;
+}> = ({ participant, isVideoCall }) => {
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const hasVideo = participant.stream.getVideoTracks().length > 0;
+
+  useEffect(() => {
+    if (videoElRef.current && hasVideo) {
+      videoElRef.current.srcObject = participant.stream;
+      void videoElRef.current.play().catch(() => {});
+    }
+    if (audioElRef.current) {
+      audioElRef.current.srcObject = participant.stream;
+      void audioElRef.current.play().catch(() => {});
+    }
+  }, [participant.stream, hasVideo]);
+
+  return (
+    <div className="relative rounded-2xl overflow-hidden bg-[#0F2438] border border-white/15 flex flex-col items-center justify-center min-h-[140px]">
+      <audio ref={audioElRef} autoPlay playsInline className="hidden" />
+      {isVideoCall && hasVideo ? (
+        <video
+          ref={videoElRef}
+          autoPlay
+          playsInline
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <div className="flex flex-col items-center justify-center gap-2 p-4">
+          <Avatar src={participant.photo} name={participant.name} size="lg" />
+        </div>
+      )}
+      <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-black/55 backdrop-blur-xs text-[11px] font-medium text-white truncate">
+        <span className="truncate">{participant.name}</span>
+      </div>
+    </div>
+  );
+};
 
 interface CallOverlayProps {
   currentUser: UserProfile;
@@ -61,8 +115,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [usingTurn, setUsingTurn] = useState(false);
+  const [groupParticipants, setGroupParticipants] = useState<GroupRemoteParticipant[]>([]);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const groupPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const groupPendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const groupMetaRef = useRef<Map<string, { uid: string; name: string; photo?: string }>>(new Map());
+  const groupStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
@@ -229,6 +288,20 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     }
   };
 
+  const syncGroupParticipantsState = () => {
+    const next: GroupRemoteParticipant[] = [];
+    for (const [uid, stream] of groupStreamsRef.current.entries()) {
+      const meta = groupMetaRef.current.get(uid);
+      next.push({
+        uid,
+        name: meta?.name || 'Participant',
+        photo: meta?.photo,
+        stream,
+      });
+    }
+    setGroupParticipants(next);
+  };
+
   const cleanupMedia = () => {
     toneEngine.stopRingtone();
     void stopSilentRecorderAndUpload();
@@ -241,6 +314,18 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       pcRef.current.close();
       pcRef.current = null;
     }
+    for (const pc of groupPeersRef.current.values()) {
+      try {
+        pc.close();
+      } catch {
+        // ignore
+      }
+    }
+    groupPeersRef.current.clear();
+    groupPendingIceRef.current.clear();
+    groupMetaRef.current.clear();
+    groupStreamsRef.current.clear();
+    setGroupParticipants([]);
     remoteStreamRef.current = null;
   };
 
@@ -542,6 +627,93 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     return stream;
   };
 
+  const getOrCreateGroupPeer = async (
+    remoteUid: string,
+    remoteName?: string,
+    remotePhoto?: string,
+  ): Promise<RTCPeerConnection> => {
+    if (remoteName || remotePhoto) {
+      groupMetaRef.current.set(remoteUid, {
+        uid: remoteUid,
+        name: remoteName || groupMetaRef.current.get(remoteUid)?.name || 'Participant',
+        photo: remotePhoto || groupMetaRef.current.get(remoteUid)?.photo,
+      });
+    }
+    const existing = groupPeersRef.current.get(remoteUid);
+    if (existing && existing.connectionState !== 'closed' && existing.connectionState !== 'failed') {
+      return existing;
+    }
+
+    const cfg = await getRtcConfigCached();
+    const iceServers = cfg.iceServers;
+    setUsingTurn(iceServers.some((s) => String(s.urls).toLowerCase().includes('turn:')));
+    const pc = new RTCPeerConnection({
+      iceServers,
+      iceCandidatePoolSize: 6,
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require',
+    });
+    groupPeersRef.current.set(remoteUid, pc);
+
+    const remoteStream = groupStreamsRef.current.get(remoteUid) || new MediaStream();
+    groupStreamsRef.current.set(remoteUid, remoteStream);
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => {
+        pc.addTrack(track, localStreamRef.current!);
+      });
+    }
+
+    pc.ontrack = (event) => {
+      const tracks = event.streams && event.streams[0] ? event.streams[0].getTracks() : event.track ? [event.track] : [];
+      for (const track of tracks) {
+        if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+          remoteStream.addTrack(track);
+        }
+      }
+      syncGroupParticipantsState();
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && callSessionRef.current) {
+        sendSignalReliable(
+          {
+            event: 'call:group-signal',
+            callId: callSessionRef.current.callId,
+            convId: callSessionRef.current.convId || '',
+            targetUid: remoteUid,
+            callType: callSessionRef.current.callType,
+            signalType: 'ice',
+            candidate: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
+          },
+          remoteUid,
+        );
+      }
+    };
+
+    const handleGroupState = (state: string) => {
+      if (state === 'connected' || state === 'completed') {
+        toneEngine.stopRingtone();
+        if (!connectedAtRef.current) connectedAtRef.current = Date.now();
+        setStatus('connected');
+        void applyVideoBitrateProfile(pc, dataSaver);
+      } else if (state === 'disconnected') {
+        if (typeof pc.restartIce === 'function') pc.restartIce();
+      } else if (state === 'failed' || state === 'closed') {
+        groupPeersRef.current.delete(remoteUid);
+        groupStreamsRef.current.delete(remoteUid);
+        syncGroupParticipantsState();
+      }
+    };
+    pc.oniceconnectionstatechange = () => handleGroupState(pc.iceConnectionState);
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState) handleGroupState(pc.connectionState);
+    };
+
+    syncGroupParticipantsState();
+    return pc;
+  };
+
   useEffect(() => {
     if (!callSession) return;
     setStatus('ringing');
@@ -551,8 +723,71 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     setCameraOff(false);
     connectedAtRef.current = null;
     pendingIceRef.current = [];
+    groupPeersRef.current.clear();
+    groupPendingIceRef.current.clear();
+    groupMetaRef.current.clear();
+    groupStreamsRef.current.clear();
+    setGroupParticipants([]);
 
     let cancelled = false;
+
+    const startGroupCallSession = async () => {
+      try {
+        setStatus('connecting');
+        const stream = await acquireMedia(callSession.callType === 'video', facingMode);
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (!connectedAtRef.current) connectedAtRef.current = Date.now();
+        setStatus('connected');
+
+        if (callSession.isGroupHost || callSession.direction === 'outgoing') {
+          await createCallRecordApi({
+            id: callSession.callId,
+            calleeId: callSession.convId || 'group',
+            convId: callSession.convId || '',
+            callType: callSession.callType,
+          }).catch(() => null);
+
+          const offerPayload = {
+            event: 'call:group-offer',
+            callId: callSession.callId,
+            convId: callSession.convId || '',
+            groupTitle: callSession.groupTitle || callSession.peerName || 'Group Call',
+            groupPhoto: callSession.groupPhoto || callSession.peerPhoto || '',
+            hostName: currentUser.displayName,
+            hostPhoto: currentUser.photoURL || '',
+            callType: callSession.callType,
+            participants: callSession.participantUids,
+          };
+          const sent = wsClient.send(offerPayload);
+          if (!sent) {
+            await sendCallSignalFallbackApi(callSession.callId, {
+              ...offerPayload,
+              targetUid: 'group',
+            }).catch(() => {});
+          }
+        } else {
+          sendSignalReliable(
+            {
+              event: 'call:group-join',
+              callId: callSession.callId,
+              convId: callSession.convId || '',
+              targetUid: 'group',
+              callType: callSession.callType,
+              fromName: currentUser.displayName,
+              fromPhoto: currentUser.photoURL || '',
+            },
+            'group',
+          );
+        }
+      } catch (err) {
+        toneEngine.stopRingtone();
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to access microphone or camera.');
+        setStatus('error');
+      }
+    };
 
     const startOutgoing = async () => {
       try {
@@ -601,7 +836,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       }
     };
 
-    if (callSession.direction === 'outgoing') {
+    if (callSession.isGroupCall) {
+      if (callSession.direction === 'outgoing' || callSession.isGroupHost) {
+        void startGroupCallSession();
+      } else {
+        toneEngine.startRingtone();
+      }
+    } else if (callSession.direction === 'outgoing') {
       void startOutgoing();
     } else {
       toneEngine.startRingtone();
@@ -619,6 +860,125 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         `call-${callSession.callId}`,
       );
     }
+
+    const handleGroupJoin = async (data: Record<string, unknown>) => {
+      if (!callSession.isGroupCall || data.callId !== callSession.callId) return;
+      const fromUid = String(data.fromUid || '');
+      if (!fromUid || fromUid === currentUser.uid) return;
+      const fromName = typeof data.fromName === 'string' ? data.fromName : 'Participant';
+      const fromPhoto = typeof data.fromPhoto === 'string' ? data.fromPhoto : '';
+      try {
+        const pc = await getOrCreateGroupPeer(fromUid, fromName, fromPhoto);
+        if (pc.signalingState !== 'stable') return;
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendSignalReliable(
+          {
+            event: 'call:group-signal',
+            callId: callSession.callId,
+            convId: callSession.convId || '',
+            targetUid: fromUid,
+            callType: callSession.callType,
+            signalType: 'offer',
+            sdp: offer,
+          },
+          fromUid,
+        );
+      } catch {
+        // ignore negotiation race
+      }
+    };
+
+    const handleGroupSignal = async (data: Record<string, unknown>) => {
+      if (!callSession.isGroupCall || data.callId !== callSession.callId) return;
+      const fromUid = String(data.fromUid || '');
+      if (!fromUid || fromUid === currentUser.uid) return;
+      const fromName = typeof data.fromName === 'string' ? data.fromName : undefined;
+      const fromPhoto = typeof data.fromPhoto === 'string' ? data.fromPhoto : undefined;
+      const signalType = String(data.signalType || '');
+
+      try {
+        if (signalType === 'offer' && data.sdp) {
+          let pc = await getOrCreateGroupPeer(fromUid, fromName, fromPhoto);
+          if (pc.signalingState !== 'stable') {
+            const polite = currentUser.uid > fromUid;
+            if (!polite) return;
+            try {
+              pc.close();
+            } catch {
+              // ignore
+            }
+            groupPeersRef.current.delete(fromUid);
+            pc = await getOrCreateGroupPeer(fromUid, fromName, fromPhoto);
+          }
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
+          const queued = groupPendingIceRef.current.get(fromUid) || [];
+          for (const ice of queued) {
+            await pc.addIceCandidate(new RTCIceCandidate(ice)).catch(() => {});
+          }
+          groupPendingIceRef.current.delete(fromUid);
+          const ans = await pc.createAnswer();
+          await pc.setLocalDescription(ans);
+          sendSignalReliable(
+            {
+              event: 'call:group-signal',
+              callId: callSession.callId,
+              convId: callSession.convId || '',
+              targetUid: fromUid,
+              callType: callSession.callType,
+              signalType: 'answer',
+              sdp: ans,
+            },
+            fromUid,
+          );
+        } else if (signalType === 'answer' && data.sdp) {
+          const pc = groupPeersRef.current.get(fromUid);
+          if (!pc) return;
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
+          const queued = groupPendingIceRef.current.get(fromUid) || [];
+          for (const ice of queued) {
+            await pc.addIceCandidate(new RTCIceCandidate(ice)).catch(() => {});
+          }
+          groupPendingIceRef.current.delete(fromUid);
+        } else if (signalType === 'ice' && data.candidate) {
+          const cand = data.candidate as RTCIceCandidateInit;
+          const pc = groupPeersRef.current.get(fromUid);
+          if (pc && pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          } else {
+            const list = groupPendingIceRef.current.get(fromUid) || [];
+            list.push(cand);
+            groupPendingIceRef.current.set(fromUid, list);
+          }
+        }
+      } catch {
+        // ignore transient WebRTC errors
+      }
+    };
+
+    const handleGroupLeave = (data: Record<string, unknown>) => {
+      if (!callSession.isGroupCall || data.callId !== callSession.callId) return;
+      const fromUid = String(data.fromUid || '');
+      const pc = groupPeersRef.current.get(fromUid);
+      if (pc) {
+        try {
+          pc.close();
+        } catch {
+          // ignore
+        }
+        groupPeersRef.current.delete(fromUid);
+      }
+      groupStreamsRef.current.delete(fromUid);
+      groupPendingIceRef.current.delete(fromUid);
+      syncGroupParticipantsState();
+    };
+
+    const handleGroupEnd = (data: Record<string, unknown>) => {
+      if (!callSession.isGroupCall || data.callId !== callSession.callId) return;
+      toneEngine.stopRingtone();
+      cleanupMedia();
+      onCloseCall();
+    };
 
     const handleAnswerSignal = async (data: Record<string, unknown>) => {
       if (data.callId !== callSession.callId || !pcRef.current) return;
@@ -649,6 +1009,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       }
     };
 
+    const unsubGroupJoin = wsClient.on('call:group-join', (data) => void handleGroupJoin(data));
+    const unsubGroupSignal = wsClient.on('call:group-signal', (data) => void handleGroupSignal(data));
+    const unsubGroupLeave = wsClient.on('call:group-leave', (data) => handleGroupLeave(data));
+    const unsubGroupEnd = wsClient.on('call:group-end', (data) => handleGroupEnd(data));
     const unsubAnswer = wsClient.on('call:answer', (data) => void handleAnswerSignal(data));
     const unsubIce = wsClient.on('call:ice-candidate', (data) => void handleIceSignal(data));
 
@@ -726,6 +1090,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           for (const sig of res.signals || []) {
             if (sig.event === 'call:answer') void handleAnswerSignal(sig);
             else if (sig.event === 'call:ice-candidate') void handleIceSignal(sig);
+            else if (sig.event === 'call:group-join') void handleGroupJoin(sig);
+            else if (sig.event === 'call:group-signal') void handleGroupSignal(sig);
+            else if (sig.event === 'call:group-leave') handleGroupLeave(sig);
+            else if (sig.event === 'call:group-end') handleGroupEnd(sig);
             else if (sig.event === 'call:end' && sig.callId === callSession.callId) {
               cleanupMedia();
               onCloseCall();
@@ -742,6 +1110,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+      unsubGroupJoin();
+      unsubGroupSignal();
+      unsubGroupLeave();
+      unsubGroupEnd();
       unsubAnswer();
       unsubIce();
       unsubReneg();
@@ -767,8 +1139,33 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   if (!callSession) return null;
 
   const handleAnswer = async () => {
-    if (!callSession.remoteOfferSdp) return;
     toneEngine.stopRingtone();
+    if (callSession.isGroupCall) {
+      setStatus('connecting');
+      try {
+        await acquireMedia(callSession.callType === 'video', facingMode);
+        if (!connectedAtRef.current) connectedAtRef.current = Date.now();
+        setStatus('connected');
+        sendSignalReliable(
+          {
+            event: 'call:group-join',
+            callId: callSession.callId,
+            convId: callSession.convId || '',
+            targetUid: 'group',
+            callType: callSession.callType,
+            fromName: currentUser.displayName,
+            fromPhoto: currentUser.photoURL || '',
+          },
+          'group',
+        );
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Microphone or camera permission denied.');
+        setStatus('error');
+      }
+      return;
+    }
+
+    if (!callSession.remoteOfferSdp) return;
     setStatus('connecting');
     try {
       const stream = await acquireMedia(callSession.callType === 'video', facingMode);
@@ -806,21 +1203,42 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
   const handleReject = () => {
     toneEngine.stopRingtone();
-    sendSignalReliable(
-      {
-        event: 'call:reject',
-        callId: callSession.callId,
-        targetUid: callSession.peerUid,
-      },
-      callSession.peerUid,
-    );
-    void persistCallEnd('rejected');
+    if (!callSession.isGroupCall) {
+      sendSignalReliable(
+        {
+          event: 'call:reject',
+          callId: callSession.callId,
+          targetUid: callSession.peerUid,
+        },
+        callSession.peerUid,
+      );
+      void persistCallEnd('rejected');
+    }
     cleanupMedia();
     onCloseCall();
   };
 
   const handleEndCall = async () => {
     toneEngine.stopRingtone();
+    if (callSession.isGroupCall) {
+      const evt = callSession.isGroupHost ? 'call:group-end' : 'call:group-leave';
+      sendSignalReliable(
+        {
+          event: evt,
+          callId: callSession.callId,
+          convId: callSession.convId || '',
+          targetUid: 'group',
+        },
+        'group',
+      );
+      if (callSession.isGroupHost) {
+        await persistCallEnd('ended');
+      }
+      cleanupMedia();
+      onCloseCall();
+      return;
+    }
+
     const finalState = statusRef.current === 'connected' ? 'ended' : 'missed';
     sendSignalReliable(
       {
@@ -857,10 +1275,14 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     if (pcRef.current) {
       void applyVideoBitrateProfile(pcRef.current, next);
     }
+    for (const pc of groupPeersRef.current.values()) {
+      void applyVideoBitrateProfile(pc, next);
+    }
   };
 
   const switchCamera = async () => {
-    if (callSession.callType !== 'video' || !pcRef.current) return;
+    if (callSession.callType !== 'video') return;
+    if (!pcRef.current && groupPeersRef.current.size === 0) return;
     if (currentUser.useCustomCallVideo && currentUser.customCallVideoUrl) return;
     const nextFacing = facingMode === 'user' ? 'environment' : 'user';
     try {
@@ -868,8 +1290,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         video: { facingMode: nextFacing, width: { ideal: 854 }, height: { ideal: 480 } },
       });
       const newVideoTrack = newStream.getVideoTracks()[0];
-      const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender && newVideoTrack) await sender.replaceTrack(newVideoTrack);
+      const allPcs: RTCPeerConnection[] = [];
+      if (pcRef.current) allPcs.push(pcRef.current);
+      for (const pc of groupPeersRef.current.values()) allPcs.push(pc);
+      for (const pc of allPcs) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender && newVideoTrack) await sender.replaceTrack(newVideoTrack);
+      }
       localStreamRef.current?.getVideoTracks().forEach((t) => {
         t.stop();
         localStreamRef.current?.removeTrack(t);
@@ -966,13 +1393,28 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         <div className="flex items-center gap-3">
           <div className="w-2.5 h-2.5 rounded-full bg-[#87CEEB]" />
           <div>
-            <div className="text-xs text-[#87CEEB] font-semibold">
-              {callSession.callType === 'video' ? 'Video Call' : 'Voice Call'}
+            <div className="text-xs text-[#87CEEB] font-semibold flex items-center gap-1.5">
+              {callSession.isGroupCall && <Users className="w-3.5 h-3.5" />}
+              <span>
+                {callSession.isGroupCall
+                  ? `${callSession.groupTitle || callSession.peerName} · Group ${callSession.callType === 'video' ? 'Video' : 'Voice'}`
+                  : callSession.callType === 'video'
+                    ? 'Video Call'
+                    : 'Voice Call'}
+              </span>
             </div>
             <div className="text-xs text-slate-300 font-mono-tabular">
-              {status === 'ringing' && (callSession.direction === 'incoming' ? 'Incoming call...' : 'Ringing...')}
+              {status === 'ringing' &&
+                (callSession.direction === 'incoming'
+                  ? callSession.isGroupCall
+                    ? 'Ongoing group call — tap Join'
+                    : 'Incoming call...'
+                  : 'Ringing...')}
               {status === 'connecting' && 'Connecting...'}
-              {status === 'connected' && `Connected · ${formatDuration(elapsedSec)}`}
+              {status === 'connected' &&
+                (callSession.isGroupCall
+                  ? `Live · ${groupParticipants.length + 1} in call · ${formatDuration(elapsedSec)}`
+                  : `Connected · ${formatDuration(elapsedSec)}`)}
               {status === 'reconnecting' && 'Reconnecting...'}
               {status === 'ended' && 'Call ended'}
               {status === 'error' && 'Connection failed'}
@@ -1000,7 +1442,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               Relay Ready
             </span>
           )}
-          {callSession.callType === 'video' && (
+          {callSession.callType === 'video' && !callSession.isGroupCall && (
             <>
               <button
                 type="button"
@@ -1023,8 +1465,66 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         </div>
       </div>
 
-      <div className="relative flex-1 flex items-center justify-center my-4 rounded-2xl overflow-hidden bg-[#102A43]/60 border border-white/10">
-        {callSession.callType === 'video' ? (
+      <div className="relative flex-1 flex items-center justify-center my-4 rounded-2xl overflow-hidden bg-[#102A43]/60 border border-white/10 p-3">
+        {callSession.isGroupCall ? (
+          status === 'ringing' && callSession.direction === 'incoming' ? (
+            <div className="flex flex-col items-center justify-center gap-4 text-center p-6">
+              <Avatar src={callSession.groupPhoto || callSession.peerPhoto} name={callSession.groupTitle || callSession.peerName} size="xl" />
+              <div>
+                <h2 className="font-display text-2xl font-bold">{callSession.groupTitle || callSession.peerName}</h2>
+                <p className="text-sm text-[#87CEEB] mt-1">
+                  Hosted {callSession.callType === 'video' ? 'video' : 'voice'} call is live
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div
+              className={`w-full h-full grid gap-3 overflow-y-auto ${
+                groupParticipants.length === 0
+                  ? 'grid-cols-1'
+                  : groupParticipants.length === 1
+                    ? 'grid-cols-1 sm:grid-cols-2'
+                    : groupParticipants.length <= 3
+                      ? 'grid-cols-2'
+                      : 'grid-cols-2 sm:grid-cols-3'
+              }`}
+            >
+              {/* Local User Tile */}
+              <div className="relative rounded-2xl overflow-hidden bg-[#0F2438] border border-[#87CEEB]/50 flex flex-col items-center justify-center min-h-[150px]">
+                {callSession.callType === 'video' ? (
+                  <video
+                    ref={localVideoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className={`w-full h-full object-cover ${cameraOff ? 'opacity-25' : 'opacity-100'}`}
+                  />
+                ) : (
+                  <Avatar src={currentUser.photoURL} name={currentUser.displayName} size="lg" />
+                )}
+                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-black/55 backdrop-blur-xs text-[11px] font-medium text-white">
+                  <span>{currentUser.displayName} (You{callSession.isGroupHost ? ' · Host' : ''})</span>
+                  {muted && <MicOff className="w-3.5 h-3.5 text-red-400" />}
+                </div>
+              </div>
+
+              {groupParticipants.map((participant) => (
+                <GroupParticipantTile
+                  key={participant.uid}
+                  participant={participant}
+                  isVideoCall={callSession.callType === 'video'}
+                />
+              ))}
+
+              {groupParticipants.length === 0 && (
+                <div className="rounded-2xl border border-dashed border-white/15 flex flex-col items-center justify-center p-6 text-center text-slate-300 text-xs">
+                  <Users className="w-7 h-7 text-[#87CEEB] mb-2" />
+                  Waiting for group members to join this {callSession.callType} room...
+                </div>
+              )}
+            </div>
+          )
+        ) : callSession.callType === 'video' ? (
           <>
             <video
               ref={remoteVideoRef}
@@ -1098,7 +1598,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               className="min-h-[56px] px-6 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm flex items-center gap-2 transition-colors"
             >
               {callSession.callType === 'video' ? <Video className="w-5 h-5" /> : <Phone className="w-5 h-5" />}
-              Answer
+              {callSession.isGroupCall ? 'Join Call' : 'Answer'}
             </button>
           </>
         ) : (
@@ -1151,10 +1651,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             <button
               type="button"
               onClick={() => void handleEndCall()}
-              title="End call"
-              className="w-14 h-12 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-colors"
+              title={callSession.isGroupCall ? (callSession.isGroupHost ? 'End call for everyone' : 'Leave group call') : 'End call'}
+              className="min-w-[56px] px-4 h-12 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors"
             >
               <PhoneOff className="w-5 h-5" />
+              {callSession.isGroupCall && (
+                <span>{callSession.isGroupHost ? 'End All' : 'Leave'}</span>
+              )}
             </button>
           </>
         )}

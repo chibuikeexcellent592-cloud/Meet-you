@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   Ban,
   BadgeCheck,
+  Bookmark,
+  Building2,
   CheckCircle2,
   Download,
   Edit3,
@@ -14,9 +16,11 @@ import {
   Globe,
   KeyRound,
   Layers,
+  Link2,
   Lock,
   LogIn,
   Megaphone,
+  MessageCircle,
   MessageSquare,
   Palette,
   Phone,
@@ -70,6 +74,15 @@ import {
   type AdminOfficialAccountSummary,
   type AdminUserInspection,
 } from '../lib/apiClient';
+import {
+  BUBBLE_COLOR_PRESETS,
+  DEFAULT_CHAT_APPEARANCE,
+  WALLPAPER_PRESETS,
+  type BubbleCornerStyle,
+  type ChatAppearanceSettings,
+  type ChatWallpaperPreset,
+  type MessageFontSize,
+} from '../lib/appearance';
 import { isVideoUrl, uploadMediaFile } from '../lib/media';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
@@ -90,6 +103,7 @@ import {
   type FaqItem,
   type PendingGroupMember,
   type ReportRecord,
+  type SavedLogoItem,
   type SiteConfig,
   type StickerItem,
   type UserProfile,
@@ -190,6 +204,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // User Search, Filter Pills & Inline Confirmations
   const [userSearch, setUserSearch] = useState('');
   const [userFilterPill, setUserFilterPill] = useState<'all' | 'verified' | 'unverified' | 'passwordless' | 'restricted'>('all');
+  const [userDeptFilter, setUserDeptFilter] = useState<string>('all');
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [confirmWipeStep, setConfirmWipeStep] = useState(false);
 
@@ -269,7 +284,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Website CMS Editor State
   const [cmsDraft, setCmsDraft] = useState<SiteConfig>(siteConfig);
-  const [cmsSubTab, setCmsSubTab] = useState<'brand' | 'welcome' | 'legal' | 'features' | 'controls'>('brand');
+  const [cmsSubTab, setCmsSubTab] = useState<'brand' | 'chatview' | 'welcome' | 'legal' | 'features' | 'controls'>('brand');
   const [newFaqQ, setNewFaqQ] = useState('');
   const [newFaqA, setNewFaqA] = useState('');
   const [newFeature, setNewFeature] = useState({
@@ -281,7 +296,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     placement: 'chats_banner' as CustomSiteFeature['placement'],
   });
   const [logoUploading, setLogoUploading] = useState(false);
+  const [newLogoLabel, setNewLogoLabel] = useState('');
+  const [chatWallpaperUploading, setChatWallpaperUploading] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const chatWallpaperInputRef = useRef<HTMLInputElement | null>(null);
 
   // Admin Group Creation Modal
   const [showCreateGroup, setShowCreateGroup] = useState(false);
@@ -320,11 +338,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [annType, setAnnType] = useState<'announcement' | 'maintenance' | 'update'>('announcement');
   const [annTarget, setAnnTarget] = useState<'all' | 'admins' | 'verified'>('all');
   const [officialSummary, setOfficialSummary] = useState<AdminOfficialAccountSummary | null>(null);
+  const [officialDropTitle, setOfficialDropTitle] = useState('');
   const [officialMsgText, setOfficialMsgText] = useState('');
+  const [officialCtaLabel, setOfficialCtaLabel] = useState('');
+  const [officialCtaUrl, setOfficialCtaUrl] = useState('');
   const [officialMediaUrl, setOfficialMediaUrl] = useState('');
   const [officialMediaType, setOfficialMediaType] = useState<'image' | 'video' | ''>('');
   const [officialMediaUploading, setOfficialMediaUploading] = useState(false);
+  const [officialAvatarUploading, setOfficialAvatarUploading] = useState(false);
+  const [savingOfficialProfile, setSavingOfficialProfile] = useState(false);
   const officialMediaInputRef = useRef<HTMLInputElement | null>(null);
+  const officialAvatarInputRef = useRef<HTMLInputElement | null>(null);
   const [officialSending, setOfficialSending] = useState(false);
   const [deletingDropId, setDeletingDropId] = useState<string | null>(null);
 
@@ -1038,11 +1062,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const orgDepartments = Array.from(
+    new Set(users.map((u) => (u.department || '').trim()).filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b));
+
   const filteredUsers = users.filter((u) => {
     if (userFilterPill === 'verified' && !u.verified) return false;
     if (userFilterPill === 'unverified' && u.verified) return false;
     if (userFilterPill === 'passwordless' && u.hasPassword) return false;
     if (userFilterPill === 'restricted' && u.accountStatus === 'active') return false;
+    if (userDeptFilter !== 'all' && (u.department || '').trim() !== userDeptFilter) return false;
     const q = userSearch.trim().toLowerCase();
     if (!q) return true;
     const digits = q.replace(/\D/g, '');
@@ -1068,6 +1097,96 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   });
 
+  const handleSaveCurrentLogo = async () => {
+    if (!cmsDraft.logoUrl?.trim()) {
+      setError('Upload or paste a custom logo URL before saving it to your library.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const nextItem: SavedLogoItem = {
+        id: `logo_${Date.now().toString(36)}`,
+        label: newLogoLabel.trim() || `${cmsDraft.appName} Brand`,
+        logoUrl: cmsDraft.logoUrl.trim(),
+        accentColor: cmsDraft.accentColor,
+        primarySkyColor: cmsDraft.primarySkyColor,
+        createdAt: Date.now(),
+      };
+      const existing = cmsDraft.savedLogos || [];
+      const nextSavedLogos = [nextItem, ...existing.filter((item) => item.logoUrl !== nextItem.logoUrl)].slice(0, 20);
+      const saved = await adminSaveSiteConfigApi({ savedLogos: nextSavedLogos });
+      setCmsDraft(saved);
+      onSiteConfigUpdated(saved);
+      setNewLogoLabel('');
+      flash(`Saved "${nextItem.label}" to your Saved Logos library.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save logo to library.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApplySavedLogo = async (item: SavedLogoItem) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await adminSaveSiteConfigApi({
+        logoUrl: item.logoUrl,
+        accentColor: item.accentColor || cmsDraft.accentColor,
+        primarySkyColor: item.primarySkyColor || cmsDraft.primarySkyColor,
+      });
+      setCmsDraft(saved);
+      onSiteConfigUpdated(saved);
+      flash(`Applied saved logo "${item.label}" live across the platform.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to apply saved logo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteSavedLogo = async (id: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const nextSavedLogos = (cmsDraft.savedLogos || []).filter((item) => item.id !== id);
+      const saved = await adminSaveSiteConfigApi({ savedLogos: nextSavedLogos });
+      setCmsDraft(saved);
+      onSiteConfigUpdated(saved);
+      flash('Removed saved logo from library.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove saved logo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveOfficialProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingOfficialProfile(true);
+    setError(null);
+    try {
+      const saved = await adminSaveSiteConfigApi({
+        officialDisplayName: cmsDraft.officialDisplayName || cmsDraft.appName,
+        officialSubtitle: cmsDraft.officialSubtitle || '',
+        officialAvatarUrl: cmsDraft.officialAvatarUrl || '',
+        officialBio: cmsDraft.officialBio || '',
+        officialNoticeText: cmsDraft.officialNoticeText || '',
+        officialLearnMoreText: cmsDraft.officialLearnMoreText || 'Learn more',
+        officialLearnMoreUrl: cmsDraft.officialLearnMoreUrl || '',
+      });
+      setCmsDraft(saved);
+      onSiteConfigUpdated(saved);
+      flash('Official account display & notice updated live for every member.');
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update official account profile.');
+    } finally {
+      setSavingOfficialProfile(false);
+    }
+  };
+
   const handleEnterOfficialAccount = async () => {
     setSaving(true);
     setError(null);
@@ -1085,16 +1204,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleOfficialMessageAll = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!officialMsgText.trim() && !officialMediaUrl) return;
+    if (!officialMsgText.trim() && !officialMediaUrl && !officialDropTitle.trim()) return;
     setOfficialSending(true);
     setError(null);
     try {
       const res = await adminOfficialMessageAllApi({
+        title: officialDropTitle.trim() || undefined,
         text: officialMsgText.trim(),
         mediaUrl: officialMediaUrl || undefined,
         mediaType: officialMediaType || undefined,
+        ctaLabel: officialCtaLabel.trim() || undefined,
+        ctaUrl: officialCtaUrl.trim() || undefined,
       });
+      setOfficialDropTitle('');
       setOfficialMsgText('');
+      setOfficialCtaLabel('');
+      setOfficialCtaUrl('');
       setOfficialMediaUrl('');
       setOfficialMediaType('');
       flash(`Official ${siteConfig.appName} drop delivered directly to ${res.deliveredCount} user(s) & new sign-ups.`);
@@ -1522,6 +1647,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* ACCOUNTS (UNLIMITED EDITOR + X-RAY + IMPERSONATE) */}
           {section === 'users' && (
             <div className="space-y-5">
+              {/* Organization Quick Summary */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {[
+                  { label: 'Total Members', value: users.length },
+                  { label: 'Online Right Now', value: users.filter((u) => u.isOnline).length },
+                  { label: 'Departments / Teams', value: orgDepartments.length },
+                  { label: 'Verified Accounts', value: users.filter((u) => u.verified).length },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3"
+                  >
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{stat.label}</div>
+                    <div className="font-display font-bold text-xl text-[#102A43] dark:text-white font-mono-tabular mt-0.5">
+                      {stat.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex-1 min-w-[240px] flex items-center gap-3 px-4 min-h-[44px] rounded-xl bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800">
                   <Search className="w-4 h-4 text-slate-400 shrink-0" />
@@ -1570,29 +1715,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { id: 'all', label: `All (${users.length})` },
-                    { id: 'verified', label: `Verified (${users.filter((u) => u.verified).length})` },
-                    { id: 'unverified', label: `Unverified (${users.filter((u) => !u.verified).length})` },
-                    { id: 'passwordless', label: `Passwordless (${users.filter((u) => !u.hasPassword).length})` },
-                    { id: 'restricted', label: `Restricted (${users.filter((u) => u.accountStatus !== 'active').length})` },
-                  ] as const
-                ).map((pill) => (
-                  <button
-                    key={pill.id}
-                    type="button"
-                    onClick={() => setUserFilterPill(pill.id)}
-                    className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
-                      userFilterPill === pill.id
-                        ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
-                        : 'bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {pill.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `All (${users.length})` },
+                      { id: 'verified', label: `Verified (${users.filter((u) => u.verified).length})` },
+                      { id: 'unverified', label: `Unverified (${users.filter((u) => !u.verified).length})` },
+                      { id: 'passwordless', label: `Passwordless (${users.filter((u) => !u.hasPassword).length})` },
+                      { id: 'restricted', label: `Restricted (${users.filter((u) => u.accountStatus !== 'active').length})` },
+                    ] as const
+                  ).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setUserFilterPill(pill.id)}
+                      className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
+                        userFilterPill === pill.id
+                          ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
+                          : 'bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+
+                {orgDepartments.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                    <select
+                      value={userDeptFilter}
+                      onChange={(e) => setUserDeptFilter(e.target.value)}
+                      className="min-h-[34px] px-3 py-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102A43] text-xs font-semibold text-[#102A43] dark:text-white"
+                    >
+                      <option value="all">All Departments ({orgDepartments.length})</option>
+                      {orgDepartments.map((dept) => (
+                        <option key={dept} value={dept}>
+                          {dept} ({users.filter((u) => (u.department || '').trim() === dept).length})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
@@ -1976,13 +2141,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       .map((g) => (
                         <div key={g.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate">
-                              {g.title || 'Untitled Group'}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-sm text-[#102A43] dark:text-white truncate">
+                                {g.title || 'Untitled Group'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB]">
+                                {g.onlyAdminsPost ? 'Admins-Only' : 'Open Chat'}
+                              </span>
+                              {g.approveNewMembers && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">
+                                  Approval Required
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                               Members: {g.memberCount ?? 0} · Status: {g.status}
-                              {g.onlyAdminsPost ? ' · Admin-only posting' : ''}
-                              {g.topics?.length ? ` · ${g.topics.length} topic(s)` : ''}
+                              {g.disappearingSec ? ` · Auto-expire ${Math.round(g.disappearingSec / 3600)}h` : ''}
                             </div>
                             {g.description && (
                               <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-lg mt-0.5">
@@ -2228,7 +2402,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <form onSubmit={handleSaveSiteConfig} className="space-y-5">
               <div className="flex flex-wrap gap-2">
                 {[
-                  { id: 'brand' as const, label: 'Branding & Colors', icon: <Palette className="w-3.5 h-3.5" /> },
+                  { id: 'brand' as const, label: 'Branding & Saved Logos', icon: <Palette className="w-3.5 h-3.5" /> },
+                  { id: 'chatview' as const, label: 'Chat View Designer', icon: <MessageCircle className="w-3.5 h-3.5" /> },
                   { id: 'welcome' as const, label: 'Welcome & Banner Copy', icon: <Globe className="w-3.5 h-3.5" /> },
                   { id: 'legal' as const, label: 'Terms & Privacy', icon: <Lock className="w-3.5 h-3.5" /> },
                   { id: 'features' as const, label: 'Welcome, FAQ & Features', icon: <Sparkles className="w-3.5 h-3.5" /> },
@@ -2253,8 +2428,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
                 {cmsSubTab === 'brand' && (
                   <div className="space-y-5">
-                    {/* App Logo Upload & Live Preview */}
-                    <div className="p-4 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-3">
+                    {/* App Logo Upload, Live Preview & Saved Logos Library */}
+                    <div className="p-4 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
                           <BrandLogo
@@ -2272,7 +2447,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <input
                             ref={logoInputRef}
                             type="file"
@@ -2287,7 +2462,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               try {
                                 const uploaded = await uploadMediaFile(file, file.name);
                                 setCmsDraft((prev) => ({ ...prev, logoUrl: uploaded.mediaUrl }));
-                                flash('Logo uploaded — click "Save & Publish Website" to apply live.');
+                                flash('Logo uploaded — click "Save & Publish Website" or save it to your logo library.');
                               } catch (err) {
                                 setError(err instanceof Error ? err.message : 'Unable to upload logo.');
                               } finally {
@@ -2326,6 +2501,86 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           placeholder="https://... or /uploads/..."
                           className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs font-mono-tabular text-[#102A43] dark:text-white"
                         />
+                      </div>
+
+                      {/* Save Current Logo Snapshot & Saved Logos Vault */}
+                      <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={newLogoLabel}
+                            onChange={(e) => setNewLogoLabel(e.target.value)}
+                            placeholder="Label this logo (e.g. Holiday 2026 Logo)..."
+                            className="flex-1 min-w-[180px] min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={saving || !cmsDraft.logoUrl?.trim()}
+                            onClick={() => void handleSaveCurrentLogo()}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Bookmark className="w-3.5 h-3.5" />
+                            <span>Save Current Logo</span>
+                          </button>
+                        </div>
+
+                        {(cmsDraft.savedLogos || []).length > 0 && (
+                          <div className="space-y-2">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                              Saved Logos Library ({(cmsDraft.savedLogos || []).length})
+                            </div>
+                            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                              {(cmsDraft.savedLogos || []).map((item) => {
+                                const isActive = cmsDraft.logoUrl === item.logoUrl;
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className={`p-2.5 rounded-xl bg-white dark:bg-[#102A43] border flex items-center justify-between gap-2.5 ${
+                                      isActive
+                                        ? 'border-[#0284C7] dark:border-[#87CEEB]'
+                                        : 'border-slate-200 dark:border-slate-800'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <img
+                                        src={item.logoUrl}
+                                        alt={item.label}
+                                        className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-50 dark:bg-[#0B1929]"
+                                      />
+                                      <div className="min-w-0">
+                                        <div className="text-xs font-semibold text-[#102A43] dark:text-white truncate">
+                                          {item.label}
+                                        </div>
+                                        <div className="text-[10px] text-slate-400 font-mono-tabular">
+                                          {formatTimestampShort(item.createdAt)}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={saving || isActive}
+                                        onClick={() => void handleApplySavedLogo(item)}
+                                        className="px-2.5 py-1 rounded-lg bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[11px] font-semibold disabled:opacity-50"
+                                      >
+                                        {isActive ? 'Active' : 'Use'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() => void handleDeleteSavedLogo(item.id)}
+                                        className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40"
+                                        title="Remove saved logo"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -2789,6 +3044,246 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
 
+                {cmsSubTab === 'chatview' && (() => {
+                  const chatDef: ChatAppearanceSettings = {
+                    ...DEFAULT_CHAT_APPEARANCE,
+                    ...(cmsDraft.chatViewDefaults || {}),
+                  };
+                  const updateChatDefaults = (patch: Partial<ChatAppearanceSettings>) => {
+                    setCmsDraft({
+                      ...cmsDraft,
+                      chatViewDefaults: {
+                        ...chatDef,
+                        ...patch,
+                      },
+                    });
+                  };
+                  const activeWallpaper = WALLPAPER_PRESETS.find((p) => p.id === chatDef.wallpaperPreset) || WALLPAPER_PRESETS[0];
+                  const bubbleRadius =
+                    chatDef.bubbleCorner === 'classic'
+                      ? 'rounded-md'
+                      : chatDef.bubbleCorner === 'compact'
+                        ? 'rounded-lg'
+                        : 'rounded-2xl';
+                  const previewFontClass =
+                    chatDef.fontSize === 'lg' ? 'text-[15px]' : chatDef.fontSize === 'base' ? 'text-sm' : 'text-[13px]';
+
+                  return (
+                    <div className="space-y-5">
+                      <div>
+                        <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                          Global Chat View Appearance Defaults
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          Controls the default wallpaper background, bubble color, corner style, and font size across chat threads for users who keep platform defaults.
+                        </p>
+                      </div>
+
+                      {/* Live Chat View Preview */}
+                      <div
+                        className="rounded-2xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 bg-cover bg-center"
+                        style={
+                          chatDef.wallpaperPreset === 'custom' && chatDef.customWallpaperUrl
+                            ? { backgroundImage: `url(${chatDef.customWallpaperUrl})` }
+                            : { backgroundColor: activeWallpaper.darkBg }
+                        }
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-white/80">
+                          <span>Live Chat Preview</span>
+                          <span>{chatDef.wallpaperPreset === 'custom' ? 'Custom Image' : activeWallpaper.label}</span>
+                        </div>
+                        <div className="space-y-2">
+                          <div className="flex justify-start">
+                            <div
+                              className={`max-w-[78%] px-3.5 py-2 bg-[#16283B] text-white ${bubbleRadius} ${previewFontClass}`}
+                            >
+                              Welcome to {cmsDraft.appName}. How does this layout look?
+                            </div>
+                          </div>
+                          <div className="flex justify-end">
+                            <div
+                              className={`max-w-[78%] px-3.5 py-2 text-white ${bubbleRadius} ${previewFontClass}`}
+                              style={{ backgroundColor: chatDef.bubbleColor || '#0284C7' }}
+                            >
+                              Crisp, fast, and synced across every device!
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Wallpaper Presets */}
+                      <div className="space-y-2">
+                        <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200">
+                          Default Wallpaper Preset
+                        </label>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
+                          {WALLPAPER_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => updateChatDefaults({ wallpaperPreset: preset.id })}
+                              className={`p-2.5 rounded-xl border text-left transition-all ${
+                                chatDef.wallpaperPreset === preset.id
+                                  ? 'border-[#0284C7] ring-2 ring-[#0284C7]/20 bg-[#EAF7FC]/40 dark:bg-[#16324F]'
+                                  : 'border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929]'
+                              }`}
+                            >
+                              <div
+                                className="w-full h-8 rounded-lg border border-slate-300/60 dark:border-slate-700 mb-1.5"
+                                style={{ background: `linear-gradient(135deg, ${preset.lightBg} 50%, ${preset.darkBg} 50%)` }}
+                              />
+                              <div className="text-[11px] font-semibold text-[#102A43] dark:text-white truncate">
+                                {preset.label}
+                              </div>
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => updateChatDefaults({ wallpaperPreset: 'custom' })}
+                            className={`p-2.5 rounded-xl border text-left transition-all ${
+                              chatDef.wallpaperPreset === 'custom'
+                                ? 'border-[#0284C7] ring-2 ring-[#0284C7]/20 bg-[#EAF7FC]/40 dark:bg-[#16324F]'
+                                : 'border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929]'
+                            }`}
+                          >
+                            <div className="w-full h-8 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 mb-1.5 flex items-center justify-center text-[10px] font-semibold text-slate-500">
+                              Custom
+                            </div>
+                            <div className="text-[11px] font-semibold text-[#102A43] dark:text-white truncate">
+                              Custom Image
+                            </div>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Custom Wallpaper Upload */}
+                      <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-2">
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Custom Default Wallpaper Image (Upload or URL)
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={chatDef.customWallpaperUrl || ''}
+                            onChange={(e) =>
+                              updateChatDefaults({
+                                customWallpaperUrl: e.target.value,
+                                wallpaperPreset: e.target.value.trim() ? 'custom' : chatDef.wallpaperPreset,
+                              })
+                            }
+                            placeholder="https://... or /uploads/wallpaper.jpg"
+                            className="flex-1 min-w-[200px] min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs font-mono-tabular text-[#102A43] dark:text-white"
+                          />
+                          <input
+                            ref={chatWallpaperInputRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              setChatWallpaperUploading(true);
+                              setError(null);
+                              try {
+                                const uploaded = await uploadMediaFile(file, file.name);
+                                updateChatDefaults({
+                                  wallpaperPreset: 'custom',
+                                  customWallpaperUrl: uploaded.mediaUrl,
+                                });
+                                flash('Custom chat wallpaper uploaded — click "Save & Publish Website" to apply.');
+                              } catch (err) {
+                                setError(err instanceof Error ? err.message : 'Unable to upload wallpaper.');
+                              } finally {
+                                setChatWallpaperUploading(false);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={chatWallpaperUploading}
+                            onClick={() => chatWallpaperInputRef.current?.click()}
+                            className="min-h-[38px] px-3 rounded-xl bg-[#0284C7] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{chatWallpaperUploading ? 'Uploading...' : 'Upload'}</span>
+                          </button>
+                          {chatDef.customWallpaperUrl && (
+                            <button
+                              type="button"
+                              onClick={() => updateChatDefaults({ customWallpaperUrl: '', wallpaperPreset: 'clean' })}
+                              className="min-h-[38px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Bubble Color, Corner Style & Font Size */}
+                      <div className="grid sm:grid-cols-3 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-2">
+                            Outgoing Bubble Color
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {BUBBLE_COLOR_PRESETS.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                title={c.label}
+                                onClick={() => updateChatDefaults({ bubbleColor: c.id })}
+                                className={`w-7 h-7 rounded-full border-2 transition-transform ${
+                                  chatDef.bubbleColor === c.id
+                                    ? 'border-[#102A43] dark:border-white scale-110'
+                                    : 'border-transparent'
+                                }`}
+                                style={{ backgroundColor: c.id }}
+                              />
+                            ))}
+                            <input
+                              type="color"
+                              value={chatDef.bubbleColor}
+                              onChange={(e) => updateChatDefaults({ bubbleColor: e.target.value })}
+                              className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent cursor-pointer"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-2">
+                            Bubble Corner Style
+                          </label>
+                          <select
+                            value={chatDef.bubbleCorner}
+                            onChange={(e) => updateChatDefaults({ bubbleCorner: e.target.value as BubbleCornerStyle })}
+                            className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-semibold text-[#102A43] dark:text-white"
+                          >
+                            <option value="rounded">Rounded (Modern)</option>
+                            <option value="compact">Compact</option>
+                            <option value="classic">Classic Crisp</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#102A43] dark:text-slate-200 mb-2">
+                            Default Message Font Size
+                          </label>
+                          <select
+                            value={chatDef.fontSize}
+                            onChange={(e) => updateChatDefaults({ fontSize: e.target.value as MessageFontSize })}
+                            className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-semibold text-[#102A43] dark:text-white"
+                          >
+                            <option value="sm">Standard (Compact)</option>
+                            <option value="base">Medium</option>
+                            <option value="lg">Large (Readable)</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {cmsSubTab === 'controls' && (
                   <div className="space-y-4">
                     <div className="grid sm:grid-cols-2 gap-3 text-xs">
@@ -3091,17 +3586,193 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
-                <form onSubmit={handleOfficialMessageAll} className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                {/* Official Account Display, Avatar, Notice Banner & Bio Customizer */}
+                <form
+                  onSubmit={handleSaveOfficialProfile}
+                  className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-[#102A43] dark:text-white">
+                        Official Account Display &amp; Notice Card Customizer
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Customize the verified Official pill header, avatar, top notice card, &ldquo;Learn more&rdquo; link, and bio shown inside every user&apos;s Official chat.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Official Display Name
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.officialDisplayName ?? ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialDisplayName: e.target.value })}
+                        placeholder={cmsDraft.appName || 'MEET YOU'}
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Header Subtitle
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.officialSubtitle ?? ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialSubtitle: e.target.value })}
+                        placeholder={`Official ${cmsDraft.appName} account`}
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Official Avatar Photo (Upload or URL)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={cmsDraft.officialAvatarUrl ?? ''}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, officialAvatarUrl: e.target.value })}
+                          placeholder="Leave empty to use Website Logo"
+                          className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-mono-tabular text-[#102A43] dark:text-white"
+                        />
+                        <input
+                          ref={officialAvatarInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            setOfficialAvatarUploading(true);
+                            setError(null);
+                            try {
+                              const uploaded = await uploadMediaFile(file, file.name);
+                              setCmsDraft((prev) => ({ ...prev, officialAvatarUrl: uploaded.mediaUrl }));
+                              flash('Official avatar uploaded — click "Save Official Profile" to publish.');
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Unable to upload official avatar.');
+                            } finally {
+                              setOfficialAvatarUploading(false);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={officialAvatarUploading}
+                          onClick={() => officialAvatarInputRef.current?.click()}
+                          className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-semibold text-[#102A43] dark:text-[#87CEEB] flex items-center gap-1 shrink-0"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{officialAvatarUploading ? '...' : 'Upload'}</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Official Bio
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.officialBio ?? ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialBio: e.target.value })}
+                        placeholder="Verified platform updates, releases, and announcements."
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Top Notice Card Text
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.officialNoticeText ?? ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialNoticeText: e.target.value })}
+                        placeholder={`This is an official account of ${cmsDraft.appName}.`}
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Learn More Link Label
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.officialLearnMoreText ?? ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialLearnMoreText: e.target.value })}
+                        placeholder="Learn more"
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex-1 min-w-[220px] flex items-center gap-2 px-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929]">
+                      <Link2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <input
+                        type="text"
+                        value={cmsDraft.officialLearnMoreUrl ?? ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialLearnMoreUrl: e.target.value })}
+                        placeholder="Optional URL for Learn more link (leave empty to open Platform FAQ)"
+                        className="flex-1 bg-transparent text-xs font-mono-tabular text-[#102A43] dark:text-white focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingOfficialProfile}
+                      className="min-h-[40px] px-4 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{savingOfficialProfile ? 'Saving...' : 'Save Official Profile'}</span>
+                    </button>
+                  </div>
+                </form>
+
+                {/* Rich Official Drop Composer */}
+                <form onSubmit={handleOfficialMessageAll} className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                   <label className="block text-xs font-bold text-[#102A43] dark:text-white">
-                    Send Direct Official Chat Drop to All Users (Existing &amp; New Registrations — Text, Photos &amp; Videos)
+                    Send Rich Official Card Drop to All Users (Existing &amp; New Registrations — Headline, Text, Media &amp; CTA)
                   </label>
+                  <input
+                    type="text"
+                    value={officialDropTitle}
+                    onChange={(e) => setOfficialDropTitle(e.target.value)}
+                    placeholder="Optional Bold Headline (e.g. Talk as long as you want for free)"
+                    className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm font-semibold text-[#102A43] dark:text-white placeholder:text-slate-400"
+                  />
                   <textarea
                     rows={3}
                     value={officialMsgText}
                     onChange={(e) => setOfficialMsgText(e.target.value)}
-                    placeholder={`Write a verified message or caption from ${siteConfig.appName} to appear in every existing and newly registered user's Chats list...`}
+                    placeholder={`Write a verified message or caption from ${siteConfig.officialDisplayName || siteConfig.appName} to appear in every existing and newly registered user's Chats list...`}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white placeholder:text-slate-400"
                   />
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={officialCtaLabel}
+                      onChange={(e) => setOfficialCtaLabel(e.target.value)}
+                      placeholder="Optional Action Button Label (e.g. Get started)"
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={officialCtaUrl}
+                      onChange={(e) => setOfficialCtaUrl(e.target.value)}
+                      placeholder="Optional Action URL (https://... or /)"
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-mono-tabular text-[#102A43] dark:text-white"
+                    />
+                  </div>
                   <input
                     ref={officialMediaInputRef}
                     type="file"
@@ -3161,11 +3832,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     <button
                       type="submit"
-                      disabled={officialSending || officialMediaUploading || (!officialMsgText.trim() && !officialMediaUrl)}
+                      disabled={officialSending || officialMediaUploading || (!officialMsgText.trim() && !officialMediaUrl && !officialDropTitle.trim())}
                       className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      <span>{officialSending ? 'Sending to All Users...' : `Send as ${siteConfig.appName} ✓`}</span>
+                      <span>{officialSending ? 'Sending to All Users...' : `Send as ${siteConfig.officialDisplayName || siteConfig.appName} ✓`}</span>
                     </button>
                   </div>
                 </form>
@@ -3189,9 +3860,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <img src={drop.mediaUrl} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />
                               ))}
                             <div className="min-w-0 flex-1">
+                              {drop.title && (
+                                <div className="font-bold text-[#102A43] dark:text-white truncate">{drop.title}</div>
+                              )}
                               <div className="text-[#102A43] dark:text-slate-100 break-words">
                                 {drop.text || (drop.mediaType === 'video' ? 'Official Video Drop' : 'Official Photo Drop')}
                               </div>
+                              {drop.ctaLabel && (
+                                <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                                  CTA: {drop.ctaLabel} {drop.ctaUrl ? `(${drop.ctaUrl})` : ''}
+                                </div>
+                              )}
                               <div className="text-[10px] font-mono-tabular text-slate-400 mt-0.5">
                                 {formatTimestampShort(drop.createdAt)} · Visible to all &amp; new users
                               </div>

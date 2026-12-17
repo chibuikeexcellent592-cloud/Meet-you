@@ -31,7 +31,7 @@ import { safeCopyText } from '../lib/browserCompat';
 import { ensureIdentityKeypair } from '../lib/crypto';
 import { wsClient } from '../lib/wsClient';
 import { BrandLogo } from './BrandLogo';
-import { LegalModal } from './LegalModal';
+import { LegalPage } from './LegalPage';
 import { formatPrivateNumber, type SiteConfig, type UserProfile } from '../types/meetyou';
 
 export interface SuspendedBannerState {
@@ -47,6 +47,7 @@ interface AuthScreenProps {
   pendingInvite?: { number: string; refName?: string } | null;
   suspendedNotice?: SuspendedBannerState | null;
   onClearSuspendedNotice?: () => void;
+  onOpenLegalPage?: (tab: 'terms' | 'privacy' | 'faq') => void;
   onAuthenticated: (user: UserProfile, siteConfig: SiteConfig, openAdmin?: boolean) => void;
 }
 
@@ -59,6 +60,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   pendingInvite,
   suspendedNotice,
   onClearSuspendedNotice,
+  onOpenLegalPage,
   onAuthenticated,
 }) => {
   const [view, setView] = useState<AuthScreenView>(suspendedNotice ? 'suspended' : 'welcome');
@@ -369,7 +371,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         ) : (
           <button
             type="button"
-            onClick={() => setLegalModal('faq')}
+            onClick={() => (onOpenLegalPage ? onOpenLegalPage('faq') : setLegalModal('faq'))}
             className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-[#16324F]"
           >
             <HelpCircle className="w-4 h-4" />
@@ -573,7 +575,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 By joining, I accept {appName}&apos;s{' '}
                 <button
                   type="button"
-                  onClick={() => setLegalModal('terms')}
+                  onClick={() => (onOpenLegalPage ? onOpenLegalPage('terms') : setLegalModal('terms'))}
                   style={{ color: darkMode ? '#87CEEB' : accent }}
                   className="font-medium hover:underline"
                 >
@@ -582,7 +584,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 ,{' '}
                 <button
                   type="button"
-                  onClick={() => setLegalModal('privacy')}
+                  onClick={() => (onOpenLegalPage ? onOpenLegalPage('privacy') : setLegalModal('privacy'))}
                   style={{ color: darkMode ? '#87CEEB' : accent }}
                   className="font-medium hover:underline"
                 >
@@ -591,7 +593,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 , and{' '}
                 <button
                   type="button"
-                  onClick={() => setLegalModal('faq')}
+                  onClick={() => (onOpenLegalPage ? onOpenLegalPage('faq') : setLegalModal('faq'))}
                   style={{ color: darkMode ? '#87CEEB' : accent }}
                   className="font-medium hover:underline"
                 >
@@ -1062,12 +1064,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         {siteConfig.footerText || `${appName} Communication Platform`}
       </footer>
 
-      <LegalModal
-        open={Boolean(legalModal)}
-        initialTab={legalModal || 'terms'}
-        siteConfig={siteConfig}
-        onClose={() => setLegalModal(null)}
-      />
+      {legalModal && (
+        <LegalPage
+          initialTab={legalModal}
+          siteConfig={siteConfig}
+          onBack={() => setLegalModal(null)}
+        />
+      )}
 
       {showTransferModal && (
         <div

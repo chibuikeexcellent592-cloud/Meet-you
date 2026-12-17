@@ -42,16 +42,20 @@ export function getAppearanceStorageKey(uid?: string): string {
   return uid ? `meetyou_chat_appearance_${uid}` : 'meetyou_chat_appearance';
 }
 
-export function loadChatAppearance(uid?: string): ChatAppearanceSettings {
+export function loadChatAppearance(
+  uid?: string,
+  siteDefaults?: Partial<ChatAppearanceSettings> | null,
+): ChatAppearanceSettings {
+  const base = { ...DEFAULT_CHAT_APPEARANCE, ...(siteDefaults || {}) };
   try {
     const raw =
       (uid ? safeStorageGet(getAppearanceStorageKey(uid), 'local') : null) ||
       safeStorageGet('meetyou_chat_appearance', 'local');
-    if (!raw) return DEFAULT_CHAT_APPEARANCE;
+    if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<ChatAppearanceSettings>;
-    return { ...DEFAULT_CHAT_APPEARANCE, ...parsed };
+    return { ...base, ...parsed };
   } catch {
-    return DEFAULT_CHAT_APPEARANCE;
+    return base;
   }
 }
 

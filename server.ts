@@ -557,6 +557,7 @@ interface ClientSocket {
   ws: WebSocket;
   uid: string;
   displayName: string;
+  role: 'user' | 'admin' | 'founder';
   deviceId: string;
   userAgent: string;
   connectedAt: number;
@@ -678,6 +679,11 @@ function ensureOfficialAccount(): StoredUser {
   const existing = store.data.users[OFFICIAL_MEETYOU_UID];
   const cfg = store.data.siteConfig || DEFAULT_SITE_CONFIG;
   const appName = (cfg.appName || 'MEET YOU').trim() || 'MEET YOU';
+  const officialName = (cfg.officialDisplayName || '').trim() || appName;
+  const officialAvatar = (cfg.officialAvatarUrl || '').trim() || cfg.logoUrl || '';
+  const officialBio =
+    (cfg.officialBio || '').trim() || `Official ${appName} Verified Broadcast & Support Account`;
+  const officialSubtitle = (cfg.officialSubtitle || '').trim() || `Official ${appName} account`;
   const now = Date.now();
   if (existing) {
     let dirty = false;
@@ -693,12 +699,20 @@ function ensureOfficialAccount(): StoredUser {
       existing.privateNumber = OFFICIAL_MEETYOU_NUMBER;
       dirty = true;
     }
-    if (existing.displayName !== appName) {
-      existing.displayName = appName;
+    if (existing.displayName !== officialName) {
+      existing.displayName = officialName;
       dirty = true;
     }
-    if ((existing.photoURL || '') !== (cfg.logoUrl || '')) {
-      existing.photoURL = cfg.logoUrl || '';
+    if ((existing.photoURL || '') !== officialAvatar) {
+      existing.photoURL = officialAvatar;
+      dirty = true;
+    }
+    if ((existing.bio || '') !== officialBio) {
+      existing.bio = officialBio;
+      dirty = true;
+    }
+    if ((existing.moodNote || '') !== officialSubtitle) {
+      existing.moodNote = officialSubtitle;
       dirty = true;
     }
     if (!existing.passwordHash) {
@@ -717,13 +731,13 @@ function ensureOfficialAccount(): StoredUser {
   const { salt, hash } = hashPasswordScrypt(crypto.randomBytes(24).toString('hex'));
   const official: StoredUser = {
     uid: OFFICIAL_MEETYOU_UID,
-    displayName: appName,
+    displayName: officialName,
     username: 'meetyou',
     usernameLower: 'meetyou',
     privateNumber: OFFICIAL_MEETYOU_NUMBER,
-    bio: `Official ${appName} Verified Broadcast & Support Account`,
-    moodNote: `Official ${appName} Updates`,
-    photoURL: cfg.logoUrl || '',
+    bio: officialBio,
+    moodNote: officialSubtitle,
+    photoURL: officialAvatar,
     isOnline: true,
     lastSeen: now,
     verified: true,
@@ -858,16 +872,21 @@ function seedOfficialDropsForUser(user: StoredUser): void {
       convId: conv.id,
       senderId: OFFICIAL_MEETYOU_UID,
       senderName: official.displayName,
+      senderNumber: official.privateNumber,
+      senderVerified: true,
       type: drop.mediaUrl && drop.mediaType ? drop.mediaType : 'text',
+      title: drop.title || undefined,
       text: drop.text || undefined,
       mediaUrl: drop.mediaUrl || undefined,
+      ctaLabel: drop.ctaLabel || undefined,
+      ctaUrl: drop.ctaUrl || undefined,
       officialDropId: drop.id,
       deliveryStatus: 'sent',
       createdAt: drop.createdAt,
       updatedAt: drop.createdAt,
     };
     store.data.messages[conv.id].push(msg);
-    lastPreview = (drop.text || (drop.mediaType === 'video' ? 'Official Video' : 'Official Photo')).slice(0, 90);
+    lastPreview = (drop.title || drop.text || (drop.mediaType === 'video' ? 'Official Video' : 'Official Photo')).slice(0, 90);
     lastTs = drop.createdAt;
     seededCount++;
   }
@@ -2016,10 +2035,11 @@ async function startServer() {
   app.get('/api/contacts', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const list = (store.data.contacts[req.currentUser!.uid] || []).map((c) => {
       const target = store.data.users[c.contactUid];
+      const fullCustom = [c.firstName, c.lastName].filter(Boolean).join(' ').trim();
       return target
         ? {
             ...c,
-            displayName: target.displayName,
+            displayName: (c.nickname || fullCustom || target.displayName).trim(),
             username: target.username,
             privateNumber: target.privateNumber,
             photoURL: target.photoURL || '',
@@ -2032,7 +2052,7 @@ async function startServer() {
 
   app.post('/api/contacts', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const uid = req.currentUser!.uid;
-    const { contactUid } = req.body || {};
+    const { contactUid, firstName, lastName, nickname, notes } = req.body || {};
     const target = typeof contactUid === 'string' ? store.data.users[contactUid] : undefined;
     if (!target || target.uid === uid) {
       res.status(400).json({ error: 'Invalid contact user.' });
@@ -2040,19 +2060,84 @@ async function startServer() {
     }
     if (!store.data.contacts[uid]) store.data.contacts[uid] = [];
     const existing = store.data.contacts[uid].find((c) => c.contactUid === target.uid);
+    const fn = typeof firstName === 'string' ? firstName.trim().slice(0, 48) : existing?.firstName;
+    const ln = typeof lastName === 'string' ? lastName.trim().slice(0, 48) : existing?.lastName;
+    const nn = typeof nickname === 'string' ? nickname.trim().slice(0, 64) : existing?.nickname;
+    const nt = typeof notes === 'string' ? notes.trim().slice(0, 500) : existing?.notes;
+    const fullName = [fn, ln].filter(Boolean).join(' ').trim();
+    const effectiveName = nn || fullName || target.displayName;
     if (!existing) {
       store.data.contacts[uid].unshift({
         uid,
         contactUid: target.uid,
-        displayName: target.displayName,
+        displayName: effectiveName,
+        firstName: fn,
+        lastName: ln,
+        nickname: nn,
+        notes: nt,
         username: target.username,
         privateNumber: target.privateNumber,
         photoURL: target.photoURL || '',
+        verified: Boolean(target.verified),
         createdAt: Date.now(),
+        updatedAt: Date.now(),
       });
-      store.save();
+    } else {
+      existing.firstName = fn;
+      existing.lastName = ln;
+      existing.nickname = nn;
+      existing.notes = nt;
+      existing.displayName = effectiveName;
+      existing.updatedAt = Date.now();
     }
+    store.save();
     res.json({ ok: true, contacts: store.data.contacts[uid] });
+  });
+
+  app.patch('/api/contacts/:contactUid', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.currentUser!.uid;
+    const contactUid = req.params.contactUid;
+    const target = store.data.users[contactUid];
+    if (!target || target.uid === uid) {
+      res.status(404).json({ error: 'Contact user not found.' });
+      return;
+    }
+    if (!store.data.contacts[uid]) store.data.contacts[uid] = [];
+    const body = req.body || {};
+    let existing = store.data.contacts[uid].find((c) => c.contactUid === contactUid);
+    const fn = typeof body.firstName === 'string' ? body.firstName.trim().slice(0, 48) : existing?.firstName || '';
+    const ln = typeof body.lastName === 'string' ? body.lastName.trim().slice(0, 48) : existing?.lastName || '';
+    const nn = typeof body.nickname === 'string' ? body.nickname.trim().slice(0, 64) : existing?.nickname || '';
+    const nt = typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : existing?.notes || '';
+    const fullName = [fn, ln].filter(Boolean).join(' ').trim();
+    const effectiveName = nn || fullName || target.displayName;
+    if (!existing) {
+      existing = {
+        uid,
+        contactUid: target.uid,
+        displayName: effectiveName,
+        firstName: fn || undefined,
+        lastName: ln || undefined,
+        nickname: nn || undefined,
+        notes: nt || undefined,
+        username: target.username,
+        privateNumber: target.privateNumber,
+        photoURL: target.photoURL || '',
+        verified: Boolean(target.verified),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      store.data.contacts[uid].unshift(existing);
+    } else {
+      existing.firstName = fn || undefined;
+      existing.lastName = ln || undefined;
+      existing.nickname = nn || undefined;
+      existing.notes = nt || undefined;
+      existing.displayName = effectiveName;
+      existing.updatedAt = Date.now();
+    }
+    store.save();
+    res.json({ ok: true, contact: existing, contacts: store.data.contacts[uid] });
   });
 
   app.delete('/api/contacts/:contactUid', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -2916,7 +3001,15 @@ async function startServer() {
     }
     if (changed) store.save();
 
-    res.json({ messages: msgs });
+    const enrichedMsgs = msgs.map((m) => {
+      const senderUser = store.data.users[m.senderId];
+      return {
+        ...m,
+        senderNumber: m.senderNumber || senderUser?.privateNumber || conv.members?.[m.senderId]?.privateNumber,
+        senderVerified: typeof m.senderVerified === 'boolean' ? m.senderVerified : Boolean(senderUser?.verified),
+      };
+    });
+    res.json({ messages: enrichedMsgs });
   });
 
   app.post(
@@ -3002,8 +3095,13 @@ async function startServer() {
         convId: conv.id,
         senderId: me.uid,
         senderName: me.displayName,
+        senderNumber: me.privateNumber,
+        senderVerified: Boolean(me.verified),
         type: body.type || 'text',
+        title: typeof body.title === 'string' ? body.title.trim().slice(0, 140) : undefined,
         text: typeof body.text === 'string' ? body.text : undefined,
+        ctaLabel: typeof body.ctaLabel === 'string' ? body.ctaLabel.trim().slice(0, 48) : undefined,
+        ctaUrl: typeof body.ctaUrl === 'string' ? body.ctaUrl.trim().slice(0, 400) : undefined,
         ciphertext: typeof body.ciphertext === 'string' ? body.ciphertext : undefined,
         iv: typeof body.iv === 'string' ? body.iv : undefined,
         e2ee: Boolean(body.e2ee),
@@ -3921,6 +4019,73 @@ async function startServer() {
       return;
     }
 
+    if (event === 'call:group-offer') {
+      const convId = typeof body.convId === 'string' ? body.convId : '';
+      const conv = store.data.conversations[convId];
+      if (!conv || (!conv.members[me.uid] && me.role === 'user')) {
+        res.status(404).json({ error: 'Group not found.' });
+        return;
+      }
+      const targets = Object.keys(conv.members).filter((uid) => uid !== me.uid);
+      const offerPayload: Record<string, unknown> = {
+        event: 'call:group-offer',
+        callId,
+        convId,
+        groupTitle: typeof body.groupTitle === 'string' && body.groupTitle ? body.groupTitle : conv.title || 'Group Call',
+        groupPhoto: typeof body.groupPhoto === 'string' ? body.groupPhoto : conv.photoURL || '',
+        hostUid: me.uid,
+        hostName: me.displayName,
+        hostPhoto: me.photoURL || '',
+        callType: body.callType === 'video' ? 'video' : 'voice',
+        participants: Array.isArray(body.participants) ? body.participants : undefined,
+      };
+      let delivered = 0;
+      for (const uid of targets) {
+        const d = sendToUser(uid, offerPayload);
+        if (d > 0) delivered++;
+        else queuePendingCallSignal(uid, offerPayload, 45_000);
+      }
+      res.json({ ok: true, delivered, targetCount: targets.length });
+      return;
+    }
+
+    if (
+      event === 'call:group-join' ||
+      event === 'call:group-leave' ||
+      event === 'call:group-end' ||
+      event === 'call:group-signal'
+    ) {
+      const convId = typeof body.convId === 'string' ? body.convId : '';
+      const conv = convId ? store.data.conversations[convId] : undefined;
+      const payload: Record<string, unknown> = {
+        event,
+        callId,
+        convId,
+        fromUid: me.uid,
+        fromName: me.displayName,
+        fromPhoto: me.photoURL || '',
+        callType: body.callType === 'video' ? 'video' : 'voice',
+        signalType: body.signalType,
+        sdp: body.sdp,
+        candidate: body.candidate,
+        reason: typeof body.reason === 'string' ? body.reason : '',
+      };
+      if (targetUid && targetUid !== 'group') {
+        const delivered = sendToUser(targetUid, payload);
+        if (delivered === 0) queuePendingCallSignal(targetUid, payload, 20_000);
+        res.json({ ok: true, delivered });
+        return;
+      }
+      let delivered = 0;
+      const recipients = conv ? Object.keys(conv.members).filter((uid) => uid !== me.uid) : [];
+      for (const uid of recipients) {
+        const d = sendToUser(uid, payload);
+        if (d > 0) delivered++;
+      }
+      res.json({ ok: true, delivered });
+      return;
+    }
+
     res.status(400).json({ error: 'Unsupported signal event' });
   });
 
@@ -4663,12 +4828,16 @@ async function startServer() {
     const official = ensureOfficialAccount();
     ensureOfficialBroadcastHistory();
     const body = req.body || {};
+    const cleanTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 140) : '';
     const cleanText = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
     const mediaUrl = typeof body.mediaUrl === 'string' ? body.mediaUrl.trim().slice(0, 600) : '';
     const mediaType = body.mediaType === 'video' ? 'video' : body.mediaType === 'image' ? 'image' : undefined;
+    const ctaLabel = typeof body.ctaLabel === 'string' ? body.ctaLabel.trim().slice(0, 48) : '';
+    const rawCtaUrl = typeof body.ctaUrl === 'string' ? body.ctaUrl.trim().slice(0, 400) : '';
+    const ctaUrl = /^(https?:\/\/|\/|#)/i.test(rawCtaUrl) ? rawCtaUrl : '';
 
-    if (!cleanText && !mediaUrl) {
-      res.status(400).json({ error: 'Enter an official message or attach media to send to all users.' });
+    if (!cleanTitle && !cleanText && !mediaUrl) {
+      res.status(400).json({ error: 'Enter an official message, card title, or attach media to send to all users.' });
       return;
     }
 
@@ -4679,13 +4848,16 @@ async function startServer() {
     const dropId = `drop_${crypto.randomUUID().slice(0, 12)}`;
     store.data.officialBroadcastHistory!.push({
       id: dropId,
+      title: cleanTitle || undefined,
       text: cleanText || undefined,
       mediaUrl: mediaUrl || undefined,
       mediaType,
+      ctaLabel: ctaLabel || undefined,
+      ctaUrl: ctaUrl || undefined,
       createdAt: now,
       deleted: false,
     });
-    const previewSnippet = (cleanText || (mediaType === 'video' ? 'Official Video' : 'Official Photo')).slice(0, 90);
+    const previewSnippet = (cleanTitle || cleanText || (mediaType === 'video' ? 'Official Video' : 'Official Photo')).slice(0, 90);
     let deliveredCount = 0;
 
     for (const user of recipients) {
@@ -4734,9 +4906,14 @@ async function startServer() {
         convId: conv.id,
         senderId: OFFICIAL_MEETYOU_UID,
         senderName: official.displayName,
+        senderNumber: official.privateNumber,
+        senderVerified: true,
         type: mediaUrl && mediaType ? mediaType : 'text',
+        title: cleanTitle || undefined,
         text: cleanText || undefined,
         mediaUrl: mediaUrl || undefined,
+        ctaLabel: ctaLabel || undefined,
+        ctaUrl: ctaUrl || undefined,
         officialDropId: dropId,
         deliveryStatus: userSockets.has(user.uid) ? 'delivered' : 'sent',
         createdAt: now,
@@ -5037,6 +5214,147 @@ async function startServer() {
       welcomeBullets: nextBullets,
       termsText: typeof body.termsText === 'string' ? body.termsText.slice(0, 12000) : current.termsText,
       privacyText: typeof body.privacyText === 'string' ? body.privacyText.slice(0, 12000) : current.privacyText,
+      faqItems: Array.isArray(body.faqItems)
+        ? body.faqItems
+            .filter((item: unknown): item is { id?: string; question?: string; answer?: string } =>
+              Boolean(item && typeof item === 'object'),
+            )
+            .map((item: { id?: string; question?: string; answer?: string }) => ({
+              id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : crypto.randomUUID(),
+              question: typeof item.question === 'string' ? item.question.trim().slice(0, 220) : '',
+              answer: typeof item.answer === 'string' ? item.answer.trim().slice(0, 1200) : '',
+            }))
+            .filter((item: { question: string; answer: string }) => item.question.length > 0 && item.answer.length > 0)
+            .slice(0, 40)
+        : current.faqItems || DEFAULT_SITE_CONFIG.faqItems,
+      customFeatures: Array.isArray(body.customFeatures)
+        ? body.customFeatures
+            .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .map((item: Record<string, unknown>) => {
+              const rawUrl = typeof item.ctaUrl === 'string' ? item.ctaUrl.trim().slice(0, 400) : '';
+              const safeUrl = /^(https?:\/\/|\/)/i.test(rawUrl) ? rawUrl : '';
+              const placement: 'chats_banner' | 'chat_welcome' | 'settings_card' | 'faq' =
+                item.placement === 'chat_welcome' || item.placement === 'settings_card' || item.placement === 'faq'
+                  ? item.placement
+                  : 'chats_banner';
+              return {
+                id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : crypto.randomUUID(),
+                title: typeof item.title === 'string' ? item.title.trim().slice(0, 100) : '',
+                description: typeof item.description === 'string' ? item.description.trim().slice(0, 400) : '',
+                badge: typeof item.badge === 'string' ? item.badge.trim().slice(0, 30) : '',
+                ctaLabel: typeof item.ctaLabel === 'string' ? item.ctaLabel.trim().slice(0, 40) : '',
+                ctaUrl: safeUrl,
+                placement,
+                enabled: item.enabled !== false,
+              };
+            })
+            .filter((item: { title: string }) => item.title.length > 0)
+            .slice(0, 24)
+        : current.customFeatures || [],
+      officialBannerLink:
+        typeof body.officialBannerLink === 'string'
+          ? (/^(https?:\/\/|\/|#)/i.test(body.officialBannerLink.trim())
+              ? body.officialBannerLink.trim().slice(0, 300)
+              : '')
+          : current.officialBannerLink ?? DEFAULT_SITE_CONFIG.officialBannerLink,
+      officialWelcomeTitle:
+        typeof body.officialWelcomeTitle === 'string'
+          ? body.officialWelcomeTitle.trim().slice(0, 160)
+          : current.officialWelcomeTitle ?? DEFAULT_SITE_CONFIG.officialWelcomeTitle,
+      officialWelcomeBody:
+        typeof body.officialWelcomeBody === 'string'
+          ? body.officialWelcomeBody.trim().slice(0, 900)
+          : current.officialWelcomeBody ?? DEFAULT_SITE_CONFIG.officialWelcomeBody,
+      officialDisplayName:
+        typeof body.officialDisplayName === 'string'
+          ? body.officialDisplayName.trim().slice(0, 50)
+          : current.officialDisplayName ?? '',
+      officialSubtitle:
+        typeof body.officialSubtitle === 'string'
+          ? body.officialSubtitle.trim().slice(0, 80)
+          : current.officialSubtitle ?? DEFAULT_SITE_CONFIG.officialSubtitle,
+      officialAvatarUrl:
+        typeof body.officialAvatarUrl === 'string'
+          ? body.officialAvatarUrl.trim().slice(0, 600)
+          : current.officialAvatarUrl ?? '',
+      officialBio:
+        typeof body.officialBio === 'string'
+          ? body.officialBio.trim().slice(0, 320)
+          : current.officialBio ?? DEFAULT_SITE_CONFIG.officialBio,
+      officialNoticeText:
+        typeof body.officialNoticeText === 'string'
+          ? body.officialNoticeText.trim().slice(0, 280)
+          : current.officialNoticeText ?? DEFAULT_SITE_CONFIG.officialNoticeText,
+      officialLearnMoreText:
+        typeof body.officialLearnMoreText === 'string'
+          ? body.officialLearnMoreText.trim().slice(0, 60)
+          : current.officialLearnMoreText ?? DEFAULT_SITE_CONFIG.officialLearnMoreText,
+      officialLearnMoreUrl:
+        typeof body.officialLearnMoreUrl === 'string'
+          ? (/^(https?:\/\/|\/|#)/i.test(body.officialLearnMoreUrl.trim())
+              ? body.officialLearnMoreUrl.trim().slice(0, 300)
+              : '')
+          : current.officialLearnMoreUrl ?? DEFAULT_SITE_CONFIG.officialLearnMoreUrl,
+      chatViewDefaults:
+        body.chatViewDefaults && typeof body.chatViewDefaults === 'object'
+          ? {
+              wallpaperPreset:
+                body.chatViewDefaults.wallpaperPreset === 'sky-mist' ||
+                body.chatViewDefaults.wallpaperPreset === 'soft-grid' ||
+                body.chatViewDefaults.wallpaperPreset === 'midnight-ocean' ||
+                body.chatViewDefaults.wallpaperPreset === 'slate-dots' ||
+                body.chatViewDefaults.wallpaperPreset === 'custom'
+                  ? body.chatViewDefaults.wallpaperPreset
+                  : 'clean',
+              customWallpaperUrl:
+                typeof body.chatViewDefaults.customWallpaperUrl === 'string'
+                  ? body.chatViewDefaults.customWallpaperUrl.trim().slice(0, 600)
+                  : '',
+              bubbleColor:
+                typeof body.chatViewDefaults.bubbleColor === 'string' &&
+                /^#[0-9a-fA-F]{6}$/.test(body.chatViewDefaults.bubbleColor)
+                  ? body.chatViewDefaults.bubbleColor
+                  : '#0284C7',
+              bubbleCorner:
+                body.chatViewDefaults.bubbleCorner === 'compact' || body.chatViewDefaults.bubbleCorner === 'classic'
+                  ? body.chatViewDefaults.bubbleCorner
+                  : 'rounded',
+              fontSize:
+                body.chatViewDefaults.fontSize === 'base' || body.chatViewDefaults.fontSize === 'lg'
+                  ? body.chatViewDefaults.fontSize
+                  : 'sm',
+            }
+          : current.chatViewDefaults ?? DEFAULT_SITE_CONFIG.chatViewDefaults,
+      savedLogos: Array.isArray(body.savedLogos)
+        ? body.savedLogos
+            .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .map((item: Record<string, unknown>) => ({
+              id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : crypto.randomUUID(),
+              label:
+                typeof item.label === 'string' && item.label.trim()
+                  ? item.label.trim().slice(0, 60)
+                  : typeof item.name === 'string' && item.name.trim()
+                    ? item.name.trim().slice(0, 60)
+                    : 'Saved Logo',
+              logoUrl: typeof item.logoUrl === 'string' ? item.logoUrl.trim().slice(0, 600) : '',
+              accentColor:
+                typeof item.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.accentColor)
+                  ? item.accentColor
+                  : current.accentColor,
+              primarySkyColor:
+                typeof item.primarySkyColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.primarySkyColor)
+                  ? item.primarySkyColor
+                  : current.primarySkyColor,
+              createdAt:
+                typeof item.createdAt === 'number'
+                  ? item.createdAt
+                  : typeof item.savedAt === 'number'
+                    ? item.savedAt
+                    : Date.now(),
+            }))
+            .filter((item: { logoUrl: string }) => item.logoUrl.length > 0)
+            .slice(0, 24)
+        : current.savedLogos || [],
       footerText: typeof body.footerText === 'string' ? body.footerText.slice(0, 140) : current.footerText,
       customBannerText: typeof body.customBannerText === 'string' ? body.customBannerText.slice(0, 200) : current.customBannerText,
       maintenanceMode: typeof body.maintenanceMode === 'boolean' ? body.maintenanceMode : current.maintenanceMode,
@@ -5263,6 +5581,7 @@ async function startServer() {
           ws,
           uid: user.uid,
           displayName: user.displayName,
+          role: user.role,
           deviceId,
           userAgent,
           connectedAt: Date.now(),
@@ -5540,6 +5859,65 @@ async function startServer() {
             }
           }
           sendToUser(uid, { event: msg.event, callId, fromUid: uid }, ws);
+          break;
+        }
+        case 'call:group-offer': {
+          const callId = typeof msg.callId === 'string' ? msg.callId : '';
+          const convId = typeof msg.convId === 'string' ? msg.convId : '';
+          const conv = convId ? store.data.conversations[convId] : undefined;
+          if (!callId || !conv || (!conv.members[uid] && clientRecord.role === 'user')) return;
+          const payload: Record<string, unknown> = {
+            event: 'call:group-offer',
+            callId,
+            convId,
+            groupTitle: typeof msg.groupTitle === 'string' && msg.groupTitle ? msg.groupTitle : conv.title || 'Group Call',
+            groupPhoto: typeof msg.groupPhoto === 'string' ? msg.groupPhoto : conv.photoURL || '',
+            hostUid: uid,
+            hostName: msg.hostName || clientRecord.displayName,
+            hostPhoto: msg.hostPhoto || '',
+            callType: msg.callType === 'video' ? 'video' : 'voice',
+            participants: Array.isArray(msg.participants) ? msg.participants : undefined,
+          };
+          for (const memberUid of Object.keys(conv.members)) {
+            if (memberUid === uid) continue;
+            if (sendToUser(memberUid, payload) === 0) {
+              queuePendingCallSignal(memberUid, payload, 45_000);
+            }
+          }
+          break;
+        }
+        case 'call:group-join':
+        case 'call:group-leave':
+        case 'call:group-end':
+        case 'call:group-signal': {
+          const callId = typeof msg.callId === 'string' ? msg.callId : '';
+          const convId = typeof msg.convId === 'string' ? msg.convId : '';
+          const targetUid = typeof msg.targetUid === 'string' ? msg.targetUid : '';
+          const conv = convId ? store.data.conversations[convId] : undefined;
+          if (!callId) return;
+          const payload: Record<string, unknown> = {
+            event: msg.event,
+            callId,
+            convId,
+            fromUid: uid,
+            fromName: msg.fromName || clientRecord.displayName,
+            fromPhoto: msg.fromPhoto || '',
+            callType: msg.callType === 'video' ? 'video' : 'voice',
+            signalType: msg.signalType,
+            sdp: msg.sdp,
+            candidate: msg.candidate,
+            reason: msg.reason || '',
+          };
+          if (targetUid && targetUid !== 'group') {
+            if (sendToUser(targetUid, payload) === 0) {
+              queuePendingCallSignal(targetUid, payload, 20_000);
+            }
+          } else if (conv) {
+            for (const memberUid of Object.keys(conv.members)) {
+              if (memberUid === uid) continue;
+              sendToUser(memberUid, payload);
+            }
+          }
           break;
         }
       }

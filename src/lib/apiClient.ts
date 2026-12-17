@@ -417,12 +417,33 @@ export async function fetchContacts(): Promise<ContactItem[]> {
   return res.contacts;
 }
 
-export async function addContactApi(contactUid: string): Promise<ContactItem[]> {
+export async function addContactApi(
+  contactUid: string,
+  extra?: { firstName?: string; lastName?: string; nickname?: string; notes?: string },
+): Promise<ContactItem[]> {
   const res = await apiFetch<{ contacts: ContactItem[] }>('/api/contacts', {
     method: 'POST',
-    body: JSON.stringify({ contactUid }),
+    body: JSON.stringify({ contactUid, ...(extra || {}) }),
   });
   return res.contacts;
+}
+
+export async function updateContactApi(
+  contactUid: string,
+  patch: {
+    firstName?: string;
+    lastName?: string;
+    nickname?: string;
+    notes?: string;
+  },
+): Promise<{ contact: ContactItem; contacts: ContactItem[] }> {
+  return apiFetch<{ contact: ContactItem; contacts: ContactItem[] }>(
+    `/api/contacts/${encodeURIComponent(contactUid)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+  );
 }
 
 export async function removeContactApi(contactUid: string): Promise<void> {
@@ -1163,9 +1184,12 @@ export async function adminEnterOfficialAccountApi(): Promise<{
 }
 
 export async function adminOfficialMessageAllApi(payload: {
+  title?: string;
   text: string;
   mediaUrl?: string;
   mediaType?: 'image' | 'video';
+  ctaLabel?: string;
+  ctaUrl?: string;
 }): Promise<{ ok: boolean; deliveredCount: number; totalUsers: number; messageText: string; dropId?: string }> {
   return apiFetch('/api/admin/official-account/message-all', {
     method: 'POST',

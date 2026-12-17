@@ -93,6 +93,7 @@ import { formatFileSize, isVideoUrl, uploadMediaFile } from '../lib/media';
 import { requestBrowserNotificationPermission } from '../lib/notifications';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
+import { LegalPage } from './LegalPage';
 import { StickerCreatorModal } from './StickerCreatorModal';
 import { VerifiedBadge } from './VerifiedBadge';
 import {
@@ -191,6 +192,7 @@ interface SettingsViewProps {
   onOpenCalls?: () => void;
   onOpenAdmin?: () => void;
   onOpenChat?: (convId: string) => void;
+  onOpenLegalPage?: (tab: 'terms' | 'privacy' | 'faq') => void;
   onLoggedOut: () => void;
 }
 
@@ -198,7 +200,6 @@ type ActiveSubSheet =
   | null
   | 'profile'
   | 'qr'
-  | 'mood'
   | 'favourites'
   | 'devices'
   | 'account'
@@ -209,8 +210,7 @@ type ActiveSubSheet =
   | 'language'
   | 'storage'
   | 'free-up-storage'
-  | 'invite'
-  | 'help';
+  | 'invite';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser,
@@ -228,12 +228,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenCalls,
   onOpenAdmin,
   onOpenChat,
+  onOpenLegalPage,
   onLoggedOut,
 }) => {
   const appLang = useAppLanguage();
   const [activeSheet, setActiveSheet] = useState<ActiveSubSheet>(() =>
     initialOpenStorage ? 'free-up-storage' : initialOpenAppearance ? 'appearance' : null,
   );
+  const [legalPageTab, setLegalPageTab] = useState<'terms' | 'privacy' | 'faq' | null>(null);
   const [savingLang, setSavingLang] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [showSearchBar, setShowSearchBar] = useState(false);
@@ -241,7 +243,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [displayName, setDisplayName] = useState(currentUser.displayName);
   const [username, setUsername] = useState(currentUser.username);
   const [bio, setBio] = useState(currentUser.bio || '');
-  const [moodNote, setMoodNote] = useState(currentUser.moodNote || '');
   const [privacy, setPrivacy] = useState<PrivacySettings>(currentUser.privacy || DEFAULT_PRIVACY);
 
   const [blockedUsers, setBlockedUsers] = useState<BlockedUser[]>([]);
@@ -356,7 +357,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [helpTab, setHelpTab] = useState<'terms' | 'privacy' | 'faq'>('terms');
 
   const inviteUrl = useMemo(() => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -381,7 +381,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setDisplayName(currentUser.displayName);
     setUsername(currentUser.username);
     setBio(currentUser.bio || '');
-    setMoodNote(currentUser.moodNote || '');
     setPrivacy({ ...DEFAULT_PRIVACY, ...(currentUser.privacy || {}) });
     setRecoveryEmailInput(currentUser.recoveryEmail || '');
     setChatAppearance(currentUser.chatAppearance || loadChatAppearance(currentUser.uid));
@@ -546,7 +545,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         displayName: displayName.trim().slice(0, 48),
         username: cleanUser,
         bio: bio.trim().slice(0, 240),
-        moodNote: moodNote.trim().slice(0, 80),
         profileLinks: cleanLink ? [cleanLink] : [],
         privacy,
       });
@@ -556,18 +554,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       flash('Profile & privacy updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update profile.');
-    }
-  };
-
-  const handleSaveMood = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const updated = await updateMyProfile({ moodNote: moodNote.trim().slice(0, 80) });
-      onProfileUpdated(updated);
-      setActiveSheet(null);
-      flash('Thought bubble note updated.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save note.');
     }
   };
 
@@ -932,15 +918,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
-        {/* Centered Profile Header + Thought-Bubble Note (matching IMG_6992) */}
+        {/* Centered Profile Header */}
         <div className="flex flex-col items-center text-center pt-1 pb-2 space-y-2">
-          <button
-            type="button"
-            onClick={() => setActiveSheet('mood')}
-            className="px-4 py-1.5 rounded-full bg-white dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-300 hover:border-[#87CEEB] transition-colors"
-          >
-            {currentUser.moodNote || "Right now I'm..."}
-          </button>
 
           <div className="relative inline-block">
             <label className="relative cursor-pointer group block">
@@ -1230,7 +1209,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveSheet('help')}
+            onClick={() => {
+              if (onOpenLegalPage) onOpenLegalPage('terms');
+              else setLegalPageTab('terms');
+            }}
             className="w-full px-4 py-3.5 rounded-2xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-[#1C2A33] text-left"
           >
             <div className="flex items-center gap-3.5 text-[#102A43] dark:text-white">
@@ -1282,27 +1264,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <h2 className="font-display font-bold text-base text-[#102A43] dark:text-white">
                 {activeSheet === 'qr'
                   ? 'Profile sharing'
-                  : activeSheet === 'mood'
-                    ? 'Thought Bubble Note'
-                    : activeSheet === 'devices'
-                      ? 'Linked devices'
-                      : activeSheet === 'stickers'
-                        ? 'Sticker Studio'
-                        : activeSheet === 'appearance'
-                          ? tr(appLang, 'appearance')
-                          : activeSheet === 'language'
-                            ? tr(appLang, 'language')
-                            : activeSheet === 'storage'
-                              ? tr(appLang, 'storageData')
-                              : activeSheet === 'free-up-storage'
-                                ? 'Free up storage'
-                                : activeSheet === 'profile'
-                                  ? tr(appLang, 'profile')
-                                  : activeSheet === 'invite'
-                                    ? 'Invite Friends'
-                                    : activeSheet === 'help'
-                                      ? 'Terms & Privacy'
-                                      : activeSheet.charAt(0).toUpperCase() + activeSheet.slice(1)}
+                  : activeSheet === 'devices'
+                    ? 'Linked devices'
+                    : activeSheet === 'stickers'
+                      ? 'Sticker Studio'
+                      : activeSheet === 'appearance'
+                        ? tr(appLang, 'appearance')
+                        : activeSheet === 'language'
+                          ? tr(appLang, 'language')
+                          : activeSheet === 'storage'
+                            ? tr(appLang, 'storageData')
+                            : activeSheet === 'free-up-storage'
+                              ? 'Free up storage'
+                              : activeSheet === 'profile'
+                                ? tr(appLang, 'profile')
+                                : activeSheet === 'invite'
+                                  ? 'Invite Friends'
+                                  : activeSheet.charAt(0).toUpperCase() + activeSheet.slice(1)}
               </h2>
               <button
                 type="button"
@@ -1313,35 +1291,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-
-            {activeSheet === 'mood' && (
-              <form onSubmit={handleSaveMood} className="space-y-4">
-                <input
-                  type="text"
-                  autoFocus
-                  maxLength={80}
-                  value={moodNote}
-                  onChange={(e) => setMoodNote(e.target.value)}
-                  placeholder="Right now I'm..."
-                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F4F6F8] dark:bg-[#0B1929] text-sm"
-                />
-                <div className="flex flex-wrap gap-2">
-                  {['Working ⚡', 'Available 💬', 'At the gym 💪', 'Busy 🔕', 'Creating stickers ✨'].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setMoodNote(preset)}
-                      className="px-3 py-1 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] text-xs font-medium text-[#0284C7] dark:text-[#87CEEB]"
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-                <button type="submit" className="w-full min-h-[44px] rounded-xl bg-[#0284C7] text-white text-xs font-semibold">
-                  Save Note
-                </button>
-              </form>
-            )}
 
             {activeSheet === 'qr' && (
               <div className="space-y-5 py-1">
@@ -3536,132 +3485,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            {activeSheet === 'help' && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="p-2.5 rounded-xl bg-[#EAF7FC] dark:bg-[#0B1929] border border-[#87CEEB]/30 flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
-                    <span className="font-semibold text-[#102A43] dark:text-white">Private Messaging</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-[#EAF7FC] dark:bg-[#0B1929] border border-[#87CEEB]/30 flex items-center gap-2">
-                    <Lock className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
-                    <span className="font-semibold text-[#102A43] dark:text-white">Safe Community</span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 p-1 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => setHelpTab('terms')}
-                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
-                      helpTab === 'terms'
-                        ? 'bg-white dark:bg-[#1C2A33] text-[#102A43] dark:text-white shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    Terms of Use
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHelpTab('privacy')}
-                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
-                      helpTab === 'privacy'
-                        ? 'bg-white dark:bg-[#1C2A33] text-[#102A43] dark:text-white shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    Privacy Policy
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHelpTab('faq')}
-                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
-                      helpTab === 'faq'
-                        ? 'bg-white dark:bg-[#1C2A33] text-[#102A43] dark:text-white shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    FAQ
-                  </button>
-                </div>
-
-                <div className="space-y-2.5 max-h-[48vh] overflow-y-auto pr-1">
-                  {helpTab === 'faq' ? (
-                    <>
-                      {(siteConfig?.faqItems && siteConfig.faqItems.length > 0
-                        ? siteConfig.faqItems
-                        : [
-                            {
-                              id: 'faq_1',
-                              question: 'How do I add a friend?',
-                              answer: 'Tap the Start Chat button on the Chats tab and select Add Contact, then enter their 10-digit Private Number.',
-                            },
-                            {
-                              id: 'faq_2',
-                              question: 'How do I send photos or videos?',
-                              answer: 'Tap the camera button next to the message box to take a photo or record a video immediately, or tap + to pick from your gallery.',
-                            },
-                          ]
-                      ).map((item) => (
-                        <div
-                          key={item.id}
-                          className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800 space-y-1"
-                        >
-                          <div className="text-xs font-bold text-[#102A43] dark:text-white">{item.question}</div>
-                          <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
-                            {item.answer}
-                          </div>
-                        </div>
-                      ))}
-                      {(siteConfig?.customFeatures || [])
-                        .filter((f) => f.enabled && f.placement === 'faq')
-                        .map((feat) => {
-                          const safeUrl = feat.ctaUrl && /^(https?:\/\/|\/)/i.test(feat.ctaUrl.trim()) ? feat.ctaUrl.trim() : '';
-                          return (
-                            <div
-                              key={feat.id}
-                              className="p-3.5 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] border border-[#87CEEB]/30 space-y-1"
-                            >
-                              <div className="text-xs font-bold text-[#102A43] dark:text-white">{feat.title}</div>
-                              {feat.description && (
-                                <div className="text-xs text-slate-600 dark:text-slate-300">{feat.description}</div>
-                              )}
-                              {safeUrl && (
-                                <a
-                                  href={safeUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB] hover:underline"
-                                >
-                                  <span>{feat.ctaLabel || 'Learn more'}</span>
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                            </div>
-                          );
-                        })}
-                    </>
-                  ) : (
-                    (helpTab === 'terms'
-                      ? siteConfig?.termsText || 'Welcome to MEET YOU. Be respectful and enjoy staying connected.'
-                      : siteConfig?.privacyText || 'MEET YOU respects your privacy and keeps your profile controls in your hands.'
-                    )
-                      .split(/\n{2,}/)
-                      .filter(Boolean)
-                      .map((para, idx) => (
-                        <div
-                          key={idx}
-                          className="p-3 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap"
-                        >
-                          {para}
-                        </div>
-                      ))
-                  )}
-                </div>
-              </div>
-            )}
           </div>
         </div>
+      )}
+
+      {legalPageTab && siteConfig && (
+        <LegalPage
+          initialTab={legalPageTab}
+          siteConfig={siteConfig}
+          onBack={() => setLegalPageTab(null)}
+        />
       )}
 
       {showStickerCreator && (

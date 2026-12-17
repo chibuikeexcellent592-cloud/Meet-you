@@ -143,3 +143,24 @@ export function resolveAudioExtFromMime(mimeType: string): string {
   if (lower.includes('wav')) return 'wav';
   return 'webm';
 }
+
+export function getSupportedVideoRecorderMime(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  const candidates = [
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=h264,opus',
+    'video/webm',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
+  ];
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch {
+      // continue probing
+    }
+  }
+  return '';
+}

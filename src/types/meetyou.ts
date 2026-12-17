@@ -97,7 +97,11 @@ export interface ContactItem {
   photoURL?: string;
   verified?: boolean;
   nickname?: string;
+  firstName?: string;
+  lastName?: string;
+  notes?: string;
   createdAt?: number | null;
+  updatedAt?: number | null;
 }
 
 export interface BlockedUser {
@@ -273,6 +277,9 @@ export interface ChatMessage {
   sharedContact?: SharedContactPayload;
   poll?: MessagePoll;
   eventPayload?: EventPayload;
+  title?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
   reactions?: Record<string, string>;
   pinned?: boolean;
   silent?: boolean;
@@ -287,6 +294,10 @@ export interface ChatMessage {
   topicTitle?: string;
   expiresAt?: number | null;
   deliveryStatus: 'sent' | 'delivered' | 'read';
+  pendingStatus?: 'sending' | 'queued' | 'uploading';
+  uploadProgress?: number;
+  senderNumber?: string;
+  senderVerified?: boolean;
   createdAt?: number | null;
   updatedAt?: number | null;
   decryptedText?: string;
@@ -314,11 +325,43 @@ export interface ScheduledMessageItem {
 
 export interface OfficialBroadcastDrop {
   id: string;
+  title?: string;
   text?: string;
   mediaUrl?: string;
   mediaType?: 'image' | 'video';
+  ctaLabel?: string;
+  ctaUrl?: string;
   createdAt: number;
   deleted?: boolean;
+}
+
+export interface SavedLogoItem {
+  id: string;
+  label: string;
+  logoUrl: string;
+  accentColor?: string;
+  primarySkyColor?: string;
+  createdAt: number;
+}
+
+export interface GroupCallParticipant {
+  uid: string;
+  displayName: string;
+  photoURL?: string;
+  muted?: boolean;
+  cameraOff?: boolean;
+}
+
+export interface GroupCallRoom {
+  callId: string;
+  convId: string;
+  groupTitle: string;
+  groupPhoto?: string;
+  callType: 'voice' | 'video';
+  hostUid: string;
+  hostName: string;
+  participants: GroupCallParticipant[];
+  startedAt: number;
 }
 
 export interface ScheduledCallItem {
@@ -522,9 +565,18 @@ export interface SiteConfig {
   privacyText: string;
   faqItems?: FaqItem[];
   customFeatures?: CustomSiteFeature[];
+  officialDisplayName?: string;
+  officialSubtitle?: string;
+  officialAvatarUrl?: string;
+  officialBio?: string;
+  officialNoticeText?: string;
+  officialLearnMoreText?: string;
+  officialLearnMoreUrl?: string;
   officialBannerLink?: string;
   officialWelcomeTitle?: string;
   officialWelcomeBody?: string;
+  chatViewDefaults?: Partial<ChatAppearanceConfig>;
+  savedLogos?: SavedLogoItem[];
   footerText: string;
   customBannerText: string;
   maintenanceMode: boolean;
