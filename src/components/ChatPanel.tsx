@@ -327,14 +327,17 @@ const VoiceNotePlayer: React.FC<{
   const [playbackRate, setPlaybackRate] = useState<1 | 1.5 | 2>(1);
 
   const toggle = () => {
-    if (!audioRef.current) return;
+    const audio = audioRef.current;
+    if (!audio) return;
     if (playing) {
-      audioRef.current.pause();
+      audio.pause();
       setPlaying(false);
     } else {
-      audioRef.current.playbackRate = playbackRate;
-      void audioRef.current.play().catch(() => setPlaying(false));
-      setPlaying(true);
+      audio.playbackRate = playbackRate;
+      void audio
+        .play()
+        .then(() => setPlaying(true))
+        .catch(() => setPlaying(false));
     }
   };
 
@@ -350,22 +353,23 @@ const VoiceNotePlayer: React.FC<{
   const activeBars = Math.round((progress / 100) * WAVEFORM_BARS.length);
 
   return (
-    <div className="flex items-center gap-2.5 min-w-[235px] sm:min-w-[270px] py-0.5">
+    <div className="flex items-center gap-2.5 w-full min-w-[180px] sm:min-w-[260px] max-w-full py-0.5">
       <audio
         ref={audioRef}
         src={url}
         playsInline
         preload="metadata"
         onLoadedMetadata={() => {
-          if (audioRef.current && Number.isFinite(audioRef.current.duration)) {
+          if (audioRef.current && Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0) {
             setTotalSec(audioRef.current.duration);
           }
         }}
         onTimeUpdate={() => {
           if (!audioRef.current) return;
-          const dur = audioRef.current.duration || totalSec || 1;
+          const rawDur = audioRef.current.duration;
+          const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : totalSec || 1;
           setCurrentSec(audioRef.current.currentTime);
-          setProgress((audioRef.current.currentTime / dur) * 100);
+          setProgress(Math.min(100, (audioRef.current.currentTime / dur) * 100));
         }}
         onEnded={() => {
           setPlaying(false);
@@ -394,7 +398,8 @@ const VoiceNotePlayer: React.FC<{
             if (!audioRef.current) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            const dur = audioRef.current.duration || totalSec || 1;
+            const rawDur = audioRef.current.duration;
+            const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : totalSec || 1;
             audioRef.current.currentTime = pct * dur;
             setProgress(pct * 100);
           }}
@@ -874,7 +879,32 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       void loadConversation();
     });
 
+    const syncInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void fetchMessagesApi(convId)
+        .then((latest) => {
+          setRawMessages((prev) => {
+            const pendingOptimistic = prev.filter((m) => m.id.startsWith('tmp_'));
+            if (pendingOptimistic.length === 0 && latest.length === prev.length) {
+              const prevLast = prev[prev.length - 1];
+              const nextLast = latest[latest.length - 1];
+              if (
+                prevLast?.id === nextLast?.id &&
+                prevLast?.deliveryStatus === nextLast?.deliveryStatus &&
+                prevLast?.updatedAt === nextLast?.updatedAt
+              ) {
+                return prev;
+              }
+            }
+            const realIds = new Set(latest.map((m) => m.id));
+            return [...latest, ...pendingOptimistic.filter((m) => !realIds.has(m.id))];
+          });
+        })
+        .catch(() => {});
+    }, 2500);
+
     return () => {
+      clearInterval(syncInterval);
       unsubMsg();
       unsubSync();
       unsubReceipt();
@@ -885,7 +915,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     };
   }, [convId, currentUser.uid, peerProfile?.uid]);
 
-  // Decrypt E2EE messages
+  // Decrypt legacy E2EE messages silently only when needed and no plaintext exists
   useEffect(() => {
     let cancelled = false;
     const decryptAll = async () => {
@@ -893,7 +923,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         const { privateKey } = await ensureIdentityKeypair(currentUser.uid);
         const next: Record<string, string> = {};
         for (const m of rawMessages) {
-          if (m.e2ee && m.ciphertext && m.iv && !m.deletedForAll) {
+          if (m.e2ee && m.ciphertext && m.iv && !m.text && !m.deletedForAll) {
             const peerPub =
               m.senderId === currentUser.uid
                 ? peerProfile?.e2eePublicKey
@@ -902,7 +932,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               try {
                 next[m.id] = await decryptE2EEText(m.ciphertext, m.iv, privateKey, peerPub, convId);
               } catch {
-                next[m.id] = '[Encrypted on another device key]';
+                // Skip showing broken placeholder text if old device key is unavailable
               }
             }
           }
@@ -987,6 +1017,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   const getDisplayText = (m: ChatMessage): string => {
     if (m.deletedForAll) return 'This message was deleted';
+    if (m.text && m.text.trim()) return m.text;
     if (m.e2ee && decryptedMap[m.id]) return decryptedMap[m.id];
     return m.text || '';
   };
@@ -1137,9 +1168,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     notifyTyping(false);
 
     const optimisticId = `tmp_${safeRandomUUID()}`;
-    const shouldEncrypt = Boolean(
-      isDirect && !isSelfChat && peerProfile?.e2eePublicKey && currentUser.e2eePublicKey,
-    );
     const replySnapshot = replyingTo
       ? getDisplayText(replyingTo).slice(0, 120) || `[${replyingTo.type}]`
       : undefined;
@@ -1149,8 +1177,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       senderId: currentUser.uid,
       senderName: currentUser.displayName,
       type: 'text',
-      text: shouldEncrypt ? undefined : trimmed,
-      e2ee: shouldEncrypt || undefined,
+      text: trimmed,
+      e2ee: false,
       replyToId: replyingTo?.id,
       replyPreview: replySnapshot,
       silent: sendSilently || undefined,
@@ -1160,16 +1188,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       createdAt: Date.now(),
     };
 
-    if (shouldEncrypt) {
-      setDecryptedMap((prev) => ({ ...prev, [optimisticId]: trimmed }));
-    }
     setRawMessages((prev) => [...prev, optimisticMsg]);
     setReplyingTo(null);
     setSendSilently(false);
 
     try {
-      let payload: Partial<ChatMessage> & { type: 'text' } = {
+      const payload: Partial<ChatMessage> & { type: 'text' } = {
         type: 'text',
+        text: trimmed,
+        e2ee: false,
         silent: optimisticMsg.silent,
         topicId: optimisticMsg.topicId,
         topicTitle: optimisticMsg.topicTitle,
@@ -1177,28 +1204,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         replyPreview: optimisticMsg.replyPreview,
       };
 
-      if (shouldEncrypt && peerProfile?.e2eePublicKey) {
-        const { privateKey } = await ensureIdentityKeypair(currentUser.uid);
-        const { ciphertext, iv } = await encryptE2EEText(trimmed, privateKey, peerProfile.e2eePublicKey, convId);
-        payload = {
-          ...payload,
-          e2ee: true,
-          ciphertext,
-          iv,
-          senderPubKey: currentUser.e2eePublicKey,
-        };
-      } else {
-        payload.text = trimmed;
-      }
-
       const sent = await sendMessageApi(convId, payload);
-      if (shouldEncrypt) {
-        setDecryptedMap((prev) => {
-          const next = { ...prev, [sent.id]: trimmed };
-          delete next[optimisticId];
-          return next;
-        });
-      }
       setRawMessages((prev) => {
         const hasReal = prev.some((m) => m.id === sent.id);
         if (hasReal) return prev.filter((m) => m.id !== optimisticId);
@@ -1776,8 +1782,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         : 'text-sm';
 
   return (
-    <div className="flex-1 flex h-full bg-[#F4F6F8] dark:bg-[#0B141A] relative overflow-hidden">
-      <div className="flex-1 flex flex-col min-w-0 h-full">
+    <div className="flex-1 w-full max-w-full min-w-0 flex h-full bg-[#F4F6F8] dark:bg-[#0B141A] relative overflow-hidden">
+      <div className="flex-1 w-full max-w-full flex flex-col min-w-0 h-full overflow-hidden">
         {/* Header OR Multi-Select Action Bar */}
         {selectedMsgIds.size > 0 ? (
           <header className="h-16 px-4 bg-[#0284C7] dark:bg-[#16324F] text-white flex items-center justify-between gap-3 shrink-0">
@@ -2358,6 +2364,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           loop
                           muted
                           playsInline
+                          onTimeUpdate={(e) => {
+                            if (e.currentTarget.currentTime >= 15) {
+                              e.currentTarget.currentTime = 0;
+                            }
+                          }}
                           className="w-36 h-36 object-contain drop-shadow-sm select-none cursor-pointer rounded-xl"
                           onClick={() => openHoldOverlay(m)}
                         />
@@ -2562,7 +2573,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           {m.type === 'poll' && m.poll && (() => {
                             const totalVotes = m.poll.options.reduce((sum, o) => sum + o.voterUids.length, 0);
                             return (
-                              <div className="min-w-[230px] space-y-2 py-0.5">
+                              <div className="min-w-[190px] sm:min-w-[230px] max-w-full space-y-2 py-0.5">
                                 <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-80">
                                   <BarChart3 className="w-3.5 h-3.5" />
                                   <span>{m.poll.allowMultiple ? 'Multi-choice poll' : 'Poll'}</span>
@@ -2818,7 +2829,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         )}
 
         {/* Composer Bar & Smart Quick Replies matching IMG_7032 */}
-        <footer className="bg-white/95 dark:bg-[#0B141A]/95 border-t border-slate-200 dark:border-slate-800/80 px-3 py-2.5 space-y-2 shrink-0 relative">
+        <footer className="w-full max-w-full min-w-0 overflow-hidden bg-white/95 dark:bg-[#0B141A]/95 border-t border-slate-200 dark:border-slate-800/80 px-2 sm:px-3 py-2 sm:py-2.5 space-y-2 shrink-0 relative">
           {(() => {
             const lastMsg = visibleMessages[visibleMessages.length - 1];
             const lastText = lastMsg ? getDisplayText(lastMsg) : '';
@@ -2962,7 +2973,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 </div>
               )}
 
-              <form onSubmit={handleSendText} className="flex items-center gap-1.5 sm:gap-2">
+              <form onSubmit={handleSendText} className="w-full min-w-0 flex items-center gap-1 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -2970,19 +2981,20 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     setShowAttachMenu((v) => !v);
                   }}
                   aria-label="Attachments"
-                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                     showAttachMenu
                       ? 'bg-[#0284C7] text-white dark:bg-[#87CEEB] dark:text-[#102A43]'
                       : 'hover:bg-[#F4F6F8] dark:hover:bg-[#1F2C34] text-[#102A43] dark:text-slate-200'
                   }`}
                 >
-                  {showAttachMenu ? <X className="w-5 h-5" /> : <Plus className="w-6 h-6" />}
+                  {showAttachMenu ? <X className="w-5 h-5" /> : <Plus className="w-5 h-5 sm:w-6 sm:h-6" />}
                 </button>
 
-                <div className="flex-1 flex items-center gap-1 rounded-full bg-[#F4F6F8] dark:bg-[#1F2C34] border border-transparent focus-within:border-[#87CEEB] pl-4 pr-1.5 py-1">
+                <div className="flex-1 min-w-0 overflow-hidden flex items-center gap-1 rounded-full bg-[#F4F6F8] dark:bg-[#1F2C34] border border-transparent focus-within:border-[#87CEEB] pl-3 sm:pl-4 pr-1 sm:pr-1.5 py-1">
                   <input
                     ref={composerInputRef}
                     type="text"
+                    size={1}
                     value={textInput}
                     onChange={(e) => {
                       const nextVal = e.target.value;
@@ -3008,7 +3020,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           ? 'Message'
                           : 'Write a message...'
                     }
-                    className="flex-1 min-w-0 py-1.5 bg-transparent text-sm text-[#102A43] dark:text-white focus:outline-none"
+                    className="flex-1 w-full min-w-0 py-1.5 bg-transparent text-sm text-[#102A43] dark:text-white focus:outline-none"
                   />
                   {canShareStickersInConv && (
                     <button
@@ -3049,7 +3061,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     type="button"
                     onClick={() => void openCameraModal()}
                     aria-label="Camera"
-                    className="w-10 h-10 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#1F2C34] text-[#102A43] dark:text-slate-200 flex items-center justify-center shrink-0"
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full hover:bg-[#F4F6F8] dark:hover:bg-[#1F2C34] text-[#102A43] dark:text-slate-200 flex items-center justify-center shrink-0"
                   >
                     <Camera className="w-5 h-5" />
                   </button>
@@ -3059,7 +3071,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <button
                     type="submit"
                     aria-label="Send message"
-                    className="w-10 h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-95 transition-opacity"
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-95 transition-opacity"
                   >
                     <Send className="w-4.5 h-4.5" />
                   </button>
@@ -3068,7 +3080,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     type="button"
                     onClick={() => setShowVoiceRecorder(true)}
                     aria-label="Record voice note"
-                    className="w-10 h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-90"
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-90"
                   >
                     <Mic className="w-5 h-5" />
                   </button>

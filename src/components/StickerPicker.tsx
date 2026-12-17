@@ -227,6 +227,11 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                         loop
                         muted
                         playsInline
+                        onTimeUpdate={(e) => {
+                          if (e.currentTarget.currentTime >= 15) {
+                            e.currentTarget.currentTime = 0;
+                          }
+                        }}
                         className="w-full h-full object-contain rounded-lg pointer-events-none"
                       />
                     ) : (

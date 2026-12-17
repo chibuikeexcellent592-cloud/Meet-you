@@ -121,6 +121,8 @@ interface MediaMeta {
   size: number;
   fileName: string;
   createdAt: number;
+  chunkCount?: number;
+  chunkSize?: number;
 }
 
 interface SessionPayload {
@@ -353,6 +355,7 @@ const ALLOWED_MIME_EXT: Record<string, string> = {
   'image/avif': '.avif',
   'audio/webm': '.webm',
   'audio/ogg': '.ogg',
+  'audio/opus': '.opus',
   'audio/mp4': '.m4a',
   'audio/x-m4a': '.m4a',
   'audio/mpeg': '.mp3',
@@ -360,6 +363,10 @@ const ALLOWED_MIME_EXT: Record<string, string> = {
   'audio/aac': '.aac',
   'audio/wav': '.wav',
   'audio/x-wav': '.wav',
+  'audio/flac': '.flac',
+  'audio/3gpp': '.3gp',
+  'audio/3gpp2': '.3g2',
+  'audio/amr': '.amr',
   'video/mp4': '.mp4',
   'video/x-m4v': '.m4v',
   'video/webm': '.webm',
@@ -400,10 +407,13 @@ const SAFE_EXT_MIME: Record<string, string> = {
   '.mkv': 'video/x-matroska',
   '.avi': 'video/x-msvideo',
   '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
   '.m4a': 'audio/mp4',
   '.mp3': 'audio/mpeg',
   '.aac': 'audio/aac',
   '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+  '.amr': 'audio/amr',
   '.pdf': 'application/pdf',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.doc': 'application/msword',
@@ -1346,7 +1356,10 @@ export class MeetYouStoreDO {
         peerUid,
         peerNumber,
         peerVerified,
-        lastMessageText: conv.lastMessageText || '',
+        lastMessageText:
+          conv.lastMessageText === 'Encrypted message' && lastMsg?.text
+            ? lastMsg.text.slice(0, 90)
+            : conv.lastMessageText || (lastMsg?.text ? lastMsg.text.slice(0, 90) : ''),
         lastMessageSenderId: conv.lastMessageSenderId || '',
         lastMessageStatus: lastMsg ? lastMsg.deliveryStatus : undefined,
         lastMessageAt: conv.lastMessageAt || conv.updatedAt || conv.createdAt || null,
@@ -2198,27 +2211,61 @@ export class MeetYouStoreDO {
         return jsonResponse(req, { ok: true }, 200, { 'Set-Cookie': buildCookieHeader(req, '', true) });
       }
 
-      // --- Public Media Read (DO Storage) ---
+      // --- Public Media Read (DO Storage with chunked + range support) ---
       if ((method === 'GET' || method === 'HEAD') && (rawPath.startsWith('/api/media/') || rawPath.startsWith('/uploads/'))) {
         const fileId = decodeURIComponent(rawPath.split('/').pop() || '');
         if (!fileId || !/^[a-zA-Z0-9_\-]+\.[a-z0-9]+$/.test(fileId)) {
           return jsonResponse(req, { error: 'Invalid media identifier' }, 400);
         }
         const meta = await this.state.storage.get<MediaMeta>(`media_meta:${fileId}`);
-        const bytes = await this.state.storage.get<ArrayBuffer>(`media:${fileId}`);
-        if (!meta || !bytes) {
+        if (!meta) {
           return jsonResponse(req, { error: 'Media not found' }, 404);
         }
-        const total = bytes.byteLength;
+        const total = meta.size;
         const headers: Record<string, string> = {
           'Content-Type': meta.mimeType || 'application/octet-stream',
           'Cache-Control': 'private, max-age=31536000',
           'Accept-Ranges': 'bytes',
+          'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+          'Cross-Origin-Resource-Policy': 'cross-origin',
           ...corsHeaders(req),
         };
         if (url.searchParams.get('download') === '1') {
           headers['Content-Disposition'] = `attachment; filename="${fileId}"`;
         }
+
+        const readByteRange = async (start: number, end: number): Promise<ArrayBuffer | null> => {
+          const wantedLen = end - start + 1;
+          if (!meta.chunkCount || !meta.chunkSize) {
+            const legacy = await this.state.storage.get<ArrayBuffer>(`media:${fileId}`);
+            if (!legacy) return null;
+            return legacy.slice(start, end + 1);
+          }
+          const cSize = meta.chunkSize;
+          const startChunk = Math.floor(start / cSize);
+          const endChunk = Math.floor(end / cSize);
+          const out = new Uint8Array(wantedLen);
+          let writeOffset = 0;
+          const chunkKeys: number[] = [];
+          for (let i = startChunk; i <= endChunk; i++) chunkKeys.push(i);
+          const parts = await Promise.all(
+            chunkKeys.map((idx) => this.state.storage.get<ArrayBuffer>(`media:${fileId}:chunk:${idx}`)),
+          );
+          for (let idx = 0; idx < chunkKeys.length; idx++) {
+            const chunkBuf = parts[idx];
+            if (!chunkBuf) return null;
+            const chunkIndex = chunkKeys[idx];
+            const chunkStartGlobal = chunkIndex * cSize;
+            const sliceFrom = Math.max(0, start - chunkStartGlobal);
+            const sliceTo = Math.min(chunkBuf.byteLength, end - chunkStartGlobal + 1);
+            if (sliceTo > sliceFrom) {
+              out.set(new Uint8Array(chunkBuf, sliceFrom, sliceTo - sliceFrom), writeOffset);
+              writeOffset += sliceTo - sliceFrom;
+            }
+          }
+          return out.buffer.slice(0, writeOffset);
+        };
+
         const range = req.headers.get('range');
         if (range) {
           const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
@@ -2236,8 +2283,20 @@ export class MeetYouStoreDO {
             return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}`, ...corsHeaders(req) } });
           }
           end = Math.min(total - 1, Math.max(start, end));
-          const slice = bytes.slice(start, end + 1);
-          return new Response(method === 'HEAD' ? null : slice, {
+          const len = end - start + 1;
+          if (method === 'HEAD') {
+            return new Response(null, {
+              status: 206,
+              headers: {
+                ...headers,
+                'Content-Range': `bytes ${start}-${end}/${total}`,
+                'Content-Length': String(len),
+              },
+            });
+          }
+          const slice = await readByteRange(start, end);
+          if (!slice) return jsonResponse(req, { error: 'Media not found' }, 404);
+          return new Response(slice, {
             status: 206,
             headers: {
               ...headers,
@@ -2246,9 +2305,18 @@ export class MeetYouStoreDO {
             },
           });
         }
-        return new Response(method === 'HEAD' ? null : bytes, {
+
+        if (method === 'HEAD') {
+          return new Response(null, {
+            status: 200,
+            headers: { ...headers, 'Content-Length': String(total) },
+          });
+        }
+        const fullBytes = total > 0 ? await readByteRange(0, total - 1) : new ArrayBuffer(0);
+        if (!fullBytes) return jsonResponse(req, { error: 'Media not found' }, 404);
+        return new Response(fullBytes, {
           status: 200,
-          headers: { ...headers, 'Content-Length': String(total) },
+          headers: { ...headers, 'Content-Length': String(fullBytes.byteLength) },
         });
       }
 
@@ -2605,23 +2673,34 @@ export class MeetYouStoreDO {
           return jsonResponse(req, { error: `Unsupported file type: ${cleanMime || origExt || 'unknown'}` }, 400);
         }
         const buf = await fileObj.arrayBuffer();
-        const maxBytes = Math.min(25 * 1024 * 1024, (this.siteConfig.maxUploadMb || 100) * 1024 * 1024);
+        const maxBytes = Math.min(45 * 1024 * 1024, (this.siteConfig.maxUploadMb || 100) * 1024 * 1024);
         if (buf.byteLength > maxBytes) {
           return jsonResponse(req, { error: 'File exceeds upload size limit.' }, 400);
         }
         const fileId = `${crypto.randomUUID()}${ext}`;
         const mimeType = cleanMime || SAFE_EXT_MIME[ext] || 'application/octet-stream';
+        const chunkSize = 128 * 1024;
+        const chunkCount = Math.max(1, Math.ceil(buf.byteLength / chunkSize));
         const meta: MediaMeta = {
           fileId,
           mimeType,
           size: buf.byteLength,
           fileName: origName,
           createdAt: Date.now(),
+          chunkCount,
+          chunkSize,
         };
-        await Promise.all([
-          this.state.storage.put(`media_meta:${fileId}`, meta),
-          this.state.storage.put(`media:${fileId}`, buf),
-        ]);
+        await this.state.storage.put(`media_meta:${fileId}`, meta);
+        for (let batchStart = 0; batchStart < chunkCount; batchStart += 12) {
+          const ops: Array<Promise<void>> = [];
+          const batchEnd = Math.min(chunkCount, batchStart + 12);
+          for (let i = batchStart; i < batchEnd; i++) {
+            const start = i * chunkSize;
+            const end = Math.min(buf.byteLength, start + chunkSize);
+            ops.push(this.state.storage.put(`media:${fileId}:chunk:${i}`, buf.slice(start, end)));
+          }
+          await Promise.all(ops);
+        }
         return jsonResponse(req, {
           mediaUrl: `/api/media/${fileId}`,
           fileName: origName,
@@ -3670,31 +3749,29 @@ export class MeetYouStoreDO {
           msgs.push(msg);
           await this.saveMessages(conv.id, msgs);
 
-          const preview = msg.e2ee
-            ? 'Encrypted message'
-            : msg.viewOnce
-              ? msg.type === 'video'
-                ? 'View-once video'
-                : 'View-once photo'
-              : msg.type === 'sticker'
-                ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
-                : msg.type === 'image'
-                  ? 'Photo'
-                  : msg.type === 'video'
-                    ? 'Video'
-                    : msg.type === 'audio'
-                      ? 'Voice note'
-                      : msg.type === 'document'
-                        ? msg.mediaName || 'Document'
-                        : msg.type === 'location'
-                          ? 'Location'
-                          : msg.type === 'poll'
-                            ? `Poll: ${msg.poll?.question || 'Vote now'}`
-                            : msg.type === 'event'
-                              ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
-                              : msg.type === 'contact'
-                                ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
-                                : (msg.text || '').slice(0, 90);
+          const preview = msg.viewOnce
+            ? msg.type === 'video'
+              ? 'View-once video'
+              : 'View-once photo'
+            : msg.type === 'sticker'
+              ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
+              : msg.type === 'image'
+                ? 'Photo'
+                : msg.type === 'video'
+                  ? 'Video'
+                  : msg.type === 'audio'
+                    ? 'Voice note'
+                    : msg.type === 'document'
+                      ? msg.mediaName || 'Document'
+                      : msg.type === 'location'
+                        ? 'Location'
+                        : msg.type === 'poll'
+                          ? `Poll: ${msg.poll?.question || 'Vote now'}`
+                          : msg.type === 'event'
+                            ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
+                            : msg.type === 'contact'
+                              ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
+                              : (msg.text || '').slice(0, 90) || 'Message';
 
           conv.lastMessageText = preview;
           conv.lastMessageSenderId = me.uid;
@@ -3942,10 +4019,17 @@ export class MeetYouStoreDO {
           if (!target) return jsonResponse(req, { error: 'Media message not found.' }, 404);
           if (target.mediaUrl && target.mediaUrl.startsWith('/api/media/')) {
             const fileId = target.mediaUrl.replace('/api/media/', '');
-            await Promise.all([
+            const meta = await this.state.storage.get<MediaMeta>(`media_meta:${fileId}`);
+            const deletions: Array<Promise<boolean>> = [
               this.state.storage.delete(`media:${fileId}`),
               this.state.storage.delete(`media_meta:${fileId}`),
-            ]);
+            ];
+            if (meta?.chunkCount) {
+              for (let i = 0; i < meta.chunkCount; i++) {
+                deletions.push(this.state.storage.delete(`media:${fileId}:chunk:${i}`));
+              }
+            }
+            await Promise.all(deletions);
           }
           target.deletedForAll = true;
           target.mediaUrl = undefined;

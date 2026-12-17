@@ -235,6 +235,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [stickers, setStickers] = useState<StickerItem[]>([]);
   const [showStickerCreator, setShowStickerCreator] = useState(false);
   const [uploadingCallVideo, setUploadingCallVideo] = useState(false);
+  const [uploadingCallVideoPct, setUploadingCallVideoPct] = useState(0);
 
   const [copiedNumber, setCopiedNumber] = useState(false);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
@@ -994,19 +995,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="flex items-center gap-2">
               <label className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer">
                 <Upload className="w-3.5 h-3.5" />
-                <span>{uploadingCallVideo ? 'Uploading video...' : 'Upload Call Video'}</span>
+                <span>
+                  {uploadingCallVideo ? `Uploading video ${uploadingCallVideoPct}%...` : 'Upload Call Video'}
+                </span>
                 <input
                   type="file"
-                  accept="video/*"
+                  accept="video/mp4,video/quicktime,video/webm,video/*"
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     e.target.value = '';
                     if (!file) return;
                     setUploadingCallVideo(true);
+                    setUploadingCallVideoPct(0);
                     setError(null);
                     try {
-                      const uploaded = await uploadMediaFile(file, file.name);
+                      const safeName =
+                        file.name && file.name.includes('.') ? file.name : `call-video-${Date.now()}.mp4`;
+                      const uploaded = await uploadMediaFile(file, safeName, setUploadingCallVideoPct);
                       const updated = await updateMyProfile({
                         customCallVideoUrl: uploaded.mediaUrl,
                         useCustomCallVideo: true,

@@ -111,10 +111,11 @@ export function pickSupportedAudioRecordingMime(): { mimeType: string; ext: stri
   const candidates: Array<{ mimeType: string; ext: string }> = [
     { mimeType: 'audio/webm;codecs=opus', ext: 'webm' },
     { mimeType: 'audio/webm', ext: 'webm' },
-    { mimeType: 'audio/ogg;codecs=opus', ext: 'ogg' },
-    { mimeType: 'audio/ogg', ext: 'ogg' },
     { mimeType: 'audio/mp4;codecs=mp4a.40.2', ext: 'm4a' },
     { mimeType: 'audio/mp4', ext: 'm4a' },
+    { mimeType: 'audio/ogg;codecs=opus', ext: 'ogg' },
+    { mimeType: 'audio/ogg', ext: 'ogg' },
+    { mimeType: 'audio/3gpp', ext: '3gp' },
     { mimeType: 'audio/aac', ext: 'aac' },
   ];
   for (const item of candidates) {
@@ -131,10 +132,14 @@ export function pickSupportedAudioRecordingMime(): { mimeType: string; ext: stri
 
 export function resolveAudioExtFromMime(mimeType: string): string {
   const lower = (mimeType || '').toLowerCase();
-  if (lower.includes('ogg')) return 'ogg';
+  if (lower.includes('ogg') || lower.includes('opus')) return 'ogg';
   if (lower.includes('mp4') || lower.includes('m4a')) return 'm4a';
+  if (lower.includes('3gpp2')) return '3g2';
+  if (lower.includes('3gp')) return '3gp';
+  if (lower.includes('amr')) return 'amr';
   if (lower.includes('aac')) return 'aac';
   if (lower.includes('mpeg') || lower.includes('mp3')) return 'mp3';
+  if (lower.includes('flac')) return 'flac';
   if (lower.includes('wav')) return 'wav';
   return 'webm';
 }

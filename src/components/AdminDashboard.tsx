@@ -246,6 +246,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     clearPassword: false,
   });
   const [uploadingTargetCallVideo, setUploadingTargetCallVideo] = useState(false);
+  const [uploadingTargetCallVideoPct, setUploadingTargetCallVideoPct] = useState(0);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const targetCallVideoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -3862,15 +3863,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <input
                     ref={targetCallVideoInputRef}
                     type="file"
-                    accept="video/*"
+                    accept="video/mp4,video/quicktime,video/webm,video/*"
                     className="hidden"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
                       e.target.value = '';
                       if (!file) return;
                       setUploadingTargetCallVideo(true);
+                      setUploadingTargetCallVideoPct(0);
+                      setError(null);
                       try {
-                        const uploaded = await uploadMediaFile(file, file.name);
+                        const safeName =
+                          file.name && file.name.includes('.') ? file.name : `call-video-${Date.now()}.mp4`;
+                        const uploaded = await uploadMediaFile(file, safeName, setUploadingTargetCallVideoPct);
                         setEditForm((f) => ({
                           ...f,
                           customCallVideoUrl: uploaded.mediaUrl,
@@ -3890,7 +3895,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onClick={() => targetCallVideoInputRef.current?.click()}
                     className="min-h-[32px] px-3 py-1 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold"
                   >
-                    {uploadingTargetCallVideo ? 'Uploading...' : 'Upload Video'}
+                    {uploadingTargetCallVideo ? `Uploading ${uploadingTargetCallVideoPct}%...` : 'Upload Video'}
                   </button>
                 </div>
                 <input

@@ -416,7 +416,7 @@ function MeetYouApp() {
         const msg = data.message as { senderName?: string; text?: string } | undefined;
         void showNativeNotification(
           msg?.senderName || 'New Message',
-          msg?.text || 'Sent you an encrypted message',
+          msg?.text || 'Sent you a message',
           `msg-${convId}`,
         );
       }
@@ -496,7 +496,16 @@ function MeetYouApp() {
       setLiveBanner({ title: ann.title, body: ann.body });
     });
 
+    const fallbackPoll = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!wsClient.connected) {
+        void wsClient.connect();
+        scheduleWorkspaceRefresh();
+      }
+    }, 4000);
+
     return () => {
+      clearInterval(fallbackPoll);
       if (refreshTimerRef.current) {
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
@@ -1666,19 +1675,6 @@ function MeetYouApp() {
                             </div>
                           </div>
 
-                          <div
-                            className="flex items-center gap-1 shrink-0"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              title="More actions"
-                              onClick={() => setActionSheetChat(c)}
-                              className="p-1.5 rounded-lg opacity-70 group-hover:opacity-100 hover:bg-slate-200/70 dark:hover:bg-[#0B1929] text-slate-500"
-                            >
-                              <MoreHorizontal className="w-4 h-4" />
-                            </button>
-                          </div>
                         </div>
                       </div>
                     );

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Film, ImagePlus, Loader2, Palette, Sparkles, Sticker as StickerIcon, Video, X } from 'lucide-react';
 import { createStickerApi } from '../lib/apiClient';
-import { uploadMediaFile } from '../lib/media';
+import { trimVideoStickerTo15Seconds, uploadMediaFile } from '../lib/media';
 import type { StickerItem } from '../types/meetyou';
 
 interface StickerCreatorModalProps {
@@ -50,6 +50,7 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
   // Video sticker controls
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
+  const [preparingVideo, setPreparingVideo] = useState(false);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -200,19 +201,21 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
     img.src = url;
   };
 
-  const handleSelectVideo = (file: File) => {
+  const handleSelectVideo = async (file: File) => {
     setError(null);
-    if (file.size > 20 * 1024 * 1024) {
-      setError('Please pick a short video clip under 20 MB for video stickers.');
-      return;
-    }
-    if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
-    const url = URL.createObjectURL(file);
-    setVideoFile(file);
-    setVideoPreviewUrl(url);
     const baseName = file.name.replace(/\.[^.]+$/, '');
     if (!name.trim()) setName(baseName.slice(0, 24));
     setPackName('Video Stickers');
+    setPreparingVideo(true);
+    try {
+      const processed = await trimVideoStickerTo15Seconds(file);
+      if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+      const url = URL.createObjectURL(processed);
+      setVideoFile(processed);
+      setVideoPreviewUrl(url);
+    } finally {
+      setPreparingVideo(false);
+    }
   };
 
   const handleSaveSticker = async (e: React.FormEvent) => {
@@ -225,8 +228,10 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
       setSaving(true);
       setError(null);
       try {
-        const cleanTitle = (name.trim() || videoFile.name.replace(/\.[^.]+$/, '') || 'Video Sticker').slice(0, 32);
-        const uploaded = await uploadMediaFile(videoFile, videoFile.name);
+        const readyClip = await trimVideoStickerTo15Seconds(videoFile);
+        const cleanTitle = (name.trim() || readyClip.name.replace(/\.[^.]+$/, '') || 'Video Sticker').slice(0, 32);
+        const uploadName = readyClip.name.includes('.') ? readyClip.name : `sticker-${Date.now()}.mp4`;
+        const uploaded = await uploadMediaFile(readyClip, uploadName);
         const created = await createStickerApi({
           name: cleanTitle,
           packName: packName.trim() || 'Video Stickers',
@@ -363,19 +368,29 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
               }}
             >
               {mode === 'video' ? (
-                videoPreviewUrl ? (
+                preparingVideo ? (
+                  <div className="flex flex-col items-center gap-2 text-[#0284C7] dark:text-[#87CEEB] text-xs text-center px-3">
+                    <Loader2 className="w-7 h-7 animate-spin" />
+                    <span>Preparing 15s sticker clip...</span>
+                  </div>
+                ) : videoPreviewUrl ? (
                   <video
                     src={videoPreviewUrl}
                     autoPlay
                     loop
                     muted
                     playsInline
+                    onTimeUpdate={(e) => {
+                      if (e.currentTarget.currentTime >= 15) {
+                        e.currentTarget.currentTime = 0;
+                      }
+                    }}
                     className="w-44 h-44 object-cover rounded-2xl"
                   />
                 ) : (
                   <div className="flex flex-col items-center gap-2 text-slate-400 text-xs text-center px-3">
                     <Video className="w-8 h-8" />
-                    <span>Pick a video clip to turn into a sticker</span>
+                    <span>Pick any video clip (auto-cut to 15s)</span>
                   </div>
                 )
               ) : (
@@ -415,16 +430,18 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) handleSelectVideo(f);
+                    e.target.value = '';
+                    if (f) void handleSelectVideo(f);
                   }}
                 />
                 <button
                   type="button"
+                  disabled={preparingVideo}
                   onClick={() => videoInputRef.current?.click()}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center justify-center gap-1.5"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60"
                 >
                   <Film className="w-4 h-4" />
-                  <span>{videoFile ? 'Change Video Clip' : 'Choose Video Clip'}</span>
+                  <span>{preparingVideo ? 'Clipping to 15s...' : videoFile ? 'Change Video Clip' : 'Choose Video Clip'}</span>
                 </button>
               </>
             )}
@@ -598,11 +615,11 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
               </button>
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || preparingVideo}
                 className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-60"
               >
-                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <StickerIcon className="w-4 h-4" />}
-                <span>{saving ? 'Saving Sticker...' : 'Save & Use Sticker'}</span>
+                {saving || preparingVideo ? <Loader2 className="w-4 h-4 animate-spin" /> : <StickerIcon className="w-4 h-4" />}
+                <span>{preparingVideo ? 'Clipping video...' : saving ? 'Saving Sticker...' : 'Save & Use Sticker'}</span>
               </button>
             </div>
           </div>

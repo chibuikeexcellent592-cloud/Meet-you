@@ -264,6 +264,7 @@ const ALLOWED_MIME_EXT: Record<string, string> = {
   'image/avif': '.avif',
   'audio/webm': '.webm',
   'audio/ogg': '.ogg',
+  'audio/opus': '.opus',
   'audio/mp4': '.m4a',
   'audio/x-m4a': '.m4a',
   'audio/mpeg': '.mp3',
@@ -271,6 +272,10 @@ const ALLOWED_MIME_EXT: Record<string, string> = {
   'audio/aac': '.aac',
   'audio/wav': '.wav',
   'audio/x-wav': '.wav',
+  'audio/flac': '.flac',
+  'audio/3gpp': '.3gp',
+  'audio/3gpp2': '.3g2',
+  'audio/amr': '.amr',
   'video/mp4': '.mp4',
   'video/x-m4v': '.m4v',
   'video/webm': '.webm',
@@ -311,10 +316,13 @@ const SAFE_EXT_MIME: Record<string, string> = {
   '.mkv': 'video/x-matroska',
   '.avi': 'video/x-msvideo',
   '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
   '.m4a': 'audio/mp4',
   '.mp3': 'audio/mpeg',
   '.aac': 'audio/aac',
   '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+  '.amr': 'audio/amr',
   '.pdf': 'application/pdf',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.doc': 'application/msword',
@@ -521,7 +529,10 @@ function buildUserChatPointers(uid: string): UserChatPointer[] {
       peerUid,
       peerNumber,
       peerVerified,
-      lastMessageText: conv.lastMessageText || '',
+      lastMessageText:
+        conv.lastMessageText === 'Encrypted message' && lastMsg?.text
+          ? lastMsg.text.slice(0, 90)
+          : conv.lastMessageText || (lastMsg?.text ? lastMsg.text.slice(0, 90) : ''),
       lastMessageSenderId: conv.lastMessageSenderId || '',
       lastMessageStatus: lastMsg ? lastMsg.deliveryStatus : undefined,
       lastMessageAt: conv.lastMessageAt || conv.updatedAt || conv.createdAt || null,
@@ -1867,6 +1878,9 @@ async function startServer() {
       res.setHeader('Content-Disposition', `attachment; filename="${fileId}"`);
     }
     res.setHeader('Cache-Control', 'private, max-age=31536000');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
 
     const range = req.headers.range;
     if (range) {
@@ -3047,31 +3061,29 @@ async function startServer() {
       store.data.messages[conv.id].push(msg);
 
       const preview =
-        msg.e2ee
-          ? 'Encrypted message'
-          : msg.viewOnce
-            ? msg.type === 'video'
-              ? 'View-once video'
-              : 'View-once photo'
-            : msg.type === 'sticker'
-              ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
-              : msg.type === 'image'
-                ? 'Photo'
-                : msg.type === 'video'
-                  ? 'Video'
-                  : msg.type === 'audio'
-                    ? 'Voice note'
-                    : msg.type === 'document'
-                      ? msg.mediaName || 'Document'
-                      : msg.type === 'location'
-                        ? 'Location'
-                        : msg.type === 'poll'
-                          ? `Poll: ${msg.poll?.question || 'Vote now'}`
-                          : msg.type === 'event'
-                            ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
-                            : msg.type === 'contact'
-                              ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
-                              : (msg.text || '').slice(0, 90);
+        msg.viewOnce
+          ? msg.type === 'video'
+            ? 'View-once video'
+            : 'View-once photo'
+          : msg.type === 'sticker'
+            ? `Sticker${msg.stickerName ? `: ${msg.stickerName}` : ''}`
+            : msg.type === 'image'
+              ? 'Photo'
+              : msg.type === 'video'
+                ? 'Video'
+                : msg.type === 'audio'
+                  ? 'Voice note'
+                  : msg.type === 'document'
+                    ? msg.mediaName || 'Document'
+                    : msg.type === 'location'
+                      ? 'Location'
+                      : msg.type === 'poll'
+                        ? `Poll: ${msg.poll?.question || 'Vote now'}`
+                        : msg.type === 'event'
+                          ? `Event: ${msg.eventPayload?.title || 'Upcoming event'}`
+                          : msg.type === 'contact'
+                            ? `Contact: ${msg.sharedContact?.displayName || 'Shared'}`
+                            : (msg.text || '').slice(0, 90) || 'Message';
 
       conv.lastMessageText = preview;
       conv.lastMessageSenderId = me.uid;
@@ -3082,7 +3094,7 @@ async function startServer() {
         'message',
         me.uid,
         me.displayName,
-        `${conv.type === 'group' ? `[${conv.title || 'Group'}]` : 'Direct'} ${msg.type === 'sticker' ? 'sent a sticker' : msg.e2ee ? 'sent an encrypted message' : `sent: "${preview}"`}`,
+        `${conv.type === 'group' ? `[${conv.title || 'Group'}]` : 'Direct'} ${msg.type === 'sticker' ? 'sent a sticker' : `sent: "${preview}"`}`,
         conv.id,
       );
 

@@ -221,6 +221,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         customVideoElRef.current.pause();
         customVideoElRef.current.removeAttribute('src');
         customVideoElRef.current.load();
+        customVideoElRef.current.remove();
       } catch {
         // ignore
       }
@@ -373,28 +374,57 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   };
 
   const buildCustomVideoStream = async (videoUrl: string): Promise<MediaStream | null> => {
-    try {
+    const loadVideoEl = async (useCrossOrigin: boolean): Promise<HTMLVideoElement> => {
       cleanupCustomVideo();
       const video = document.createElement('video');
-      video.crossOrigin = 'anonymous';
+      const isCrossOrigin =
+        typeof window !== 'undefined' &&
+        /^https?:\/\//i.test(videoUrl) &&
+        !videoUrl.startsWith(window.location.origin);
+      if (useCrossOrigin && isCrossOrigin) {
+        video.crossOrigin = 'anonymous';
+      }
       video.loop = true;
       video.muted = true;
       video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
       video.preload = 'auto';
-      video.src = videoUrl;
+      // Attach invisibly to DOM so iOS Safari and Android WebView continuously decode frames
+      video.style.position = 'fixed';
+      video.style.left = '-9999px';
+      video.style.top = '-9999px';
+      video.style.width = '2px';
+      video.style.height = '2px';
+      video.style.opacity = '0.01';
+      video.style.pointerEvents = 'none';
+      document.body?.appendChild(video);
       customVideoElRef.current = video;
 
       await new Promise<void>((resolve, reject) => {
-        const timeout = window.setTimeout(() => reject(new Error('Video load timeout')), 6000);
-        video.onloadeddata = () => {
+        const timeout = window.setTimeout(() => reject(new Error('Video load timeout')), 15000);
+        const onReady = () => {
           clearTimeout(timeout);
           resolve();
         };
+        video.onloadeddata = onReady;
+        video.oncanplay = onReady;
         video.onerror = () => {
           clearTimeout(timeout);
           reject(new Error('Video load failed'));
         };
+        video.src = videoUrl;
       });
+      return video;
+    };
+
+    try {
+      let video: HTMLVideoElement;
+      try {
+        video = await loadVideoEl(true);
+      } catch {
+        video = await loadVideoEl(false);
+      }
 
       await video.play().catch(() => {});
 
@@ -403,12 +433,20 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         mozCaptureStream?: (fps?: number) => MediaStream;
       };
       if (typeof vAny.captureStream === 'function') {
-        const captured = vAny.captureStream(24);
-        if (captured.getVideoTracks().length > 0) return captured;
+        try {
+          const captured = vAny.captureStream(24);
+          if (captured.getVideoTracks().length > 0) return captured;
+        } catch {
+          // fallback to canvas capture
+        }
       }
       if (typeof vAny.mozCaptureStream === 'function') {
-        const captured = vAny.mozCaptureStream(24);
-        if (captured.getVideoTracks().length > 0) return captured;
+        try {
+          const captured = vAny.mozCaptureStream(24);
+          if (captured.getVideoTracks().length > 0) return captured;
+        } catch {
+          // fallback to canvas capture
+        }
       }
 
       // Universal fallback for Safari / WebKit browsers via canvas captureStream
@@ -419,7 +457,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       const drawLoop = () => {
         if (!customVideoElRef.current) return;
         if (ctx && video.readyState >= 2) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          try {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          } catch {
+            // ignore SecurityError if external video lacks CORS headers
+          }
         }
         customCanvasRafRef.current = requestAnimationFrame(drawLoop);
       };
