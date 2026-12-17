@@ -95,6 +95,7 @@ export interface ContactItem {
   username?: string;
   privateNumber?: string;
   photoURL?: string;
+  customPhotoURL?: string;
   verified?: boolean;
   nickname?: string;
   firstName?: string;

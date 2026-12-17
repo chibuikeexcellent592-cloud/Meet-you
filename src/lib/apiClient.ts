@@ -419,7 +419,13 @@ export async function fetchContacts(): Promise<ContactItem[]> {
 
 export async function addContactApi(
   contactUid: string,
-  extra?: { firstName?: string; lastName?: string; nickname?: string; notes?: string },
+  extra?: {
+    firstName?: string;
+    lastName?: string;
+    nickname?: string;
+    notes?: string;
+    customPhotoURL?: string;
+  },
 ): Promise<ContactItem[]> {
   const res = await apiFetch<{ contacts: ContactItem[] }>('/api/contacts', {
     method: 'POST',
@@ -435,6 +441,7 @@ export async function updateContactApi(
     lastName?: string;
     nickname?: string;
     notes?: string;
+    customPhotoURL?: string;
   },
 ): Promise<{ contact: ContactItem; contacts: ContactItem[] }> {
   return apiFetch<{ contact: ContactItem; contacts: ContactItem[] }>(
@@ -1004,6 +1011,28 @@ export async function adminInjectMessage(
   return res.message;
 }
 
+export async function adminEditMessageApi(
+  convId: string,
+  msgId: string,
+  patch: {
+    text?: string;
+    title?: string;
+    ctaLabel?: string;
+    ctaUrl?: string;
+    mediaUrl?: string;
+    mediaType?: 'image' | 'video';
+  },
+): Promise<ChatMessage> {
+  const res = await apiFetch<{ ok: boolean; message: ChatMessage }>(
+    `/api/admin/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+  );
+  return res.message;
+}
+
 export async function adminDeleteMessage(convId: string, msgId: string): Promise<void> {
   await apiFetch(
     `/api/admin/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
@@ -1116,6 +1145,14 @@ export async function adminSaveSiteConfigApi(config: Partial<SiteConfig>): Promi
   return res.siteConfig;
 }
 
+export async function adminResetSiteConfigApi(): Promise<SiteConfig> {
+  const res = await apiFetch<{ siteConfig: SiteConfig }>('/api/admin/site-config', {
+    method: 'PUT',
+    body: JSON.stringify({ resetToDefaults: true }),
+  });
+  return res.siteConfig;
+}
+
 export async function adminBroadcastApi(payload: {
   title: string;
   body: string;
@@ -1193,6 +1230,23 @@ export async function adminOfficialMessageAllApi(payload: {
 }): Promise<{ ok: boolean; deliveredCount: number; totalUsers: number; messageText: string; dropId?: string }> {
   return apiFetch('/api/admin/official-account/message-all', {
     method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminEditOfficialDropApi(
+  dropId: string,
+  payload: {
+    title?: string;
+    text?: string;
+    mediaUrl?: string;
+    mediaType?: 'image' | 'video';
+    ctaLabel?: string;
+    ctaUrl?: string;
+  },
+): Promise<{ ok: boolean; drop: OfficialBroadcastDrop; updatedMessages: number }> {
+  return apiFetch(`/api/admin/official-account/drops/${encodeURIComponent(dropId)}`, {
+    method: 'PATCH',
     body: JSON.stringify(payload),
   });
 }

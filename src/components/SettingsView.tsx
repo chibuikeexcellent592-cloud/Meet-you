@@ -193,6 +193,7 @@ interface SettingsViewProps {
   onOpenAdmin?: () => void;
   onOpenChat?: (convId: string) => void;
   onOpenLegalPage?: (tab: 'terms' | 'privacy' | 'faq') => void;
+  onOpenListsFavourites?: () => void;
   onLoggedOut: () => void;
 }
 
@@ -200,7 +201,6 @@ type ActiveSubSheet =
   | null
   | 'profile'
   | 'qr'
-  | 'favourites'
   | 'devices'
   | 'account'
   | 'privacy'
@@ -229,6 +229,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenAdmin,
   onOpenChat,
   onOpenLegalPage,
+  onOpenListsFavourites,
   onLoggedOut,
 }) => {
   const appLang = useAppLanguage();
@@ -774,9 +775,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     {
       id: 'favourites',
       label: tr(appLang, 'listsFavourites'),
-      detail: favourites.length ? `${favourites.length}` : undefined,
+      detail:
+        favourites.length + (currentUser.customLists?.length || 0) > 0
+          ? `${favourites.length + (currentUser.customLists?.length || 0)}`
+          : undefined,
       icon: <ListChecks className="w-4.5 h-4.5" />,
-      onClick: () => setActiveSheet('favourites'),
+      onClick: () => {
+        if (onOpenListsFavourites) {
+          onOpenListsFavourites();
+        }
+      },
     },
     {
       id: 'devices',
@@ -1680,49 +1688,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     );
                   })}
                 </div>
-              </div>
-            )}
-
-            {activeSheet === 'favourites' && (
-              <div className="space-y-3">
-                {favourites.length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    Star favourite people from Contacts or Calls to see them grouped here.
-                  </p>
-                ) : (
-                  contacts
-                    .filter((c) => favourites.includes(c.contactUid))
-                    .map((c) => (
-                      <div key={c.contactUid} className="flex items-center justify-between p-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929]">
-                        <div className="flex items-center gap-2.5">
-                          <Avatar src={c.photoURL} name={c.displayName} size="sm" />
-                          <div>
-                            <div className="text-xs font-semibold">{c.displayName}</div>
-                            <div className="text-[11px] font-mono-tabular text-slate-500">
-                              {formatPrivateNumber(c.privateNumber)}
-                            </div>
-                          </div>
-                        </div>
-                        {onOpenChat && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const cid = await createOrOpenDirectChatApi(c.contactUid);
-                                setActiveSheet(null);
-                                onOpenChat(cid);
-                              } catch (err) {
-                                setError(err instanceof Error ? err.message : 'Unable to open chat.');
-                              }
-                            }}
-                            className="px-3 py-1 rounded-lg bg-[#0284C7] text-white text-xs font-semibold"
-                          >
-                            Chat
-                          </button>
-                        )}
-                      </div>
-                    ))
-                )}
               </div>
             )}
 

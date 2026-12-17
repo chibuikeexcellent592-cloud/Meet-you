@@ -2042,7 +2042,8 @@ async function startServer() {
             displayName: (c.nickname || fullCustom || target.displayName).trim(),
             username: target.username,
             privateNumber: target.privateNumber,
-            photoURL: target.photoURL || '',
+            photoURL: c.customPhotoURL || target.photoURL || '',
+            customPhotoURL: c.customPhotoURL || '',
             verified: Boolean(target.verified),
           }
         : c;
@@ -2052,7 +2053,7 @@ async function startServer() {
 
   app.post('/api/contacts', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const uid = req.currentUser!.uid;
-    const { contactUid, firstName, lastName, nickname, notes } = req.body || {};
+    const { contactUid, firstName, lastName, nickname, notes, customPhotoURL, photoURL } = req.body || {};
     const target = typeof contactUid === 'string' ? store.data.users[contactUid] : undefined;
     if (!target || target.uid === uid) {
       res.status(400).json({ error: 'Invalid contact user.' });
@@ -2064,6 +2065,8 @@ async function startServer() {
     const ln = typeof lastName === 'string' ? lastName.trim().slice(0, 48) : existing?.lastName;
     const nn = typeof nickname === 'string' ? nickname.trim().slice(0, 64) : existing?.nickname;
     const nt = typeof notes === 'string' ? notes.trim().slice(0, 500) : existing?.notes;
+    const rawPhoto = typeof customPhotoURL === 'string' ? customPhotoURL : typeof photoURL === 'string' ? photoURL : undefined;
+    const cp = rawPhoto !== undefined ? rawPhoto.trim().slice(0, 120000) : existing?.customPhotoURL;
     const fullName = [fn, ln].filter(Boolean).join(' ').trim();
     const effectiveName = nn || fullName || target.displayName;
     if (!existing) {
@@ -2075,9 +2078,10 @@ async function startServer() {
         lastName: ln,
         nickname: nn,
         notes: nt,
+        customPhotoURL: cp || undefined,
         username: target.username,
         privateNumber: target.privateNumber,
-        photoURL: target.photoURL || '',
+        photoURL: cp || target.photoURL || '',
         verified: Boolean(target.verified),
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -2087,6 +2091,8 @@ async function startServer() {
       existing.lastName = ln;
       existing.nickname = nn;
       existing.notes = nt;
+      existing.customPhotoURL = cp || undefined;
+      existing.photoURL = cp || target.photoURL || '';
       existing.displayName = effectiveName;
       existing.updatedAt = Date.now();
     }
@@ -2109,6 +2115,13 @@ async function startServer() {
     const ln = typeof body.lastName === 'string' ? body.lastName.trim().slice(0, 48) : existing?.lastName || '';
     const nn = typeof body.nickname === 'string' ? body.nickname.trim().slice(0, 64) : existing?.nickname || '';
     const nt = typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : existing?.notes || '';
+    const rawPhoto =
+      typeof body.customPhotoURL === 'string'
+        ? body.customPhotoURL
+        : typeof body.photoURL === 'string'
+          ? body.photoURL
+          : undefined;
+    const cp = rawPhoto !== undefined ? rawPhoto.trim().slice(0, 120000) : existing?.customPhotoURL || '';
     const fullName = [fn, ln].filter(Boolean).join(' ').trim();
     const effectiveName = nn || fullName || target.displayName;
     if (!existing) {
@@ -2120,9 +2133,10 @@ async function startServer() {
         lastName: ln || undefined,
         nickname: nn || undefined,
         notes: nt || undefined,
+        customPhotoURL: cp || undefined,
         username: target.username,
         privateNumber: target.privateNumber,
-        photoURL: target.photoURL || '',
+        photoURL: cp || target.photoURL || '',
         verified: Boolean(target.verified),
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -2133,6 +2147,8 @@ async function startServer() {
       existing.lastName = ln || undefined;
       existing.nickname = nn || undefined;
       existing.notes = nt || undefined;
+      existing.customPhotoURL = cp || undefined;
+      existing.photoURL = cp || target.photoURL || '';
       existing.displayName = effectiveName;
       existing.updatedAt = Date.now();
     }
@@ -4457,6 +4473,65 @@ async function startServer() {
     res.status(201).json({ message: msg });
   });
 
+  app.patch(
+    '/api/admin/conversations/:convId/messages/:msgId',
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const actor = req.currentUser!;
+      const conv = store.data.conversations[req.params.convId];
+      if (!conv) {
+        res.status(404).json({ error: 'Conversation not found.' });
+        return;
+      }
+      const list = store.data.messages[conv.id] || [];
+      const msg = list.find((m) => m.id === req.params.msgId);
+      if (!msg) {
+        res.status(404).json({ error: 'Message not found.' });
+        return;
+      }
+      const body = req.body || {};
+      const now = Date.now();
+      if (typeof body.text === 'string') {
+        msg.text = body.text.trim().slice(0, 2000) || undefined;
+        msg.e2ee = false;
+        msg.ciphertext = undefined;
+        msg.iv = undefined;
+        msg.editedAt = now;
+      }
+      if (typeof body.title === 'string') {
+        msg.title = body.title.trim().slice(0, 140) || undefined;
+        msg.editedAt = now;
+      }
+      if (typeof body.ctaLabel === 'string') {
+        msg.ctaLabel = body.ctaLabel.trim().slice(0, 48) || undefined;
+      }
+      if (typeof body.ctaUrl === 'string') {
+        const cleanUrl = body.ctaUrl.trim().slice(0, 400);
+        msg.ctaUrl = /^(https?:\/\/|\/|#)/i.test(cleanUrl) ? cleanUrl : undefined;
+      }
+      if (typeof body.mediaUrl === 'string') {
+        msg.mediaUrl = body.mediaUrl.trim().slice(0, 600) || undefined;
+        if (!msg.mediaUrl && msg.type !== 'text') msg.type = 'text';
+      }
+      if (body.mediaType === 'image' || body.mediaType === 'video') {
+        msg.type = msg.mediaUrl ? body.mediaType : 'text';
+      }
+      msg.updatedAt = now;
+      const last = list[list.length - 1];
+      if (last && last.id === msg.id) {
+        conv.lastMessageText = (msg.title || msg.text || msg.mediaName || `[${msg.type}]`).slice(0, 90);
+        conv.updatedAt = now;
+      }
+      addAuditLog(actor, 'FOUNDER_EDIT_MESSAGE', 'message', msg.id, `Edited in ${conv.id}`);
+      store.saveImmediate();
+      for (const uid of Object.keys(conv.members || {})) {
+        sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'edit', message: msg });
+        sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+      }
+      res.json({ ok: true, message: msg });
+    },
+  );
+
   app.delete(
     '/api/admin/conversations/:convId/messages/:msgId',
     requireAdmin,
@@ -4979,6 +5054,102 @@ async function startServer() {
     });
   });
 
+  app.patch('/api/admin/official-account/drops/:dropId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    ensureOfficialBroadcastHistory();
+    const dropId = req.params.dropId;
+    const drop = (store.data.officialBroadcastHistory || []).find((d) => d.id === dropId && !d.deleted);
+    if (!drop) {
+      res.status(404).json({ error: 'Official drop not found.' });
+      return;
+    }
+    const body = req.body || {};
+    const prevCreatedAt = drop.createdAt;
+    const prevText = drop.text || '';
+    const nextTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 140) : drop.title || '';
+    const nextText = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : drop.text || '';
+    const nextMediaUrl = typeof body.mediaUrl === 'string' ? body.mediaUrl.trim().slice(0, 600) : drop.mediaUrl || '';
+    const nextMediaType =
+      !nextMediaUrl
+        ? undefined
+        : body.mediaType === 'video'
+          ? 'video'
+          : body.mediaType === 'image'
+            ? 'image'
+            : drop.mediaType;
+    const nextCtaLabel = typeof body.ctaLabel === 'string' ? body.ctaLabel.trim().slice(0, 48) : drop.ctaLabel || '';
+    const rawCtaUrl = typeof body.ctaUrl === 'string' ? body.ctaUrl.trim().slice(0, 400) : drop.ctaUrl || '';
+    const nextCtaUrl = /^(https?:\/\/|\/|#)/i.test(rawCtaUrl) ? rawCtaUrl : '';
+
+    if (!nextTitle && !nextText && !nextMediaUrl) {
+      res.status(400).json({ error: 'Official drop must keep at least a headline, message text, or media.' });
+      return;
+    }
+
+    drop.title = nextTitle || undefined;
+    drop.text = nextText || undefined;
+    drop.mediaUrl = nextMediaUrl || undefined;
+    drop.mediaType = nextMediaType;
+    drop.ctaLabel = nextCtaLabel || undefined;
+    drop.ctaUrl = nextCtaUrl || undefined;
+
+    const now = Date.now();
+    const previewSnippet = (
+      drop.title ||
+      drop.text ||
+      (drop.mediaType === 'video' ? 'Official Video' : 'Official Photo')
+    ).slice(0, 90);
+
+    let updatedMessages = 0;
+    for (const conv of Object.values(store.data.conversations)) {
+      if (conv.type !== 'direct' || !conv.members?.[OFFICIAL_MEETYOU_UID]) continue;
+      const list = store.data.messages[conv.id];
+      if (!Array.isArray(list)) continue;
+      let touched = false;
+      for (const m of list) {
+        const matches =
+          m.officialDropId === dropId ||
+          (!m.officialDropId &&
+            m.senderId === OFFICIAL_MEETYOU_UID &&
+            m.createdAt === prevCreatedAt &&
+            (m.text || '') === prevText);
+        if (!matches) continue;
+        m.officialDropId = dropId;
+        m.title = drop.title;
+        m.text = drop.text;
+        m.mediaUrl = drop.mediaUrl;
+        m.type = drop.mediaUrl && drop.mediaType ? drop.mediaType : 'text';
+        m.ctaLabel = drop.ctaLabel;
+        m.ctaUrl = drop.ctaUrl;
+        m.editedAt = now;
+        m.updatedAt = now;
+        updatedMessages++;
+        touched = true;
+      }
+      if (touched) {
+        const last = list[list.length - 1];
+        if (last && last.officialDropId === dropId) {
+          conv.lastMessageText = previewSnippet;
+          conv.updatedAt = now;
+        }
+        for (const uid of Object.keys(conv.members)) {
+          sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'reload' });
+          sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+        }
+      }
+    }
+
+    addAuditLog(
+      actor,
+      'OFFICIAL_EDIT_DROP',
+      'official_account',
+      dropId,
+      `Edited official drop everywhere (${updatedMessages} copy/copies updated)`,
+    );
+    store.saveImmediate();
+    res.json({ ok: true, drop, updatedMessages });
+  });
+
   app.delete('/api/admin/official-account/drops/:dropId', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.currentUser!;
     ensureOfficialBroadcastHistory();
@@ -5182,6 +5353,19 @@ async function startServer() {
   app.put('/api/admin/site-config', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.currentUser!;
     const body = req.body || {};
+    if (body.resetToDefaults === true) {
+      const resetCfg: SiteConfig = {
+        ...DEFAULT_SITE_CONFIG,
+        updatedBy: actor.uid,
+        updatedAt: Date.now(),
+      };
+      store.data.siteConfig = resetCfg;
+      addAuditLog(actor, 'ADMIN_RESET_SITE_CONFIG', 'siteConfig', 'global', 'Reset website configuration to defaults');
+      store.saveImmediate();
+      broadcastAll({ event: 'site:config', siteConfig: resetCfg });
+      res.json({ siteConfig: resetCfg });
+      return;
+    }
     const current = store.data.siteConfig || DEFAULT_SITE_CONFIG;
 
     const nextBullets: [string, string, string] = Array.isArray(body.welcomeBullets) && body.welcomeBullets.length === 3

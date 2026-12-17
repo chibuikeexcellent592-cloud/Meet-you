@@ -108,6 +108,7 @@ import { CameraCaptureModal, type MediaDraftPayload } from './CameraCaptureModal
 import { ForwardModal } from './ForwardModal';
 import { LegalModal } from './LegalModal';
 import { MediaViewerModal } from './MediaViewerModal';
+import { ProfilePhotoModal, type ProfilePhotoTarget } from './ProfilePhotoModal';
 import { ReportModal } from './ReportModal';
 import { StickerCreatorModal } from './StickerCreatorModal';
 import { StickerPicker } from './StickerPicker';
@@ -550,6 +551,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   } | null>(null);
 
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
+  const [profilePhotoTarget, setProfilePhotoTarget] = useState<ProfilePhotoTarget | null>(null);
+  const [savingContactState, setSavingContactState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [showCameraModal, setShowCameraModal] = useState(false);
   const [mediaDraftPreview, setMediaDraftPreview] = useState<{
     file: File;
@@ -994,15 +997,20 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const memberUids = members.map((m) => m.uid);
   const chatPointer = chats.find((c) => c.convId === convId);
   const chatMuted = Boolean(chatPointer?.muted);
+  const savedPeerContact = useMemo(
+    () => (peerProfile ? contacts.find((c) => c.contactUid === peerProfile.uid) : undefined),
+    [contacts, peerProfile],
+  );
+  const isPeerSavedContact = Boolean(savedPeerContact) || savingContactState === 'saved';
   const baseHeaderTitle = isSelfChat
     ? 'Saved Messages'
     : isDirect
-      ? peerProfile?.displayName || chatPointer?.title || 'Conversation'
+      ? savedPeerContact?.displayName || peerProfile?.displayName || chatPointer?.title || 'Conversation'
       : conversation?.title || chatPointer?.title || 'Group';
   const headerTitle =
     isDirect && !isSelfChat && convSettings.nickname.trim() ? convSettings.nickname.trim() : baseHeaderTitle;
   const headerPhoto = isDirect
-    ? peerProfile?.photoURL || chatPointer?.photoURL
+    ? savedPeerContact?.customPhotoURL || savedPeerContact?.photoURL || peerProfile?.photoURL || chatPointer?.photoURL
     : conversation?.photoURL || chatPointer?.photoURL;
 
   const isPeerVerified = isDirect ? Boolean(peerProfile?.verified ?? chatPointer?.peerVerified) : false;
@@ -3256,7 +3264,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 {/* Centered Avatar, Name & 10-Digit Number */}
                 <div className="flex flex-col items-center text-center space-y-1.5 pt-2">
                   <div className="relative">
-                    <Avatar src={headerPhoto} name={headerTitle} size="xl" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProfilePhotoTarget({
+                          src: headerPhoto,
+                          name: headerTitle,
+                          subtitle: isOfficialChat
+                            ? siteConfig?.officialSubtitle || `Official ${siteConfig?.appName || 'MEET YOU'} account`
+                            : undefined,
+                          privateNumber: isDirect && !isOfficialChat ? peerProfile?.privateNumber : undefined,
+                          verified: isPeerVerified || isOfficialChat,
+                        })
+                      }
+                      aria-label={`View ${headerTitle} photo in full screen`}
+                      className="rounded-full focus:outline-none focus:ring-2 focus:ring-[#87CEEB] cursor-zoom-in block"
+                    >
+                      <Avatar src={headerPhoto} name={headerTitle} size="xl" />
+                    </button>
                     {!isDirect && (!conversation?.onlyAdminsEditInfo || isGroupAdmin) && (
                       <>
                         <input
@@ -3374,35 +3399,83 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     </div>
                   </div>
                 ) : isDirect && peerProfile ? (
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onStartCall(
-                          { uid: peerProfile.uid, name: headerTitle, photo: peerProfile.photoURL },
-                          'voice',
-                          convId,
-                        )
-                      }
-                      className="py-3 rounded-2xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-1 hover:border-[#87CEEB] transition-colors"
-                    >
-                      <Phone className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB]" />
-                      <span className="text-xs font-medium text-[#102A43] dark:text-white">Voice</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onStartCall(
-                          { uid: peerProfile.uid, name: headerTitle, photo: peerProfile.photoURL },
-                          'video',
-                          convId,
-                        )
-                      }
-                      className="py-3 rounded-2xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-1 hover:border-[#87CEEB] transition-colors"
-                    >
-                      <Video className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB]" />
-                      <span className="text-xs font-medium text-[#102A43] dark:text-white">Video</span>
-                    </button>
+                  <div className={`grid ${isSelfChat ? 'grid-cols-1 max-w-[140px] mx-auto' : 'grid-cols-4'} gap-2`}>
+                    {!isSelfChat && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onStartCall(
+                              { uid: peerProfile.uid, name: headerTitle, photo: headerPhoto },
+                              'voice',
+                              convId,
+                            )
+                          }
+                          className="py-3 rounded-2xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-1 hover:border-[#87CEEB] transition-colors"
+                        >
+                          <Phone className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB]" />
+                          <span className="text-xs font-medium text-[#102A43] dark:text-white">Voice</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onStartCall(
+                              { uid: peerProfile.uid, name: headerTitle, photo: headerPhoto },
+                              'video',
+                              convId,
+                            )
+                          }
+                          className="py-3 rounded-2xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-1 hover:border-[#87CEEB] transition-colors"
+                        >
+                          <Video className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB]" />
+                          <span className="text-xs font-medium text-[#102A43] dark:text-white">Video</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingContactState === 'saving'}
+                          onClick={() => {
+                            if (isPeerSavedContact) {
+                              if (onOpenEditContactPage) {
+                                setShowInfoDrawer(false);
+                                onOpenEditContactPage(peerProfile, convId);
+                              } else {
+                                setCopiedNotice('Already saved in Contacts');
+                                setTimeout(() => setCopiedNotice(null), 1600);
+                              }
+                              return;
+                            }
+                            setSavingContactState('saving');
+                            const parts = peerProfile.displayName.trim().split(/\s+/);
+                            void addContactApi(peerProfile.uid, {
+                              firstName: parts[0] || peerProfile.displayName,
+                              lastName: parts.slice(1).join(' '),
+                            })
+                              .then(async () => {
+                                setSavingContactState('saved');
+                                await Promise.resolve(onDataChanged?.());
+                                setCopiedNotice('Saved to Contacts');
+                                setTimeout(() => setCopiedNotice(null), 1800);
+                              })
+                              .catch((err) => {
+                                setSavingContactState('idle');
+                                setErrorBanner(err instanceof Error ? err.message : 'Unable to save contact.');
+                              });
+                          }}
+                          className="py-3 rounded-2xl bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-1 hover:border-[#87CEEB] transition-colors disabled:opacity-60"
+                        >
+                          {savingContactState === 'saving' ? (
+                            <Loader2 className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB] animate-spin" />
+                          ) : isPeerSavedContact ? (
+                            <UserCheck className="w-5 h-5 text-emerald-500" />
+                          ) : (
+                            <UserPlus className="w-5 h-5 text-[#0284C7] dark:text-[#87CEEB]" />
+                          )}
+                          <span className="text-xs font-medium text-[#102A43] dark:text-white">
+                            {isPeerSavedContact ? 'Saved' : 'Save'}
+                          </span>
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -3649,24 +3722,59 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 </div>
 
                 {/* Actions Card: Save Contact, Block, Report (hidden on Official chat) */}
-                {isDirect && !isOfficialChat && peerProfile && (
+                {isDirect && !isOfficialChat && !isSelfChat && peerProfile && (
                   <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
                     <button
                       type="button"
-                      onClick={() =>
-                        void addContactApi(peerProfile.uid)
-                          .then(() => {
-                            onDataChanged?.();
+                      disabled={savingContactState === 'saving'}
+                      onClick={() => {
+                        if (isPeerSavedContact && onOpenEditContactPage) {
+                          setShowInfoDrawer(false);
+                          onOpenEditContactPage(peerProfile, convId);
+                          return;
+                        }
+                        setSavingContactState('saving');
+                        const parts = peerProfile.displayName.trim().split(/\s+/);
+                        void addContactApi(peerProfile.uid, {
+                          firstName: parts[0] || peerProfile.displayName,
+                          lastName: parts.slice(1).join(' '),
+                        })
+                          .then(async () => {
+                            setSavingContactState('saved');
+                            await Promise.resolve(onDataChanged?.());
                             setCopiedNotice('Saved to Contacts');
-                            setTimeout(() => setCopiedNotice(null), 1600);
+                            setTimeout(() => setCopiedNotice(null), 1800);
                           })
-                          .catch((err) =>
-                            setErrorBanner(err instanceof Error ? err.message : 'Unable to save contact.'),
-                          )
-                      }
-                      className="w-full px-4 py-3.5 flex items-center gap-3 text-sm font-medium text-[#0284C7] dark:text-[#87CEEB] hover:bg-slate-50 dark:hover:bg-[#1C2A33]"
+                          .catch((err) => {
+                            setSavingContactState('idle');
+                            setErrorBanner(err instanceof Error ? err.message : 'Unable to save contact.');
+                          });
+                      }}
+                      className={`w-full px-4 py-3.5 flex items-center justify-between gap-3 text-sm font-medium hover:bg-slate-50 dark:hover:bg-[#1C2A33] ${
+                        isPeerSavedContact
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-[#0284C7] dark:text-[#87CEEB]'
+                      }`}
                     >
-                      <UserPlus className="w-4.5 h-4.5" /> Save to Contacts
+                      <span className="flex items-center gap-3">
+                        {savingContactState === 'saving' ? (
+                          <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                        ) : isPeerSavedContact ? (
+                          <UserCheck className="w-4.5 h-4.5" />
+                        ) : (
+                          <UserPlus className="w-4.5 h-4.5" />
+                        )}
+                        <span>
+                          {savingContactState === 'saving'
+                            ? 'Saving contact...'
+                            : isPeerSavedContact
+                              ? 'Saved in Contacts'
+                              : 'Save to Contacts'}
+                        </span>
+                      </span>
+                      {isPeerSavedContact && onOpenEditContactPage && (
+                        <span className="text-xs font-semibold text-[#0284C7] dark:text-[#87CEEB]">Edit</span>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -4031,7 +4139,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           const memMuted = (conversation.mutedMemberUids || []).includes(mem.uid);
                           return (
                             <div key={mem.uid} className="flex items-center justify-between gap-2 text-xs py-2">
-                              <div className="flex items-center gap-2 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProfilePhotoTarget({
+                                    src: mem.photoURL,
+                                    name: mem.displayName || mem.uid,
+                                    privateNumber: mem.privateNumber,
+                                    verified: Boolean(mem.verified),
+                                  })
+                                }
+                                className="flex items-center gap-2 min-w-0 text-left hover:opacity-90"
+                              >
                                 <Avatar src={mem.photoURL} name={mem.displayName || mem.uid} size="sm" />
                                 <div className="min-w-0">
                                   <div className="font-medium text-[#102A43] dark:text-white truncate flex items-center gap-1">
@@ -4047,7 +4166,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                                   </div>
                                   <div className="text-[10.5px] text-slate-400 capitalize">{mem.role}</div>
                                 </div>
-                              </div>
+                              </button>
                               {isGroupAdmin && mem.uid !== currentUser.uid && mem.role !== 'owner' && (
                                 <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
                                   <button
@@ -4955,6 +5074,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         initialTab={legalModalTab || 'privacy'}
         siteConfig={siteConfig || DEFAULT_LEGAL_SITE_CONFIG}
         onClose={() => setLegalModalTab(null)}
+      />
+
+      <ProfilePhotoModal
+        target={profilePhotoTarget}
+        onClose={() => setProfilePhotoTarget(null)}
       />
     </div>
   );

@@ -2854,7 +2854,8 @@ export class MeetYouStoreDO {
                 displayName: (c.nickname || fullCustom || target.displayName).trim(),
                 username: target.username,
                 privateNumber: target.privateNumber,
-                photoURL: target.photoURL || '',
+                photoURL: c.customPhotoURL || target.photoURL || '',
+                customPhotoURL: c.customPhotoURL || '',
                 verified: Boolean(target.verified),
               }
             : c;
@@ -2875,6 +2876,13 @@ export class MeetYouStoreDO {
         const ln = typeof body.lastName === 'string' ? body.lastName.trim().slice(0, 48) : existing?.lastName;
         const nn = typeof body.nickname === 'string' ? body.nickname.trim().slice(0, 64) : existing?.nickname;
         const nt = typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : existing?.notes;
+        const rawPhoto =
+          typeof body.customPhotoURL === 'string'
+            ? body.customPhotoURL
+            : typeof body.photoURL === 'string'
+              ? body.photoURL
+              : undefined;
+        const cp = rawPhoto !== undefined ? rawPhoto.trim().slice(0, 120000) : existing?.customPhotoURL;
         const fullName = [fn, ln].filter(Boolean).join(' ').trim();
         const effectiveName = nn || fullName || target.displayName;
         if (!existing) {
@@ -2886,9 +2894,10 @@ export class MeetYouStoreDO {
             lastName: ln,
             nickname: nn,
             notes: nt,
+            customPhotoURL: cp || undefined,
             username: target.username,
             privateNumber: target.privateNumber,
-            photoURL: target.photoURL || '',
+            photoURL: cp || target.photoURL || '',
             verified: Boolean(target.verified),
             createdAt: Date.now(),
             updatedAt: Date.now(),
@@ -2898,6 +2907,8 @@ export class MeetYouStoreDO {
           existing.lastName = ln;
           existing.nickname = nn;
           existing.notes = nt;
+          existing.customPhotoURL = cp || undefined;
+          existing.photoURL = cp || target.photoURL || '';
           existing.displayName = effectiveName;
           existing.updatedAt = Date.now();
         }
@@ -2918,6 +2929,13 @@ export class MeetYouStoreDO {
         const ln = typeof body.lastName === 'string' ? body.lastName.trim().slice(0, 48) : existing?.lastName || '';
         const nn = typeof body.nickname === 'string' ? body.nickname.trim().slice(0, 64) : existing?.nickname || '';
         const nt = typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : existing?.notes || '';
+        const rawPhoto =
+          typeof body.customPhotoURL === 'string'
+            ? body.customPhotoURL
+            : typeof body.photoURL === 'string'
+              ? body.photoURL
+              : undefined;
+        const cp = rawPhoto !== undefined ? rawPhoto.trim().slice(0, 120000) : existing?.customPhotoURL || '';
         const fullName = [fn, ln].filter(Boolean).join(' ').trim();
         const effectiveName = nn || fullName || target.displayName;
         if (!existing) {
@@ -2929,9 +2947,10 @@ export class MeetYouStoreDO {
             lastName: ln || undefined,
             nickname: nn || undefined,
             notes: nt || undefined,
+            customPhotoURL: cp || undefined,
             username: target.username,
             privateNumber: target.privateNumber,
-            photoURL: target.photoURL || '',
+            photoURL: cp || target.photoURL || '',
             verified: Boolean(target.verified),
             createdAt: Date.now(),
             updatedAt: Date.now(),
@@ -2942,6 +2961,8 @@ export class MeetYouStoreDO {
           existing.lastName = ln || undefined;
           existing.nickname = nn || undefined;
           existing.notes = nt || undefined;
+          existing.customPhotoURL = cp || undefined;
+          existing.photoURL = cp || target.photoURL || '';
           existing.displayName = effectiveName;
           existing.updatedAt = Date.now();
         }
@@ -4967,6 +4988,99 @@ export class MeetYouStoreDO {
           });
         }
 
+        if (method === 'PATCH' && rawPath.startsWith('/api/admin/official-account/drops/')) {
+          const dropId = decodeURIComponent(rawPath.slice('/api/admin/official-account/drops/'.length));
+          await this.ensureOfficialBroadcastHistory();
+          const drop = this.officialBroadcastHistory.find((d) => d.id === dropId && !d.deleted);
+          if (!drop) return jsonResponse(req, { error: 'Official drop not found.' }, 404);
+          const body = await readJsonBody(req);
+          const prevCreatedAt = drop.createdAt;
+          const prevText = drop.text || '';
+          const nextTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 140) : drop.title || '';
+          const nextText = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : drop.text || '';
+          const nextMediaUrl = typeof body.mediaUrl === 'string' ? body.mediaUrl.trim().slice(0, 600) : drop.mediaUrl || '';
+          const nextMediaType = !nextMediaUrl
+            ? undefined
+            : body.mediaType === 'video'
+              ? 'video'
+              : body.mediaType === 'image'
+                ? 'image'
+                : drop.mediaType;
+          const nextCtaLabel = typeof body.ctaLabel === 'string' ? body.ctaLabel.trim().slice(0, 48) : drop.ctaLabel || '';
+          const rawCtaUrl = typeof body.ctaUrl === 'string' ? body.ctaUrl.trim().slice(0, 400) : drop.ctaUrl || '';
+          const nextCtaUrl = /^(https?:\/\/|\/|#)/i.test(rawCtaUrl) ? rawCtaUrl : '';
+
+          if (!nextTitle && !nextText && !nextMediaUrl) {
+            return jsonResponse(req, { error: 'Official drop must keep at least a headline, message text, or media.' }, 400);
+          }
+
+          drop.title = nextTitle || undefined;
+          drop.text = nextText || undefined;
+          drop.mediaUrl = nextMediaUrl || undefined;
+          drop.mediaType = nextMediaType;
+          drop.ctaLabel = nextCtaLabel || undefined;
+          drop.ctaUrl = nextCtaUrl || undefined;
+
+          const now = Date.now();
+          const previewSnippet = (
+            drop.title ||
+            drop.text ||
+            (drop.mediaType === 'video' ? 'Official Video' : 'Official Photo')
+          ).slice(0, 90);
+
+          let updatedMessages = 0;
+          for (const conv of Object.values(this.conversations)) {
+            if (conv.type !== 'direct' || !conv.members?.[OFFICIAL_MEETYOU_UID]) continue;
+            const list = await this.getMessages(conv.id);
+            let touched = false;
+            for (const m of list) {
+              const matches =
+                m.officialDropId === dropId ||
+                (!m.officialDropId &&
+                  m.senderId === OFFICIAL_MEETYOU_UID &&
+                  m.createdAt === prevCreatedAt &&
+                  (m.text || '') === prevText);
+              if (!matches) continue;
+              m.officialDropId = dropId;
+              m.title = drop.title;
+              m.text = drop.text;
+              m.mediaUrl = drop.mediaUrl;
+              m.type = drop.mediaUrl && drop.mediaType ? drop.mediaType : 'text';
+              m.ctaLabel = drop.ctaLabel;
+              m.ctaUrl = drop.ctaUrl;
+              m.editedAt = now;
+              m.updatedAt = now;
+              updatedMessages++;
+              touched = true;
+            }
+            if (touched) {
+              await this.saveMessages(conv.id, list);
+              const last = list[list.length - 1];
+              if (last && last.officialDropId === dropId) {
+                conv.lastMessageText = previewSnippet;
+                conv.updatedAt = now;
+              }
+              for (const uid of Object.keys(conv.members)) {
+                this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'reload' });
+                this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+              }
+            }
+          }
+
+          await Promise.all([
+            this.state.storage.put('meta:officialDrops', this.officialBroadcastHistory),
+            this.state.storage.put('conversations', this.conversations),
+          ]);
+          await this.addAuditLog(
+            me,
+            'OFFICIAL_EDIT_DROP',
+            'official_account',
+            dropId,
+            `Edited drop everywhere (${updatedMessages} copy/copies)`,
+          );
+          return jsonResponse(req, { ok: true, drop, updatedMessages });
+        }
+
         if (method === 'DELETE' && rawPath.startsWith('/api/admin/official-account/drops/')) {
           const dropId = decodeURIComponent(rawPath.slice('/api/admin/official-account/drops/'.length));
           await this.ensureOfficialBroadcastHistory();
@@ -5381,15 +5495,83 @@ export class MeetYouStoreDO {
             return jsonResponse(req, { message: msg }, 201);
           }
 
+          if (method === 'PATCH' && segs[1] === 'messages' && segs[2]) {
+            const msgId = decodeURIComponent(segs[2]);
+            const list = await this.getMessages(conv.id);
+            const msg = list.find((m) => m.id === msgId);
+            if (!msg) return jsonResponse(req, { error: 'Message not found.' }, 404);
+            const body = await readJsonBody(req);
+            const now = Date.now();
+            if (typeof body.text === 'string') {
+              msg.text = body.text.trim().slice(0, 2000) || undefined;
+              msg.e2ee = false;
+              msg.ciphertext = undefined;
+              msg.iv = undefined;
+              msg.editedAt = now;
+            }
+            if (typeof body.title === 'string') {
+              msg.title = body.title.trim().slice(0, 140) || undefined;
+              msg.editedAt = now;
+            }
+            if (typeof body.ctaLabel === 'string') {
+              msg.ctaLabel = body.ctaLabel.trim().slice(0, 48) || undefined;
+            }
+            if (typeof body.ctaUrl === 'string') {
+              const cleanUrl = body.ctaUrl.trim().slice(0, 400);
+              msg.ctaUrl = /^(https?:\/\/|\/|#)/i.test(cleanUrl) ? cleanUrl : undefined;
+            }
+            if (typeof body.mediaUrl === 'string') {
+              msg.mediaUrl = body.mediaUrl.trim().slice(0, 600) || undefined;
+              if (!msg.mediaUrl && msg.type !== 'text') msg.type = 'text';
+            }
+            if (body.mediaType === 'image' || body.mediaType === 'video') {
+              msg.type = msg.mediaUrl ? body.mediaType : 'text';
+            }
+            msg.updatedAt = now;
+            await this.saveMessages(conv.id, list);
+            const last = list[list.length - 1];
+            if (last && last.id === msg.id) {
+              conv.lastMessageText = (msg.title || msg.text || msg.mediaName || `[${msg.type}]`).slice(0, 90);
+              conv.updatedAt = now;
+              await this.state.storage.put('conversations', this.conversations);
+            }
+            await this.addAuditLog(me, 'FOUNDER_EDIT_MESSAGE', 'message', msg.id, `Edited in ${conv.id}`);
+            for (const uid of Object.keys(conv.members || {})) {
+              this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'edit', message: msg });
+              this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
+            }
+            return jsonResponse(req, { ok: true, message: msg });
+          }
+
           if (method === 'DELETE' && segs[1] === 'messages' && segs[2]) {
             const msgId = decodeURIComponent(segs[2]);
             const list = await this.getMessages(conv.id);
             const idx = list.findIndex((m) => m.id === msgId);
             if (idx < 0) return jsonResponse(req, { error: 'Message not found.' }, 404);
-            list.splice(idx, 1);
-            await this.saveMessages(conv.id, list);
+            const [removed] = list.splice(idx, 1);
+            if (removed?.officialDropId) {
+              await this.ensureOfficialBroadcastHistory();
+              const drop = this.officialBroadcastHistory.find((d) => d.id === removed.officialDropId);
+              if (drop) {
+                drop.deleted = true;
+                await this.state.storage.put('meta:officialDrops', this.officialBroadcastHistory);
+              }
+            }
+            const lastRemaining = list[list.length - 1];
+            conv.lastMessageText = lastRemaining
+              ? lastRemaining.deletedForAll
+                ? 'This message was deleted'
+                : (lastRemaining.text || lastRemaining.mediaName || `[${lastRemaining.type}]`).slice(0, 90)
+              : '';
+            conv.lastMessageAt = lastRemaining?.createdAt || conv.createdAt;
+            conv.updatedAt = Date.now();
+            await Promise.all([
+              this.saveMessages(conv.id, list),
+              this.state.storage.put('conversations', this.conversations),
+            ]);
             for (const uid of Object.keys(conv.members || {})) {
               this.sendToUser(uid, { event: 'chat:sync', convId: conv.id, action: 'reload' });
+              this.sendToUser(uid, { event: 'chats:refresh', convId: conv.id });
             }
             return jsonResponse(req, { ok: true });
           }
@@ -5544,6 +5726,19 @@ export class MeetYouStoreDO {
 
         if (method === 'PUT' && rawPath === '/api/admin/site-config') {
           const body = await readJsonBody(req);
+          if (body.resetToDefaults === true) {
+            const resetCfg: SiteConfig = {
+              ...DEFAULT_SITE_CONFIG,
+              updatedBy: me.displayName,
+              updatedAt: Date.now(),
+            };
+            this.siteConfig = resetCfg;
+            await this.state.storage.put('meta:cfg', resetCfg);
+            await this.ensureOfficialAccount(true);
+            await this.addAuditLog(me, 'ADMIN_RESET_SITE_CONFIG', 'siteConfig', 'global', 'Reset website configuration to defaults');
+            this.broadcastAll({ event: 'site:config-updated', siteConfig: resetCfg });
+            return jsonResponse(req, { siteConfig: resetCfg });
+          }
           const current = this.siteConfig || DEFAULT_SITE_CONFIG;
           const bodyNav = (body.navLabels && typeof body.navLabels === 'object' ? body.navLabels : {}) as Record<
             string,

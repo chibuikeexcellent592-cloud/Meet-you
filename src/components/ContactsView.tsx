@@ -23,6 +23,7 @@ import {
 } from '../lib/apiClient';
 import { safeCopyText } from '../lib/browserCompat';
 import { Avatar } from './Avatar';
+import { ProfilePhotoModal, type ProfilePhotoTarget } from './ProfilePhotoModal';
 import { VerifiedBadge } from './VerifiedBadge';
 import {
   formatPrivateNumber,
@@ -56,6 +57,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   const [showBanner, setShowBanner] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showMyCardModal, setShowMyCardModal] = useState(false);
+  const [profilePhotoTarget, setProfilePhotoTarget] = useState<ProfilePhotoTarget | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [copiedNum, setCopiedNum] = useState(false);
 
@@ -191,7 +193,21 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         {/* Own Identity Card Row (matching IMG_6998) */}
         <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3.5 min-w-0">
-            <Avatar src={currentUser.photoURL} name={currentUser.displayName} size="lg" />
+            <button
+              type="button"
+              onClick={() =>
+                setProfilePhotoTarget({
+                  src: currentUser.photoURL,
+                  name: currentUser.displayName,
+                  privateNumber: currentUser.privateNumber,
+                  verified: currentUser.verified,
+                })
+              }
+              aria-label="View your profile photo full screen"
+              className="rounded-full shrink-0 focus:outline-none focus:ring-2 focus:ring-[#87CEEB]"
+            >
+              <Avatar src={currentUser.photoURL} name={currentUser.displayName} size="lg" />
+            </button>
             <div className="min-w-0">
               <div className="font-display font-bold text-base text-[#102A43] dark:text-white truncate flex items-center gap-1.5">
                 <span className="truncate">{currentUser.displayName}</span>
@@ -302,13 +318,27 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
               const isOnline = onlineUids.has(c.contactUid);
               return (
                 <div key={c.contactUid} className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => void handleChatContact(c.contactUid)}
-                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
-                  >
-                    <Avatar src={c.photoURL} name={c.displayName} size="md" online={isOnline} />
-                    <div className="min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProfilePhotoTarget({
+                          src: c.customPhotoURL || c.photoURL,
+                          name: c.displayName,
+                          privateNumber: c.privateNumber,
+                          verified: c.verified,
+                        })
+                      }
+                      aria-label={`View ${c.displayName} profile photo full screen`}
+                      className="rounded-full shrink-0 focus:outline-none focus:ring-2 focus:ring-[#87CEEB]"
+                    >
+                      <Avatar src={c.customPhotoURL || c.photoURL} name={c.displayName} size="md" online={isOnline} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleChatContact(c.contactUid)}
+                      className="min-w-0 flex-1 text-left"
+                    >
                       <div className="font-semibold text-sm text-[#102A43] dark:text-white truncate flex items-center gap-1">
                         <span className="truncate">{c.displayName}</span>
                         <VerifiedBadge verified={c.verified} size="xs" />
@@ -316,8 +346,8 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                       <div className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 truncate">
                         {formatPrivateNumber(c.privateNumber) || `@${c.username}`}
                       </div>
-                    </div>
-                  </button>
+                    </button>
+                  </div>
 
                   <div className="flex items-center gap-1 shrink-0">
                     <button
@@ -595,6 +625,11 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
           </div>
         </div>
       )}
+
+      <ProfilePhotoModal
+        target={profilePhotoTarget}
+        onClose={() => setProfilePhotoTarget(null)}
+      />
     </div>
   );
 };

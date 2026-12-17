@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Ban,
+  Camera,
   Check,
   ChevronLeft,
   Copy,
   Flag,
   Heart,
   Loader2,
+  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import {
@@ -18,7 +20,9 @@ import {
   updateContactApi,
 } from '../lib/apiClient';
 import { safeCopyText } from '../lib/browserCompat';
+import { uploadMediaFile } from '../lib/media';
 import { Avatar } from './Avatar';
+import { ProfilePhotoModal, type ProfilePhotoTarget } from './ProfilePhotoModal';
 import { VerifiedBadge } from './VerifiedBadge';
 import {
   formatPrivateNumber,
@@ -36,6 +40,41 @@ interface EditContactPageProps {
   onBack: () => void;
   onSaved: () => Promise<void> | void;
   onReportPeer: (peer: { uid: string; name: string }) => void;
+}
+
+async function compressPhotoToDataUrl(file: File, maxDim = 512): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round((img.width || maxDim) * scale));
+        const h = Math.max(1, Math.round((img.height || maxDim) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+        URL.revokeObjectURL(objectUrl);
+        resolve(dataUrl);
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Unable to read image file'));
+    };
+    img.src = objectUrl;
+  });
 }
 
 export const EditContactPage: React.FC<EditContactPageProps> = ({
@@ -62,6 +101,9 @@ export const EditContactPage: React.FC<EditContactPageProps> = ({
   const [lastName, setLastName] = useState(initialLast);
   const [nickname, setNickname] = useState(existingContact?.nickname || '');
   const [notes, setNotes] = useState(existingContact?.notes || '');
+  const [customPhotoURL, setCustomPhotoURL] = useState(existingContact?.customPhotoURL || '');
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [profilePhotoTarget, setProfilePhotoTarget] = useState<ProfilePhotoTarget | null>(null);
   const [isFavourite, setIsFavourite] = useState(initialFavourite);
   const [isBlocked, setIsBlocked] = useState(initialBlocked);
   const [saving, setSaving] = useState(false);
@@ -71,29 +113,89 @@ export const EditContactPage: React.FC<EditContactPageProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const effectivePhoto = customPhotoURL.trim() || peer.photoURL || '';
+  const effectiveDisplayName =
+    nickname.trim() || [firstName.trim(), lastName.trim()].filter(Boolean).join(' ') || peer.displayName;
+
+  const handleContactPhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    setPhotoUploading(true);
+    try {
+      let nextPhotoUrl = '';
+      try {
+        const compressedDataUrl = await compressPhotoToDataUrl(file, 512);
+        try {
+          const uploaded = await uploadMediaFile(file, file.name);
+          nextPhotoUrl = uploaded.mediaUrl;
+        } catch {
+          nextPhotoUrl = compressedDataUrl;
+        }
+      } catch {
+        const uploaded = await uploadMediaFile(file, file.name);
+        nextPhotoUrl = uploaded.mediaUrl;
+      }
+
+      setCustomPhotoURL(nextPhotoUrl);
+      // Persist immediately so editing a photo never silently discards if user taps Back later
+      try {
+        if (existingContact) {
+          await updateContactApi(peer.uid, {
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            nickname: effectiveDisplayName,
+            notes: notes.trim(),
+            customPhotoURL: nextPhotoUrl,
+          });
+        } else {
+          await addContactApi(peer.uid, {
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            nickname: effectiveDisplayName,
+            notes: notes.trim(),
+            customPhotoURL: nextPhotoUrl,
+          });
+        }
+        await onSaved();
+        setNotice('Contact photo saved.');
+      } catch {
+        setNotice('Photo staged — tap Save to apply.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to process contact photo.');
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setError(null);
     const derivedNickname =
       nickname.trim() || [firstName.trim(), lastName.trim()].filter(Boolean).join(' ') || peer.displayName;
+    const payload = {
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      nickname: derivedNickname,
+      notes: notes.trim(),
+      customPhotoURL: customPhotoURL.trim(),
+    };
     try {
-      if (existingContact) {
-        await updateContactApi(peer.uid, {
-          firstName: firstName.trim(),
-          lastName: lastName.trim(),
-          nickname: derivedNickname,
-          notes: notes.trim(),
-        });
-      } else {
-        await addContactApi(peer.uid, {
-          firstName: firstName.trim(),
-          lastName: lastName.trim(),
-          nickname: derivedNickname,
-          notes: notes.trim(),
-        });
+      try {
+        if (existingContact) {
+          await updateContactApi(peer.uid, payload);
+        } else {
+          await addContactApi(peer.uid, payload);
+        }
+      } catch {
+        // Resilient fallback if contact record did not exist yet or PATCH failed transiently
+        await addContactApi(peer.uid, payload);
       }
-      await onSaved();
+      await Promise.resolve(onSaved());
       onBack();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save contact details.');
@@ -108,7 +210,7 @@ export const EditContactPage: React.FC<EditContactPageProps> = ({
     try {
       const res = await toggleFavouriteApi(peer.uid);
       setIsFavourite(res.isFavourite);
-      await onSaved();
+      await Promise.resolve(onSaved());
       setNotice(res.isFavourite ? 'Added to Favourites.' : 'Removed from Favourites.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update Favourites.');
@@ -130,7 +232,7 @@ export const EditContactPage: React.FC<EditContactPageProps> = ({
         setIsBlocked(true);
         setNotice(`${peer.displayName} blocked.`);
       }
-      await onSaved();
+      await Promise.resolve(onSaved());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update block state.');
     } finally {
@@ -145,7 +247,7 @@ export const EditContactPage: React.FC<EditContactPageProps> = ({
     try {
       await clearChatApi(convId);
       setConfirmClear(false);
-      await onSaved();
+      await Promise.resolve(onSaved());
       setNotice('Chat history cleared.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to clear chat.');
@@ -176,13 +278,13 @@ export const EditContactPage: React.FC<EditContactPageProps> = ({
         </button>
 
         <h1 className="font-display font-bold text-sm sm:text-base text-[#102A43] dark:text-white">
-          Edit contact
+          {existingContact ? 'Edit contact' : 'Save contact'}
         </h1>
 
         <button
           type="submit"
           form="edit-contact-form"
-          disabled={saving}
+          disabled={saving || photoUploading}
           className="min-h-[38px] px-4 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
         >
           {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save'}
@@ -191,12 +293,69 @@ export const EditContactPage: React.FC<EditContactPageProps> = ({
 
       <main className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 pb-safe">
         <div className="max-w-lg mx-auto space-y-5">
-          {/* Contact Identity Card */}
-          <div className="p-5 rounded-3xl bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 flex flex-col items-center text-center space-y-2.5">
-            <Avatar src={peer.photoURL} name={peer.displayName} size="xl" />
+          {/* Contact Identity & Custom Photo Card */}
+          <div className="p-5 rounded-3xl bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 flex flex-col items-center text-center space-y-3">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() =>
+                  setProfilePhotoTarget({
+                    src: effectivePhoto,
+                    name: effectiveDisplayName,
+                    privateNumber: peer.privateNumber,
+                    verified: peer.verified,
+                  })
+                }
+                aria-label="View profile photo full screen"
+                className="rounded-full focus:outline-none focus:ring-2 focus:ring-[#87CEEB] cursor-zoom-in"
+              >
+                <Avatar src={effectivePhoto} name={effectiveDisplayName} size="xl" />
+              </button>
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void handleContactPhotoPick(e)}
+              />
+              <button
+                type="button"
+                disabled={photoUploading}
+                onClick={() => photoInputRef.current?.click()}
+                aria-label="Change contact photo"
+                className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#0284C7] text-white border-2 border-white dark:border-[#111B21] flex items-center justify-center shadow-sm hover:opacity-90 disabled:opacity-50"
+              >
+                {photoUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={photoUploading}
+                onClick={() => photoInputRef.current?.click()}
+                className="min-h-[34px] px-3 py-1 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+              >
+                {photoUploading ? 'Saving photo...' : 'Set Contact Photo'}
+              </button>
+              {customPhotoURL.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomPhotoURL('');
+                    setNotice('Reset to original profile photo — tap Save to apply.');
+                  }}
+                  className="min-h-[34px] px-3 py-1 rounded-xl bg-slate-100 dark:bg-[#1A262E] text-slate-600 dark:text-slate-300 text-xs font-semibold flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Use Original</span>
+                </button>
+              )}
+            </div>
+
             <div className="flex items-center gap-1.5">
               <span className="font-display text-lg font-bold text-[#102A43] dark:text-white">
-                {peer.displayName}
+                {effectiveDisplayName}
               </span>
               <VerifiedBadge verified={peer.verified} size="sm" />
             </div>
@@ -369,6 +528,11 @@ export const EditContactPage: React.FC<EditContactPageProps> = ({
           </div>
         </div>
       </main>
+
+      <ProfilePhotoModal
+        target={profilePhotoTarget}
+        onClose={() => setProfilePhotoTarget(null)}
+      />
     </div>
   );
 };

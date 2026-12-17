@@ -81,6 +81,7 @@ import { DisappearingMessagesPage } from './components/DisappearingMessagesPage'
 import { EditContactPage } from './components/EditContactPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LegalPage } from './components/LegalPage';
+import { ListsFavouritesPage } from './components/ListsFavouritesPage';
 import { NewChatModal, type StartChatInitialView } from './components/NewChatModal';
 import { ReportModal } from './components/ReportModal';
 import { VerifiedBadge } from './components/VerifiedBadge';
@@ -224,6 +225,7 @@ function MeetYouApp() {
     currentSec: number;
     title: string;
   } | null>(null);
+  const [showListsFavouritesPage, setShowListsFavouritesPage] = useState(false);
   const [liveBanner, setLiveBanner] = useState<{ title: string; body: string } | null>(null);
 
   const openStartChat = useCallback((view: StartChatInitialView = 'menu') => {
@@ -1228,12 +1230,12 @@ function MeetYouApp() {
       )}
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Desktop Telegram-Style Frosted Icon Rail */}
+        {/* Desktop Telegram-Style Frosted Navigation Rail */}
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex flex-col items-center justify-between w-[76px] py-4 bg-[#EAF7FC]/85 dark:bg-[#102A43]/90 backdrop-blur-xl border-r border-slate-200/80 dark:border-white/10 shrink-0"
+          className="hidden md:flex flex-col items-center justify-between w-[72px] py-4 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur-2xl border-r border-slate-200/80 dark:border-white/10 shrink-0"
         >
-          <div className="flex flex-col items-center gap-5">
+          <div className="flex flex-col items-center gap-5 w-full">
             <BrandLogo
               size="sm"
               showWordmark={false}
@@ -1241,7 +1243,7 @@ function MeetYouApp() {
               logoUrl={siteConfig.logoUrl}
               accentColor={siteConfig.accentColor}
             />
-            <div className="flex flex-col items-center gap-2">
+            <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
               {desktopRailItems.map((item) => {
                 const isActive = nav === item.id;
                 const badgeCount = item.id === 'chats' ? unreadChatsCount : 0;
@@ -1251,25 +1253,29 @@ function MeetYouApp() {
                     type="button"
                     onClick={() => setNav(item.id)}
                     title={item.label}
-                    className={`relative w-13 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all ${
+                    className={`relative w-full min-h-[52px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors ${
                       isActive
-                        ? 'bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] shadow-md shadow-[#0284C7]/25'
-                        : 'text-[#102A43]/75 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-[#16324F]'
+                        ? 'text-[#007AFF] dark:text-[#50A8EB]'
+                        : 'text-[#8E8E93] dark:text-[#788A99] hover:text-[#102A43] dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-white/5'
                     }`}
                   >
-                    {item.icon}
-                    <span className="text-[9.5px] font-semibold leading-none">{item.label}</span>
-                    {badgeCount > 0 && (
+                    {isActive && (
                       <span
-                        className={`absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center font-mono-tabular ${
-                          isActive
-                            ? 'bg-white text-[#0284C7] dark:bg-[#102A43] dark:text-[#87CEEB]'
-                            : 'bg-[#0284C7] text-white dark:bg-[#87CEEB] dark:text-[#102A43]'
-                        }`}
-                      >
-                        {badgeCount}
-                      </span>
+                        aria-hidden="true"
+                        className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full bg-[#007AFF] dark:bg-[#50A8EB]"
+                      />
                     )}
+                    <div className="relative flex items-center justify-center">
+                      {item.icon}
+                      {badgeCount > 0 && (
+                        <span className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#007AFF] dark:bg-[#50A8EB] text-white text-[9.5px] font-bold flex items-center justify-center font-mono-tabular shadow-xs">
+                          {badgeCount}
+                        </span>
+                      )}
+                    </div>
+                    <span className={`text-[10px] leading-none tracking-tight ${isActive ? 'font-bold' : 'font-medium'}`}>
+                      {item.label}
+                    </span>
                   </button>
                 );
               })}
@@ -1278,14 +1284,22 @@ function MeetYouApp() {
                   type="button"
                   onClick={() => setNav('admin')}
                   title={isFounder ? 'Founder God Console' : 'Admin Console'}
-                  className={`w-13 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all ${
+                  className={`relative w-full min-h-[52px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors ${
                     nav === 'admin'
-                      ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] shadow-md'
-                      : 'text-[#0284C7] dark:text-[#87CEEB] hover:bg-white/80 dark:hover:bg-[#16324F]'
+                      ? 'text-[#007AFF] dark:text-[#50A8EB]'
+                      : 'text-[#8E8E93] dark:text-[#788A99] hover:text-[#007AFF] dark:hover:text-[#50A8EB] hover:bg-slate-100/70 dark:hover:bg-white/5'
                   }`}
                 >
+                  {nav === 'admin' && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full bg-[#007AFF] dark:bg-[#50A8EB]"
+                    />
+                  )}
                   <ShieldCheck className="w-5 h-5" />
-                  <span className="text-[9.5px] font-semibold leading-none">God Mode</span>
+                  <span className={`text-[10px] leading-none tracking-tight ${nav === 'admin' ? 'font-bold' : 'font-medium'}`}>
+                    God Mode
+                  </span>
                 </button>
               )}
             </div>
@@ -1296,11 +1310,11 @@ function MeetYouApp() {
               type="button"
               onClick={handleToggleDarkMode}
               title="Toggle theme"
-              className="w-11 h-11 rounded-2xl hover:bg-white/80 dark:hover:bg-[#16324F] text-[#102A43] dark:text-slate-200 flex items-center justify-center transition-colors"
+              className="w-11 h-11 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-[#8E8E93] dark:text-[#788A99] hover:text-[#102A43] dark:hover:text-white flex items-center justify-center transition-colors"
             >
               {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
-            <button type="button" onClick={() => setNav('settings')} title={profile.displayName} className="rounded-full ring-2 ring-[#0284C7]/25 dark:ring-[#87CEEB]/30">
+            <button type="button" onClick={() => setNav('settings')} title={profile.displayName} className="rounded-full ring-2 ring-[#007AFF]/25 dark:ring-[#50A8EB]/30">
               <Avatar src={profile.photoURL} name={profile.displayName} size="sm" online />
             </button>
           </div>
@@ -2088,6 +2102,7 @@ function MeetYouApp() {
               onProfileUpdated={setProfile}
               onOpenContacts={() => setNav('contacts')}
               onOpenCalls={() => setNav('calls')}
+              onOpenListsFavourites={() => setShowListsFavouritesPage(true)}
               onOpenAdmin={hasAdminAccess ? () => setNav('admin') : undefined}
               onOpenChat={(convId) => {
                 setSelectedConvId(convId);
@@ -2141,13 +2156,13 @@ function MeetYouApp() {
         )}
       </div>
 
-      {/* Telegram-Style Floating Frosted Bottom Tab Bar */}
+      {/* Telegram-Exact Translucent Edge-to-Edge Bottom Tab Bar */}
       {!showMobileChatPane && (
-        <div className="md:hidden px-3 pt-1 pb-safe bg-gradient-to-t from-white via-white/90 to-transparent dark:from-[#0B141A] dark:via-[#0B141A]/90 shrink-0">
-          <nav
-            aria-label="Mobile navigation"
-            className="min-h-[60px] rounded-3xl bg-white/85 dark:bg-[#16222A]/90 backdrop-blur-xl border border-slate-200/90 dark:border-white/10 shadow-lg grid grid-cols-4 items-center px-1.5 py-1"
-          >
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden w-full border-t border-slate-200/80 dark:border-white/10 bg-white/85 dark:bg-[#17212B]/90 backdrop-blur-2xl pb-safe shrink-0"
+        >
+          <div className="grid grid-cols-4 items-center h-[54px] px-1">
             {mobileTabs.map((item) => {
               const isActive = nav === item.id;
               return (
@@ -2155,28 +2170,28 @@ function MeetYouApp() {
                   key={item.id}
                   type="button"
                   onClick={() => setNav(item.id)}
-                  className={`min-h-[48px] relative rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all ${
+                  className={`min-h-[48px] relative flex flex-col items-center justify-center gap-0.5 transition-colors ${
                     isActive
-                      ? 'bg-[#EAF7FC] dark:bg-[#0C5E7B]/45 text-[#0284C7] dark:text-[#87CEEB]'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-[#102A43] dark:hover:text-white'
+                      ? 'text-[#007AFF] dark:text-[#50A8EB]'
+                      : 'text-[#8E8E93] dark:text-[#788A99] hover:text-[#102A43] dark:hover:text-white'
                   }`}
                 >
                   <div className="relative flex items-center justify-center">
                     {item.icon}
                     {item.badge && item.badge > 0 ? (
-                      <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] text-[9px] font-bold flex items-center justify-center font-mono-tabular shadow-xs">
+                      <span className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#007AFF] dark:bg-[#50A8EB] text-white text-[9.5px] font-bold flex items-center justify-center font-mono-tabular">
                         {item.badge}
                       </span>
                     ) : null}
                   </div>
-                  <span className={`text-[10.5px] leading-tight ${isActive ? 'font-bold' : 'font-semibold'}`}>
+                  <span className={`text-[10.5px] leading-tight tracking-tight ${isActive ? 'font-semibold' : 'font-medium'}`}>
                     {item.label}
                   </span>
                 </button>
               );
             })}
-          </nav>
-        </div>
+          </div>
+        </nav>
       )}
 
 
@@ -2847,7 +2862,9 @@ function MeetYouApp() {
           isBlocked={blockedUids.has(editContactPage.peer.uid)}
           appName={siteConfig.appName}
           onBack={() => setEditContactPage(null)}
-          onSaved={() => void refreshWorkspaceData()}
+          onSaved={async () => {
+            await refreshWorkspaceData();
+          }}
           onReportPeer={(peer) => {
             setEditContactPage(null);
             setReportChatUser(peer);
@@ -2862,6 +2879,30 @@ function MeetYouApp() {
           title={disappearingPage.title}
           onBack={() => setDisappearingPage(null)}
           onUpdated={() => void refreshWorkspaceData()}
+        />
+      )}
+
+      {showListsFavouritesPage && profile && (
+        <ListsFavouritesPage
+          currentUser={profile}
+          chats={chats}
+          contacts={contacts}
+          favourites={favourites}
+          onlineUids={onlineUids}
+          onBack={() => setShowListsFavouritesPage(false)}
+          onProfileUpdated={setProfile}
+          onDataChanged={() => refreshWorkspaceData()}
+          onOpenChat={(convId) => {
+            setShowListsFavouritesPage(false);
+            setSelectedConvId(convId);
+            setNav('chats');
+          }}
+          onOpenListInChats={(listId) => {
+            setShowListsFavouritesPage(false);
+            setChatFilter(listId);
+            setNav('chats');
+          }}
+          onStartCall={startCall}
         />
       )}
 

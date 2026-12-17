@@ -7,6 +7,7 @@ import {
   Bookmark,
   Building2,
   CheckCircle2,
+  Code,
   Download,
   Edit3,
   ExternalLink,
@@ -54,6 +55,8 @@ import {
   adminDeleteMessage,
   adminDeleteOfficialDropApi,
   adminDeleteUserApi,
+  adminEditMessageApi,
+  adminEditOfficialDropApi,
   adminEnterOfficialAccountApi,
   adminExportBackupApi,
   adminFetchConversationMessages,
@@ -63,6 +66,7 @@ import {
   adminInspectUser,
   adminJoinConversationApi,
   adminOfficialMessageAllApi,
+  adminResetSiteConfigApi,
   adminSaveSiteConfigApi,
   adminUpdateConversationApi,
   adminUpdateReportApi,
@@ -86,7 +90,7 @@ import {
 import { isVideoUrl, uploadMediaFile } from '../lib/media';
 import { wsClient } from '../lib/wsClient';
 import { Avatar } from './Avatar';
-import { BrandLogo } from './BrandLogo';
+import { BrandLogo, downloadLogoToDevice } from './BrandLogo';
 import {
   formatPrivateNumber,
   formatTimestampShort,
@@ -284,7 +288,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Website CMS Editor State
   const [cmsDraft, setCmsDraft] = useState<SiteConfig>(siteConfig);
-  const [cmsSubTab, setCmsSubTab] = useState<'brand' | 'chatview' | 'welcome' | 'legal' | 'features' | 'controls'>('brand');
+  const [cmsSubTab, setCmsSubTab] = useState<'brand' | 'chatview' | 'welcome' | 'legal' | 'features' | 'controls' | 'json'>('brand');
+  const [rawConfigJson, setRawConfigJson] = useState(() => JSON.stringify(siteConfig, null, 2));
+  const [confirmResetSite, setConfirmResetSite] = useState(false);
   const [newFaqQ, setNewFaqQ] = useState('');
   const [newFaqA, setNewFaqA] = useState('');
   const [newFeature, setNewFeature] = useState({
@@ -328,6 +334,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [convInspectLoading, setConvInspectLoading] = useState(false);
   const [injectText, setInjectText] = useState('');
   const [injectType, setInjectType] = useState<'text' | 'system'>('text');
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editMsgText, setEditMsgText] = useState('');
+  const [savingEditMsg, setSavingEditMsg] = useState(false);
 
   // Report Resolution Notes
   const [reportNotes, setReportNotes] = useState<Record<string, string>>({});
@@ -351,9 +360,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const officialAvatarInputRef = useRef<HTMLInputElement | null>(null);
   const [officialSending, setOfficialSending] = useState(false);
   const [deletingDropId, setDeletingDropId] = useState<string | null>(null);
+  const [editingDropId, setEditingDropId] = useState<string | null>(null);
+  const [editDropForm, setEditDropForm] = useState<{
+    title: string;
+    text: string;
+    mediaUrl: string;
+    mediaType: 'image' | 'video' | '';
+    ctaLabel: string;
+    ctaUrl: string;
+  }>({
+    title: '',
+    text: '',
+    mediaUrl: '',
+    mediaType: '',
+    ctaLabel: '',
+    ctaUrl: '',
+  });
+  const [savingEditDrop, setSavingEditDrop] = useState(false);
+  const [editDropMediaUploading, setEditDropMediaUploading] = useState(false);
+  const editDropMediaInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setCmsDraft(siteConfig);
+    setRawConfigJson(JSON.stringify(siteConfig, null, 2));
   }, [siteConfig]);
 
   const flash = (msg: string) => {
@@ -509,7 +538,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               ? false
               : null,
       };
-      if (editForm.clearPassword && editForm.role === 'user') {
+      if (editForm.clearPassword && editingUser.uid !== currentUser.uid) {
         payload.clearPassword = true;
       } else if (editForm.newPassword.trim()) {
         if (editForm.newPassword.trim().length < 6) {
@@ -652,11 +681,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       const saved = await adminSaveSiteConfigApi(cmsDraft);
       setCmsDraft(saved);
+      setRawConfigJson(JSON.stringify(saved, null, 2));
       onSiteConfigUpdated(saved);
       flash('Website settings saved and pushed live to all connected clients.');
       void refreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save website settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApplyRawJson = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const parsed = JSON.parse(rawConfigJson) as Partial<SiteConfig>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('JSON configuration must be a valid object.');
+      }
+      const saved = await adminSaveSiteConfigApi(parsed);
+      setCmsDraft(saved);
+      setRawConfigJson(JSON.stringify(saved, null, 2));
+      onSiteConfigUpdated(saved);
+      flash('Raw SiteConfig JSON applied live across the website!');
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid JSON configuration.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResetSiteDefaults = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await adminResetSiteConfigApi();
+      setCmsDraft(saved);
+      setRawConfigJson(JSON.stringify(saved, null, 2));
+      setConfirmResetSite(false);
+      onSiteConfigUpdated(saved);
+      flash('Website restored to factory defaults.');
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to restore website defaults.');
     } finally {
       setSaving(false);
     }
@@ -715,6 +784,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       flash('Message deleted from conversation.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete message.');
+    }
+  };
+
+  const handleAdminEditMsg = async (convId: string, msgId: string) => {
+    const trimmed = editMsgText.trim();
+    if (!trimmed) {
+      setError('Message text cannot be empty.');
+      return;
+    }
+    setSavingEditMsg(true);
+    setError(null);
+    try {
+      const updated = await adminEditMessageApi(convId, msgId, { text: trimmed });
+      setInspectingConv((prev) =>
+        prev
+          ? {
+              ...prev,
+              messages: prev.messages.map((m) => (m.id === msgId ? { ...m, ...updated } : m)),
+            }
+          : null,
+      );
+      setEditingMsgId(null);
+      setEditMsgText('');
+      flash('Message edited live in conversation.');
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to edit message.');
+    } finally {
+      setSavingEditMsg(false);
     }
   };
 
@@ -1175,8 +1273,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         officialNoticeText: cmsDraft.officialNoticeText || '',
         officialLearnMoreText: cmsDraft.officialLearnMoreText || 'Learn more',
         officialLearnMoreUrl: cmsDraft.officialLearnMoreUrl || '',
+        officialWelcomeTitle: cmsDraft.officialWelcomeTitle || '',
+        officialWelcomeBody: cmsDraft.officialWelcomeBody || '',
+        officialBannerLink: cmsDraft.officialBannerLink || '',
       });
       setCmsDraft(saved);
+      setRawConfigJson(JSON.stringify(saved, null, 2));
       onSiteConfigUpdated(saved);
       flash('Official account display & notice updated live for every member.');
       void refreshData();
@@ -1252,6 +1354,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleSaveEditedDrop = async (dropId: string) => {
+    if (!editDropForm.text.trim() && !editDropForm.title.trim() && !editDropForm.mediaUrl.trim()) {
+      setError('Official drop must have a headline, text, or media.');
+      return;
+    }
+    setSavingEditDrop(true);
+    setError(null);
+    try {
+      const res = await adminEditOfficialDropApi(dropId, {
+        title: editDropForm.title.trim(),
+        text: editDropForm.text.trim(),
+        mediaUrl: editDropForm.mediaUrl.trim(),
+        mediaType: editDropForm.mediaUrl.trim() ? editDropForm.mediaType || 'image' : undefined,
+        ctaLabel: editDropForm.ctaLabel.trim(),
+        ctaUrl: editDropForm.ctaUrl.trim(),
+      });
+      setOfficialSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              broadcastDrops: (prev.broadcastDrops || []).map((d) => (d.id === dropId ? res.drop : d)),
+            }
+          : prev,
+      );
+      setEditingDropId(null);
+      flash(`Updated official drop across ${res.updatedMessages} chat message(s).`);
+      void refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update official drop.');
+    } finally {
+      setSavingEditDrop(false);
+    }
+  };
+
   const handleDeleteOfficialDrop = async (dropId: string) => {
     setDeletingDropId(dropId);
     setError(null);
@@ -1265,6 +1401,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             }
           : prev,
       );
+      if (editingDropId === dropId) setEditingDropId(null);
       flash(`Removed official drop everywhere (${res.removedMessages} chat message(s) deleted).`);
       void refreshData();
     } catch (err) {
@@ -1299,13 +1436,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             appName={siteConfig.appName}
             logoUrl={siteConfig.logoUrl}
             accentColor={siteConfig.accentColor}
+            downloadable
+            onDownloaded={() => flash(`Saved ${siteConfig.appName} logo to your device.`)}
           />
           <div className="min-w-0">
             <div className="font-display font-bold text-sm text-[#102A43] dark:text-white truncate">
               {siteConfig.appName} Founder
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              All-Seeing God-Mode Console
+              Tap logo to save · God-Mode
             </div>
           </div>
         </div>
@@ -2408,11 +2547,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   { id: 'legal' as const, label: 'Terms & Privacy', icon: <Lock className="w-3.5 h-3.5" /> },
                   { id: 'features' as const, label: 'Welcome, FAQ & Features', icon: <Sparkles className="w-3.5 h-3.5" /> },
                   { id: 'controls' as const, label: 'Platform Controls', icon: <Sliders className="w-3.5 h-3.5" /> },
+                  { id: 'json' as const, label: 'God-Mode JSON & Reset', icon: <Code className="w-3.5 h-3.5" /> },
                 ].map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setCmsSubTab(tab.id)}
+                    onClick={() => {
+                      setCmsSubTab(tab.id);
+                      if (tab.id === 'json') {
+                        setRawConfigJson(JSON.stringify(cmsDraft, null, 2));
+                      }
+                    }}
                     className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
                       cmsSubTab === tab.id
                         ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43] border-transparent'
@@ -2428,7 +2573,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
                 {cmsSubTab === 'brand' && (
                   <div className="space-y-5">
-                    {/* App Logo Upload, Live Preview & Saved Logos Library */}
+                    {/* App Logo Upload, Live Preview, Direct Device Download & Saved Logos Library */}
                     <div className="p-4 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
@@ -2437,13 +2582,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             appName={cmsDraft.appName}
                             logoUrl={cmsDraft.logoUrl}
                             accentColor={cmsDraft.accentColor}
+                            downloadable
+                            onDownloaded={() => flash(`Saved ${cmsDraft.appName} logo directly to your device.`)}
                           />
                           <div>
                             <div className="text-xs font-bold text-[#102A43] dark:text-white">
-                              Custom App Logo
+                              Custom App Logo (Tap Logo to Save)
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Replaces the default emblem across welcome, login, sidebar, and splash screens.
+                              Replaces the default emblem everywhere. Tap the logo above or Save to Device to download it directly.
                             </div>
                           </div>
                         </div>
@@ -2470,6 +2617,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               }
                             }}
                           />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadLogoToDevice(cmsDraft.appName, cmsDraft.logoUrl).then(() =>
+                                flash(`Saved ${cmsDraft.appName} logo directly to your device.`),
+                              )
+                            }
+                            className="min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Save Logo to Device</span>
+                          </button>
                           <button
                             type="button"
                             disabled={logoUploading}
@@ -3438,6 +3597,94 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
 
+                {cmsSubTab === 'json' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                          Supreme God-Mode Raw SiteConfig JSON Editor
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Directly edit every single property of the website configuration in one place and push live instantly.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              const formatted = JSON.stringify(JSON.parse(rawConfigJson), null, 2);
+                              setRawConfigJson(formatted);
+                              flash('Formatted JSON.');
+                            } catch {
+                              setError('Cannot format: JSON syntax error.');
+                            }
+                          }}
+                          className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-white"
+                        >
+                          Format JSON
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleApplyRawJson()}
+                          className="min-h-[36px] px-4 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>Apply JSON Live</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <textarea
+                      rows={18}
+                      value={rawConfigJson}
+                      onChange={(e) => setRawConfigJson(e.target.value)}
+                      spellCheck={false}
+                      className="w-full p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#0B1929] text-sky-200 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0284C7]"
+                    />
+
+                    <div className="p-4 rounded-2xl bg-red-50/70 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-bold text-red-700 dark:text-red-300">
+                          Factory Reset Website Configuration
+                        </div>
+                        <div className="text-[11px] text-red-600/90 dark:text-red-300/80">
+                          Restores app name, colors, chat defaults, Official Account texts, FAQ, and toggles to clean factory defaults without deleting users or chats.
+                        </div>
+                      </div>
+                      {confirmResetSite ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmResetSite(false)}
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleResetSiteDefaults()}
+                            className="min-h-[36px] px-3.5 rounded-xl bg-red-600 text-white text-xs font-bold"
+                          >
+                            {saving ? 'Resetting...' : 'Confirm Factory Reset'}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmResetSite(true)}
+                          className="min-h-[36px] px-3.5 rounded-xl bg-red-600/90 hover:bg-red-600 text-white text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Reset Website to Defaults</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100 dark:border-slate-800">
                   <button
                     type="button"
@@ -3716,6 +3963,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
 
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Welcome Card Title
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.officialWelcomeTitle ?? ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialWelcomeTitle: e.target.value })}
+                        placeholder={`Official ${cmsDraft.appName} Chat`}
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Official Website / Banner Link
+                      </label>
+                      <input
+                        type="text"
+                        value={cmsDraft.officialBannerLink ?? ''}
+                        onChange={(e) => setCmsDraft({ ...cmsDraft, officialBannerLink: e.target.value })}
+                        placeholder="https://... shown in Official Account Info"
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs font-mono-tabular text-[#102A43] dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                      Official Welcome Card Message
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={cmsDraft.officialWelcomeBody ?? ''}
+                      onChange={(e) => setCmsDraft({ ...cmsDraft, officialWelcomeBody: e.target.value })}
+                      placeholder="Welcome copy shown inside Official chat and info panel..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                    />
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex-1 min-w-[220px] flex items-center gap-2 px-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929]">
                       <Link2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -3844,49 +4131,175 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {officialSummary?.broadcastDrops && officialSummary.broadcastDrops.length > 0 && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      Official Broadcast Drops ({officialSummary.broadcastDrops.length})
+                      Official Broadcast Drops ({officialSummary.broadcastDrops.length}) — Edit or Delete Everywhere
                     </div>
-                    <div className="max-h-56 overflow-y-auto space-y-2">
-                      {officialSummary.broadcastDrops.map((drop) => (
-                        <div
-                          key={drop.id}
-                          className="flex items-start justify-between gap-3 text-xs px-3 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800"
-                        >
-                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                            {drop.mediaUrl &&
-                              (drop.mediaType === 'video' ? (
-                                <video src={drop.mediaUrl} muted playsInline className="w-12 h-12 rounded-lg object-cover bg-black shrink-0" />
-                              ) : (
-                                <img src={drop.mediaUrl} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />
-                              ))}
-                            <div className="min-w-0 flex-1">
-                              {drop.title && (
-                                <div className="font-bold text-[#102A43] dark:text-white truncate">{drop.title}</div>
-                              )}
-                              <div className="text-[#102A43] dark:text-slate-100 break-words">
-                                {drop.text || (drop.mediaType === 'video' ? 'Official Video Drop' : 'Official Photo Drop')}
-                              </div>
-                              {drop.ctaLabel && (
-                                <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                                  CTA: {drop.ctaLabel} {drop.ctaUrl ? `(${drop.ctaUrl})` : ''}
-                                </div>
-                              )}
-                              <div className="text-[10px] font-mono-tabular text-slate-400 mt-0.5">
-                                {formatTimestampShort(drop.createdAt)} · Visible to all &amp; new users
-                              </div>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={deletingDropId === drop.id}
-                            onClick={() => void handleDeleteOfficialDrop(drop.id)}
-                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-[11px] font-semibold flex items-center gap-1 shrink-0 disabled:opacity-50"
+                    <input
+                      ref={editDropMediaInputRef}
+                      type="file"
+                      accept="image/*,video/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setEditDropMediaUploading(true);
+                        setError(null);
+                        try {
+                          const uploaded = await uploadMediaFile(file, file.name);
+                          setEditDropForm((prev) => ({
+                            ...prev,
+                            mediaUrl: uploaded.mediaUrl,
+                            mediaType: file.type.startsWith('video/') ? 'video' : 'image',
+                          }));
+                          flash('Replaced media on Official drop editor.');
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Unable to upload drop media.');
+                        } finally {
+                          setEditDropMediaUploading(false);
+                        }
+                      }}
+                    />
+                    <div className="max-h-96 overflow-y-auto space-y-2">
+                      {officialSummary.broadcastDrops.map((drop) => {
+                        const isEditing = editingDropId === drop.id;
+                        return (
+                          <div
+                            key={drop.id}
+                            className="text-xs px-3 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200/70 dark:border-slate-800 space-y-2.5"
                           >
-                            <Trash2 className="w-3 h-3" />
-                            <span>{deletingDropId === drop.id ? 'Removing...' : 'Delete Everywhere'}</span>
-                          </button>
-                        </div>
-                      ))}
+                            {isEditing ? (
+                              <div className="space-y-2.5">
+                                <input
+                                  type="text"
+                                  value={editDropForm.title}
+                                  onChange={(e) => setEditDropForm({ ...editDropForm, title: e.target.value })}
+                                  placeholder="Optional headline"
+                                  className="w-full min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs font-semibold text-[#102A43] dark:text-white"
+                                />
+                                <textarea
+                                  rows={2}
+                                  value={editDropForm.text}
+                                  onChange={(e) => setEditDropForm({ ...editDropForm, text: e.target.value })}
+                                  placeholder="Drop message body..."
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                                />
+                                <div className="grid sm:grid-cols-2 gap-2">
+                                  <input
+                                    type="text"
+                                    value={editDropForm.ctaLabel}
+                                    onChange={(e) => setEditDropForm({ ...editDropForm, ctaLabel: e.target.value })}
+                                    placeholder="CTA Button Label"
+                                    className="min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs text-[#102A43] dark:text-white"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editDropForm.ctaUrl}
+                                    onChange={(e) => setEditDropForm({ ...editDropForm, ctaUrl: e.target.value })}
+                                    placeholder="CTA URL"
+                                    className="min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#102A43] text-xs font-mono-tabular text-[#102A43] dark:text-white"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={editDropMediaUploading}
+                                      onClick={() => editDropMediaInputRef.current?.click()}
+                                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#102A43] text-[11px] font-semibold flex items-center gap-1"
+                                    >
+                                      <Upload className="w-3 h-3" />
+                                      <span>{editDropMediaUploading ? 'Uploading...' : editDropForm.mediaUrl ? 'Replace Media' : 'Add Media'}</span>
+                                    </button>
+                                    {editDropForm.mediaUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditDropForm({ ...editDropForm, mediaUrl: '', mediaType: '' })}
+                                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-[11px] font-semibold"
+                                      >
+                                        Clear Media
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingDropId(null)}
+                                      className="min-h-[32px] px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={savingEditDrop || editDropMediaUploading}
+                                      onClick={() => void handleSaveEditedDrop(drop.id)}
+                                      className="min-h-[32px] px-3 py-1 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                                    >
+                                      <Save className="w-3 h-3" />
+                                      <span>{savingEditDrop ? 'Saving...' : 'Save Drop'}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                  {drop.mediaUrl &&
+                                    (drop.mediaType === 'video' ? (
+                                      <video src={drop.mediaUrl} muted playsInline className="w-12 h-12 rounded-lg object-cover bg-black shrink-0" />
+                                    ) : (
+                                      <img src={drop.mediaUrl} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />
+                                    ))}
+                                  <div className="min-w-0 flex-1">
+                                    {drop.title && (
+                                      <div className="font-bold text-[#102A43] dark:text-white truncate">{drop.title}</div>
+                                    )}
+                                    <div className="text-[#102A43] dark:text-slate-100 break-words">
+                                      {drop.text || (drop.mediaType === 'video' ? 'Official Video Drop' : 'Official Photo Drop')}
+                                    </div>
+                                    {drop.ctaLabel && (
+                                      <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                                        CTA: {drop.ctaLabel} {drop.ctaUrl ? `(${drop.ctaUrl})` : ''}
+                                      </div>
+                                    )}
+                                    <div className="text-[10px] font-mono-tabular text-slate-400 mt-0.5">
+                                      {formatTimestampShort(drop.createdAt)} · Visible to all &amp; new users
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingDropId(drop.id);
+                                      setEditDropForm({
+                                        title: drop.title || '',
+                                        text: drop.text || '',
+                                        mediaUrl: drop.mediaUrl || '',
+                                        mediaType: (drop.mediaType as 'image' | 'video' | undefined) || '',
+                                        ctaLabel: drop.ctaLabel || '',
+                                        ctaUrl: drop.ctaUrl || '',
+                                      });
+                                    }}
+                                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[11px] font-semibold flex items-center gap-1"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingDropId === drop.id}
+                                    onClick={() => void handleDeleteOfficialDrop(drop.id)}
+                                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>{deletingDropId === drop.id ? 'Removing...' : 'Delete'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -3894,10 +4307,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {officialSummary && officialSummary.recentDispatches.length > 0 && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      Recent Official DMs
+                      Recent Official DMs (Tap to Edit / Delete Messages)
                     </div>
-                    <div className="max-h-36 overflow-y-auto space-y-1">
-                      {officialSummary.recentDispatches.slice(0, 6).map((d) => (
+                    <div className="max-h-40 overflow-y-auto space-y-1">
+                      {officialSummary.recentDispatches.slice(0, 8).map((d) => (
                         <div
                           key={d.id}
                           className="flex items-center justify-between gap-2 text-xs px-3 py-1.5 rounded-lg bg-[#F4F6F8] dark:bg-[#0B1929]"
@@ -3905,9 +4318,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <span className="truncate text-[#102A43] dark:text-slate-200">
                             <span className="font-semibold text-[#0284C7] dark:text-[#87CEEB]">To {d.recipientName}:</span> {d.text}
                           </span>
-                          <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
-                            {formatTimestampShort(d.createdAt)}
-                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[10px] font-mono-tabular text-slate-400">
+                              {formatTimestampShort(d.createdAt)}
+                            </span>
+                            {d.convId && (
+                              <button
+                                type="button"
+                                onClick={() => void openInspectConv(d.convId)}
+                                className="px-2 py-0.5 rounded-md bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[10px] font-semibold"
+                              >
+                                Edit / Read
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -4272,15 +4696,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           {m.text || (m.e2ee ? '[End-to-End Encrypted Ciphertext Payload]' : m.mediaName || 'Attachment')}
                         </p>
                       )}
+                      {editingMsgId === m.id && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={editMsgText}
+                            onChange={(e) => setEditMsgText(e.target.value)}
+                            placeholder="Edit message text..."
+                            className="flex-1 min-w-[180px] min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-xs text-[#102A43] dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingEditMsg}
+                            onClick={() => void handleAdminEditMsg(inspectingConv.conversation.id, m.id)}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold"
+                          >
+                            {savingEditMsg ? 'Saving...' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMsgId(null);
+                              setEditMsgText('');
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleAdminDeleteMsg(inspectingConv.conversation.id, m.id)}
-                      title="Delete message permanently"
-                      className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {!m.deletedForAll && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMsgId(m.id);
+                            setEditMsgText(m.text || '');
+                          }}
+                          title="Edit message text"
+                          className="p-2 rounded-lg text-[#0284C7] dark:text-[#87CEEB] hover:bg-[#EAF7FC] dark:hover:bg-[#16324F]"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleAdminDeleteMsg(inspectingConv.conversation.id, m.id)}
+                        title="Delete message permanently"
+                        className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))
               )}
@@ -4605,7 +5073,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   placeholder="Leave blank to keep existing password (min 6 chars if setting)"
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm disabled:opacity-50"
                 />
-                {editForm.role === 'user' && (
+                {editingUser.uid !== currentUser.uid && (
                   <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
                     <input
                       type="checkbox"
