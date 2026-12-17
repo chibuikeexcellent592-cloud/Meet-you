@@ -14,6 +14,7 @@ import {
   Download,
   ExternalLink,
   Fingerprint,
+  Globe,
   Heart,
   HelpCircle,
   KeyRound,
@@ -79,6 +80,15 @@ import {
   type MessageFontSize,
 } from '../lib/appearance';
 import { safeCopyText } from '../lib/browserCompat';
+import {
+  SUPPORTED_LANGUAGES,
+  getLanguageLabel,
+  normalizeLanguageCode,
+  setAppLanguage,
+  tr,
+  useAppLanguage,
+  type AppLanguageCode,
+} from '../lib/i18n';
 import { formatFileSize, isVideoUrl, uploadMediaFile } from '../lib/media';
 import { requestBrowserNotificationPermission } from '../lib/notifications';
 import { wsClient } from '../lib/wsClient';
@@ -196,6 +206,7 @@ type ActiveSubSheet =
   | 'stickers'
   | 'appearance'
   | 'notifications'
+  | 'language'
   | 'storage'
   | 'free-up-storage'
   | 'invite'
@@ -219,9 +230,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenChat,
   onLoggedOut,
 }) => {
+  const appLang = useAppLanguage();
   const [activeSheet, setActiveSheet] = useState<ActiveSubSheet>(() =>
     initialOpenStorage ? 'free-up-storage' : initialOpenAppearance ? 'appearance' : null,
   );
+  const [savingLang, setSavingLang] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [showSearchBar, setShowSearchBar] = useState(false);
 
@@ -475,6 +488,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setError(null);
     try {
@@ -484,6 +498,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       flash('Profile photo updated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to upload photo.');
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    setError(null);
+    try {
+      const updated = await updateMyProfile({ photoURL: '' });
+      onProfileUpdated(updated);
+      flash('Profile photo removed.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove photo.');
+    }
+  };
+
+  const handleSelectLanguage = async (code: AppLanguageCode) => {
+    setError(null);
+    setAppLanguage(code);
+    setSavingLang(true);
+    try {
+      const updated = await updateMyProfile({ language: code });
+      onProfileUpdated(updated);
+      flash(`Language changed to ${getLanguageLabel(code)}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Saved language locally.');
+    } finally {
+      setSavingLang(false);
     }
   };
 
@@ -747,14 +787,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const group1: MenuItem[] = [
     {
       id: 'favourites',
-      label: 'Lists & Favourites',
+      label: tr(appLang, 'listsFavourites'),
       detail: favourites.length ? `${favourites.length}` : undefined,
       icon: <ListChecks className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('favourites'),
     },
     {
       id: 'devices',
-      label: 'Linked devices',
+      label: tr(appLang, 'linkedDevices'),
       detail: `${currentUser.sessions?.length || 1}`,
       icon: <Laptop className="w-4.5 h-4.5" />,
       onClick: () => {
@@ -767,14 +807,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const group2: MenuItem[] = [
     {
       id: 'account',
-      label: 'Account',
+      label: tr(appLang, 'account'),
       detail: currentUser.twoStepEnabled ? '2FA On' : currentUser.hasPassword ? 'Protected' : 'No password',
       icon: <Lock className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('account'),
     },
     {
       id: 'privacy',
-      label: 'Privacy',
+      label: tr(appLang, 'privacy'),
       icon: <Shield className="w-4.5 h-4.5" />,
       onClick: () => {
         setPrivacySubView('main');
@@ -783,28 +823,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
     {
       id: 'appearance',
-      label: 'Chat Appearance & Theme',
+      label: tr(appLang, 'appearance'),
       detail: darkMode ? 'Dark' : 'Light',
       icon: <Palette className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('appearance'),
     },
     {
+      id: 'language',
+      label: tr(appLang, 'language'),
+      detail: getLanguageLabel(currentUser.language || appLang),
+      icon: <Globe className="w-4.5 h-4.5" />,
+      onClick: () => setActiveSheet('language'),
+    },
+    {
       id: 'stickers',
-      label: 'Sticker Studio',
+      label: tr(appLang, 'stickerStudio'),
       detail: `${myCustomStickers.length} custom`,
       icon: <StickerIcon className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('stickers'),
     },
     {
       id: 'notifications',
-      label: 'Notifications',
+      label: tr(appLang, 'notifications'),
       detail: notifPerm === 'granted' ? 'On' : 'Off',
       icon: <Bell className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('notifications'),
     },
     {
       id: 'storage',
-      label: 'Storage and data',
+      label: tr(appLang, 'storageData'),
       icon: <Database className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('storage'),
     },
@@ -812,7 +859,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       ? [
           {
             id: 'contacts',
-            label: 'Contacts directory',
+            label: tr(appLang, 'contactsDir'),
             detail: `${contacts.length}`,
             icon: <Users className="w-4.5 h-4.5" />,
             onClick: onOpenContacts,
@@ -895,13 +942,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {currentUser.moodNote || "Right now I'm..."}
           </button>
 
-          <label className="relative cursor-pointer group">
-            <Avatar src={currentUser.photoURL} name={currentUser.displayName} size="xl" />
-            <span className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-[#0284C7] text-white border-2 border-white dark:border-[#0B141A] flex items-center justify-center">
-              <Camera className="w-3.5 h-3.5" />
-            </span>
-            <input type="file" accept="image/*" onChange={handlePhotoChange} className="hidden" />
-          </label>
+          <div className="relative inline-block">
+            <label className="relative cursor-pointer group block">
+              <Avatar src={currentUser.photoURL} name={currentUser.displayName} size="xl" />
+              <span className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-[#0284C7] text-white border-2 border-white dark:border-[#0B141A] flex items-center justify-center">
+                <Camera className="w-3.5 h-3.5" />
+              </span>
+              <input type="file" accept="image/*" onChange={handlePhotoChange} className="hidden" />
+            </label>
+            {currentUser.photoURL && (
+              <button
+                type="button"
+                onClick={() => void handleRemovePhoto()}
+                title={tr(appLang, 'removePhoto')}
+                aria-label={tr(appLang, 'removePhoto')}
+                className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-red-500 dark:text-red-400 hover:underline"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>{tr(appLang, 'removePhoto')}</span>
+              </button>
+            )}
+          </div>
 
           <button
             type="button"
@@ -1148,7 +1209,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <div className="flex items-center gap-3.5 text-[#102A43] dark:text-white">
               <Heart className="w-4.5 h-4.5 text-slate-500 dark:text-slate-300" />
-              <span className="text-sm font-medium">Invite a friend</span>
+              <span className="text-sm font-medium">{tr(appLang, 'inviteFriend')}</span>
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400" />
           </button>
@@ -1160,7 +1221,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <div className="flex items-center gap-3.5 text-[#102A43] dark:text-white">
               <HelpCircle className="w-4.5 h-4.5 text-slate-500 dark:text-slate-300" />
-              <span className="text-sm font-medium">Help &amp; policies</span>
+              <span className="text-sm font-medium">{tr(appLang, 'helpPolicies')}</span>
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400" />
           </button>
@@ -1172,7 +1233,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <div className="flex items-center gap-3.5">
               <LogOut className="w-4.5 h-4.5" />
-              <span className="text-sm font-semibold">Sign out</span>
+              <span className="text-sm font-semibold">{tr(appLang, 'signOut')}</span>
             </div>
             <ChevronRight className="w-4 h-4" />
           </button>
@@ -1214,18 +1275,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       : activeSheet === 'stickers'
                         ? 'Sticker Studio'
                         : activeSheet === 'appearance'
-                          ? 'Chat Appearance & Theme'
-                          : activeSheet === 'storage'
-                            ? 'Storage and data'
-                            : activeSheet === 'free-up-storage'
-                              ? 'Free up storage'
-                              : activeSheet === 'profile'
-                                ? 'Profile'
-                                : activeSheet === 'invite'
-                                  ? 'Invite Friends'
-                                  : activeSheet === 'help'
-                                    ? 'Terms & Privacy'
-                                    : activeSheet.charAt(0).toUpperCase() + activeSheet.slice(1)}
+                          ? tr(appLang, 'appearance')
+                          : activeSheet === 'language'
+                            ? tr(appLang, 'language')
+                            : activeSheet === 'storage'
+                              ? tr(appLang, 'storageData')
+                              : activeSheet === 'free-up-storage'
+                                ? 'Free up storage'
+                                : activeSheet === 'profile'
+                                  ? tr(appLang, 'profile')
+                                  : activeSheet === 'invite'
+                                    ? 'Invite Friends'
+                                    : activeSheet === 'help'
+                                      ? 'Terms & Privacy'
+                                      : activeSheet.charAt(0).toUpperCase() + activeSheet.slice(1)}
               </h2>
               <button
                 type="button"
@@ -1460,13 +1523,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {activeSheet === 'profile' && (
               <form onSubmit={handleSaveProfile} className="space-y-5">
-                {/* Centered Avatar + Edit photo matching IMG_7001 */}
+                {/* Centered Avatar + Edit photo + Remove photo */}
                 <div className="flex flex-col items-center gap-2.5 pt-1">
                   <Avatar src={currentUser.photoURL} name={displayName || currentUser.displayName} size="xl" />
-                  <label className="text-sm font-semibold text-[#0284C7] dark:text-[#87CEEB] cursor-pointer hover:underline">
-                    Edit photo
-                    <input type="file" accept="image/*" onChange={handlePhotoChange} className="hidden" />
-                  </label>
+                  <div className="flex items-center gap-4">
+                    <label className="text-sm font-semibold text-[#0284C7] dark:text-[#87CEEB] cursor-pointer hover:underline">
+                      {tr(appLang, 'editPhoto')}
+                      <input type="file" accept="image/*" onChange={handlePhotoChange} className="hidden" />
+                    </label>
+                    {currentUser.photoURL && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemovePhoto()}
+                        className="text-sm font-semibold text-red-500 dark:text-red-400 hover:underline flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{tr(appLang, 'removePhoto')}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Grouped Profile Card matching IMG_7001 */}
@@ -1593,9 +1668,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <button type="submit" className="w-full min-h-[44px] rounded-xl bg-[#0284C7] text-white text-xs font-semibold">
-                  Save Profile
+                  {tr(appLang, 'saveProfile')}
                 </button>
               </form>
+            )}
+
+            {activeSheet === 'language' && (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400 px-1">
+                  Choose your preferred language for MEET YOU menus, chats, and settings.
+                </p>
+                <div className="bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-200/70 dark:divide-slate-800 overflow-hidden max-h-[55vh] overflow-y-auto">
+                  {SUPPORTED_LANGUAGES.map((langOpt) => {
+                    const currentCode = normalizeLanguageCode(currentUser.language || appLang);
+                    const isSelected = currentCode === langOpt.code;
+                    return (
+                      <button
+                        key={langOpt.code}
+                        type="button"
+                        disabled={savingLang}
+                        onClick={() => void handleSelectLanguage(langOpt.code)}
+                        className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/60 dark:hover:bg-[#16324F]/40 transition-colors"
+                      >
+                        <div>
+                          <div className="text-sm font-semibold text-[#102A43] dark:text-white">
+                            {langOpt.nativeName}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {langOpt.name}
+                          </div>
+                        </div>
+                        {isSelected && <Check className="w-4.5 h-4.5 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
 
             {activeSheet === 'favourites' && (

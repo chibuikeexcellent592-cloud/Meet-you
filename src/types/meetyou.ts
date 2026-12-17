@@ -68,6 +68,7 @@ export interface UserProfile {
   silenceUnknownCallers?: boolean;
   privacyCheckupDismissed?: boolean;
   countryCode?: string;
+  language?: string;
   themePreference?: 'light' | 'dark';
   chatAppearance?: ChatAppearanceConfig;
   customCallVideoUrl?: string;
@@ -116,6 +117,7 @@ export interface UserChatPointer {
   peerUid?: string;
   peerNumber?: string;
   peerVerified?: boolean;
+  isOfficialSystemAccount?: boolean;
   lastMessageText?: string;
   lastMessageSenderId?: string;
   lastMessageStatus?: 'sent' | 'delivered' | 'read';

@@ -30,7 +30,6 @@ import {
   LogOut,
   MapPin,
   Mic,
-  MoreVertical,
   Palette,
   Pause,
   Phone,
@@ -541,7 +540,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [joiningInviteMsgId, setJoiningInviteMsgId] = useState<string | null>(null);
 
   // Telegram & Advanced WhatsApp features
-  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [searchFilterType, setSearchFilterType] = useState<'all' | 'media' | 'docs' | 'links' | 'text'>('all');
   const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(new Set());
   const [activeTopicId, setActiveTopicId] = useState<string>('all');
@@ -579,6 +577,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const cameraRecorderRef = useRef<MediaRecorder | null>(null);
   const cameraChunksRef = useRef<Blob[]>([]);
   const cameraRecordTimerRef = useRef<number | null>(null);
+  const pendingMicStreamRef = useRef<Promise<MediaStream> | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
@@ -695,7 +694,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     setSearchFilterType('all');
     setSelectedMsgIds(new Set());
     setActiveTopicId('all');
-    setShowHeaderMenu(false);
     setEditingGroupMeta(false);
     setConfirmDeleteGroup(false);
     try {
@@ -831,6 +829,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
     const unsubSync = wsClient.on('chat:sync', (data) => {
       if (data.convId !== convId) return;
+      if (data.action === 'deleteForMe' && data.msgId) {
+        setRawMessages((prev) => prev.filter((m) => m.id !== data.msgId));
+        return;
+      }
       const updatedMsg = data.message as ChatMessage | undefined;
       if (updatedMsg) {
         setRawMessages((prev) => prev.map((m) => (m.id === updatedMsg.id ? updatedMsg : m)));
@@ -1902,107 +1904,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </button>
                 </div>
               )}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowHeaderMenu((v) => !v)}
-                  aria-label="More chat options"
-                  className="w-9 h-9 rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 hover:bg-[#EAF7FC] dark:hover:bg-[#2A3942] text-[#102A43] dark:text-slate-200 flex items-center justify-center transition-colors shadow-2xs"
-                >
-                  <MoreVertical className="w-4 h-4" />
-                </button>
-                {showHeaderMenu && (
-                  <div className="absolute right-0 top-11 z-40 w-56 bg-white dark:bg-[#1C2A33] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl p-1.5 space-y-0.5">
-                    {!isDirect && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowHeaderMenu(false);
-                          setInfoSubView('main');
-                          setShowInfoDrawer(true);
-                        }}
-                        className="w-full px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43] flex items-center gap-2"
-                      >
-                        <Settings className="w-4 h-4 text-[#0284C7]" /> Group Settings
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowHeaderMenu(false);
-                        setShowSearch((v) => !v);
-                        setTimeout(() => searchInputRef.current?.focus(), 40);
-                      }}
-                      className="w-full px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43] flex items-center gap-2"
-                    >
-                      <Search className="w-4 h-4 text-[#0284C7]" /> Search Messages
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowHeaderMenu(false);
-                        setScheduleText(textInput);
-                        const soon = new Date(Date.now() + 10 * 60 * 1000);
-                        setScheduleAtStr(new Date(soon.getTime() - soon.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
-                        setShowScheduleModal(true);
-                      }}
-                      className="w-full px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43] flex items-center justify-between"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Clock className="w-4 h-4 text-[#0284C7]" /> Scheduled Messages
-                      </span>
-                      {scheduledList.length > 0 && (
-                        <span className="font-mono tabular-nums text-[10px] px-1.5 py-0.5 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB]">
-                          {scheduledList.length}
-                        </span>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowHeaderMenu(false);
-                        const order = [0, 86400, 604800, 7776000];
-                        const next = order[(order.indexOf(disappearingSec) + 1) % order.length];
-                        void handleSetDisappearingSec(next);
-                      }}
-                      className="w-full px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43] flex items-center justify-between"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Timer className="w-4 h-4 text-[#0284C7]" /> Disappearing
-                      </span>
-                      <span className="text-[11px] text-slate-400">{disappearingLabel}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowHeaderMenu(false);
-                        void updateChatPrefsApi(convId, { muted: !chatMuted })
-                          .then(() => onDataChanged?.())
-                          .catch(() => {});
-                      }}
-                      className="w-full px-3 py-2 rounded-xl text-xs font-medium text-[#102A43] dark:text-white hover:bg-slate-100 dark:hover:bg-[#102A43] flex items-center gap-2"
-                    >
-                      {chatMuted ? <Bell className="w-4 h-4 text-[#0284C7]" /> : <BellOff className="w-4 h-4 text-[#0284C7]" />}
-                      {chatMuted ? 'Unmute Notifications' : 'Mute Notifications'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowHeaderMenu(false);
-                        void clearChatApi(convId)
-                          .then(() => {
-                            setRawMessages([]);
-                            onDataChanged?.();
-                          })
-                          .catch((err) => setErrorBanner(err instanceof Error ? err.message : 'Unable to clear chat.'));
-                      }}
-                      className="w-full px-3 py-2 rounded-xl text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2"
-                    >
-                      <Trash2 className="w-4 h-4" /> Clear Chat
-                    </button>
-                  </div>
-                )}
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSearch((v) => !v);
+                  setTimeout(() => searchInputRef.current?.focus(), 40);
+                }}
+                aria-label="Search messages"
+                className="w-9 h-9 rounded-full bg-white dark:bg-[#1F2C34] border border-slate-200/60 dark:border-slate-800 hover:bg-[#EAF7FC] dark:hover:bg-[#2A3942] text-[#102A43] dark:text-slate-200 flex items-center justify-center transition-colors shadow-2xs"
+              >
+                <Search className="w-4 h-4" />
+              </button>
             </div>
           </header>
         )}
@@ -2755,12 +2667,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     <div className="flex flex-wrap gap-1 mt-1">
                       {Array.from(new Set(reactionList.map(([, e]) => e))).map((em) => {
                         const count = reactionList.filter(([, e]) => e === em).length;
+                        const reactedByMe = m.reactions?.[currentUser.uid] === em;
                         return (
                           <button
                             key={em}
                             type="button"
                             onClick={() => void handleToggleReaction(m, em)}
-                            className="px-1.5 py-0.5 rounded-full bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 text-xs flex items-center gap-1"
+                            title={reactedByMe ? 'Tap to remove your reaction' : 'Tap to react'}
+                            className={`px-1.5 py-0.5 rounded-full border text-xs flex items-center gap-1 transition-colors ${
+                              reactedByMe
+                                ? 'bg-[#EAF7FC] dark:bg-[#16324F] border-[#0284C7] dark:border-[#87CEEB] text-[#0284C7] dark:text-[#87CEEB] font-semibold'
+                                : 'bg-white dark:bg-[#102A43] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                            }`}
                           >
                             <span>{em}</span>
                             {count > 1 && <span className="text-[10px] font-mono-tabular">{count}</span>}
@@ -2927,8 +2845,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </div>
           ) : showVoiceRecorder ? (
             <VoiceRecorder
-              onCancel={() => setShowVoiceRecorder(false)}
+              initialStreamPromise={pendingMicStreamRef.current}
+              onCancel={() => {
+                pendingMicStreamRef.current = null;
+                setShowVoiceRecorder(false);
+              }}
               onSendVoiceNote={async (res) => {
+                pendingMicStreamRef.current = null;
                 setShowVoiceRecorder(false);
                 const sent = await sendMessageApi(convId, {
                   type: 'audio',
@@ -3078,7 +3001,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setShowVoiceRecorder(true)}
+                    onClick={() => {
+                      if (navigator.mediaDevices?.getUserMedia) {
+                        pendingMicStreamRef.current = navigator.mediaDevices
+                          .getUserMedia({
+                            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                          })
+                          .catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
+                      } else {
+                        pendingMicStreamRef.current = null;
+                      }
+                      setShowVoiceRecorder(true);
+                    }}
                     aria-label="Record voice note"
                     className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center shrink-0 hover:opacity-90"
                   >
@@ -3571,14 +3505,39 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </button>
                 </div>
 
-                {/* Grouped Card 3: Disappearing messages, Lock chat, Encryption */}
+                {/* Grouped Card 3: Scheduled messages, Disappearing messages, Lock chat, Encryption */}
                 <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
                   <button
                     type="button"
                     onClick={() => {
-                      const order: LocalConvSettings['disappearing'][] = ['Off', '24h', '7d', '90d'];
-                      const next = order[(order.indexOf(convSettings.disappearing) + 1) % order.length];
-                      updateConvSetting('disappearing', next);
+                      setShowInfoDrawer(false);
+                      setScheduleText(textInput);
+                      const soon = new Date(Date.now() + 10 * 60 * 1000);
+                      setScheduleAtStr(new Date(soon.getTime() - soon.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                      setShowScheduleModal(true);
+                    }}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-[#1C2A33]"
+                  >
+                    <div className="flex items-center gap-3 text-[#102A43] dark:text-white">
+                      <Clock className="w-4.5 h-4.5 text-slate-500 dark:text-slate-300" />
+                      <span className="text-sm font-medium">Scheduled messages</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono-tabular">
+                      {scheduledList.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-[10px]">
+                          {scheduledList.length}
+                        </span>
+                      )}
+                      <ChevronRight className="w-4 h-4" />
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const order = [0, 86400, 604800, 7776000];
+                      const next = order[(order.indexOf(disappearingSec) + 1) % order.length];
+                      void handleSetDisappearingSec(next);
                     }}
                     className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-[#1C2A33]"
                   >
@@ -3587,7 +3546,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       <span className="text-sm font-medium">Disappearing messages</span>
                     </div>
                     <div className="flex items-center gap-1.5 text-xs text-slate-400">
-                      <span>{convSettings.disappearing}</span>
+                      <span>{disappearingLabel}</span>
                       <ChevronRight className="w-4 h-4" />
                     </div>
                   </button>
@@ -3698,6 +3657,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       className="w-full px-4 py-3.5 flex items-center gap-3 text-sm font-medium text-amber-600 dark:text-amber-400 hover:bg-slate-50 dark:hover:bg-[#1C2A33]"
                     >
                       <Ban className="w-4.5 h-4.5" /> {isBlocked ? `Unblock ${headerTitle}` : `Block ${headerTitle}`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void clearChatApi(convId)
+                          .then(() => {
+                            setRawMessages([]);
+                            setShowInfoDrawer(false);
+                            onDataChanged?.();
+                          })
+                          .catch((err) => setErrorBanner(err instanceof Error ? err.message : 'Unable to clear chat.'))
+                      }
+                      className="w-full px-4 py-3.5 flex items-center gap-3 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-slate-50 dark:hover:bg-[#1C2A33]"
+                    >
+                      <Trash2 className="w-4.5 h-4.5" /> Clear Chat
                     </button>
                     <button
                       type="button"
@@ -4111,6 +4085,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           );
                         })}
                       </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void clearChatApi(convId)
+                            .then(() => {
+                              setRawMessages([]);
+                              setShowInfoDrawer(false);
+                              onDataChanged?.();
+                            })
+                            .catch((err) => setErrorBanner(err instanceof Error ? err.message : 'Unable to clear chat.'))
+                        }
+                        className="w-full pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-center gap-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400 py-1.5"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Clear Chat
+                      </button>
+
                       <button
                         type="button"
                         onClick={() =>
@@ -4773,10 +4763,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           >
             <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">Delete message?</h3>
             <p className="text-xs text-slate-500 dark:text-slate-300">
-              Choose whether to remove this message just for you or for everyone in the chat.
+              {deleteTargetMsg.senderId === currentUser.uid && !deleteTargetMsg.deletedForAll
+                ? 'Choose whether to remove this message just for you or for everyone in the chat.'
+                : 'This will remove the message from your device only. The sender will still keep their copy.'}
             </p>
             <div className="space-y-2 pt-1">
-              {(deleteTargetMsg.senderId === currentUser.uid || isGroupAdmin) && !deleteTargetMsg.deletedForAll && (
+              {deleteTargetMsg.senderId === currentUser.uid && !deleteTargetMsg.deletedForAll && (
                 <button
                   type="button"
                   onClick={() => void handleDeleteForAll(deleteTargetMsg)}

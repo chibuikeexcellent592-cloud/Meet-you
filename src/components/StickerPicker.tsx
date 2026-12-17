@@ -1,16 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  Check,
   Clock,
   Film,
   Heart,
-  Laugh,
+  Pencil,
   Plus,
   Search,
   Smile,
-  Sparkles,
-  Star,
   Sticker as StickerIcon,
   Trash2,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { isVideoUrl } from '../lib/media';
@@ -31,17 +31,26 @@ const CHAT_EMOJIS = [
   '🫡', '🙏', '👏', '🙌', '🤝', '💯', '🔥', '✨',
   '💙', '❤️', '🩵', '🎉', '🚀', '⚡', '🫶', '👌',
   '🤔', '😅', '😭', '🤯', '😴', '👑', '💎', '🌟',
+  '😜', '🥰', '😘', '🤗', '🤭', '🤫', '😬', '🫠',
 ];
 
 const RECENT_KEY = 'meetyou_recent_stickers';
+const FAV_KEY = 'meetyou_fav_stickers';
 
-function readRecentIds(): string[] {
+function readIds(key: string): string[] {
   try {
-    const raw = localStorage.getItem(RECENT_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as string[]) : [];
   } catch {
     return [];
   }
+}
+
+interface PackSection {
+  key: string;
+  title: string;
+  items: StickerItem[];
+  isMyPack?: boolean;
 }
 
 export const StickerPicker: React.FC<StickerPickerProps> = ({
@@ -51,54 +60,123 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
   onSelectEmoji,
   onOpenCreator,
   onDeleteSticker,
-  onClose,
 }) => {
   const [tab, setTab] = useState<'emoji' | 'stickers'>('stickers');
-  const [packFilter, setPackFilter] = useState<string>('All');
+  const [activeJump, setActiveJump] = useState<string>('Trending');
+  const [showSearch, setShowSearch] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [manageMode, setManageMode] = useState(false);
-  const [recentIds, setRecentIds] = useState<string[]>(readRecentIds);
+  const [expandedPacks, setExpandedPacks] = useState<Record<string, boolean>>({});
+  const [recentIds, setRecentIds] = useState<string[]>(() => readIds(RECENT_KEY));
+  const [favIds] = useState<string[]>(() => readIds(FAV_KEY));
 
-  const categoryTabs = useMemo(() => {
-    const base = ['All', 'Video Stickers', 'Hi', 'Haha', 'Love', 'Sad', 'Wow', 'My Stickers'];
-    const extras = Array.from(
-      new Set(stickers.map((s) => s.packName).filter((p) => Boolean(p) && !base.includes(p))),
-    );
-    return [...base, ...extras];
-  }, [stickers]);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  const visibleStickers = useMemo(() => {
+  const packSections = useMemo<PackSection[]>(() => {
     const q = searchTerm.trim().toLowerCase();
-    let list = stickers;
-    if (packFilter === 'Recent') {
-      const map = new Map(stickers.map((s) => [s.id, s]));
-      list = recentIds.map((id) => map.get(id)).filter((x): x is StickerItem => Boolean(x));
-    } else if (packFilter === 'My Stickers') {
-      list = stickers.filter((s) => s.creatorUid === currentUser.uid || s.packName === 'My Stickers');
-    } else if (packFilter === 'Video Stickers') {
-      list = stickers.filter(
-        (s) =>
-          (s.packName || '').toLowerCase() === 'video stickers' ||
-          isVideoUrl(s.imageUrl) ||
-          s.imageUrl.includes('<animate'),
-      );
-    } else if (packFilter !== 'All') {
-      list = stickers.filter(
-        (s) =>
-          (s.packName || '').toLowerCase() === packFilter.toLowerCase() ||
-          s.name.toLowerCase().includes(packFilter.toLowerCase()),
-      );
+    const filtered = q
+      ? stickers.filter(
+          (s) => s.name.toLowerCase().includes(q) || (s.packName || '').toLowerCase().includes(q),
+        )
+      : stickers;
+
+    const mapById = new Map(filtered.map((s) => [s.id, s]));
+    const sections: PackSection[] = [];
+
+    if (activeJump === 'Recent') {
+      const recentList = recentIds.map((id) => mapById.get(id)).filter((x): x is StickerItem => Boolean(x));
+      return [{ key: 'Recent', title: 'Recently Used', items: recentList }];
     }
-    if (q) {
-      list = list.filter(
-        (s) => s.name.toLowerCase().includes(q) || (s.packName || '').toLowerCase().includes(q),
-      );
+
+    if (activeJump === 'Favourites') {
+      const favList = favIds.map((id) => mapById.get(id)).filter((x): x is StickerItem => Boolean(x));
+      const fallback = favList.length > 0 ? favList : filtered.filter((s) => s.packName === 'Love');
+      return [{ key: 'Favourites', title: 'Favourites', items: fallback }];
     }
-    return list;
-  }, [stickers, packFilter, searchTerm, currentUser.uid, recentIds]);
+
+    const myStickers = filtered.filter(
+      (s) => !s.isBuiltIn && (s.creatorUid === currentUser.uid || s.packName === 'My Stickers'),
+    );
+    sections.push({
+      key: 'My Stickers',
+      title: 'My Stickers',
+      items: myStickers,
+      isMyPack: true,
+    });
+
+    const videoStickers = filtered.filter(
+      (s) =>
+        (s.packName || '').toLowerCase() === 'video stickers' ||
+        isVideoUrl(s.imageUrl) ||
+        s.imageUrl.includes('<animate'),
+    );
+    if (videoStickers.length > 0) {
+      sections.push({
+        key: 'Video Stickers',
+        title: 'Video Stickers',
+        items: videoStickers,
+      });
+    }
+
+    const trendingItems = filtered.filter((s) => s.isBuiltIn).slice(0, 15);
+    if (trendingItems.length > 0) {
+      sections.push({
+        key: 'Trending',
+        title: 'Trending',
+        items: trendingItems,
+      });
+    }
+
+    const usedPackKeys = new Set(['My Stickers', 'Video Stickers']);
+    const namedPacks = Array.from(
+      new Set(
+        filtered
+          .map((s) => (s.packName || '').trim())
+          .filter((name) => Boolean(name) && !usedPackKeys.has(name)),
+      ),
+    );
+
+    const priorityOrder = ['Hi', 'Haha', 'Love', 'Wow', 'Sad'];
+    namedPacks.sort((a, b) => {
+      const ia = priorityOrder.indexOf(a);
+      const ib = priorityOrder.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+    for (const packName of namedPacks) {
+      const items = filtered.filter((s) => (s.packName || '').trim() === packName);
+      if (items.length > 0) {
+        sections.push({
+          key: packName,
+          title: packName,
+          items,
+        });
+      }
+    }
+
+    return sections;
+  }, [stickers, searchTerm, activeJump, recentIds, favIds, currentUser.uid]);
+
+  const jumpToPack = (packKey: string) => {
+    setActiveJump(packKey);
+    if (packKey === 'Recent' || packKey === 'Favourites') {
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    requestAnimationFrame(() => {
+      const target = sectionRefs.current[packKey];
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  };
 
   const handlePickSticker = (stk: StickerItem) => {
-    const next = [stk.id, ...recentIds.filter((id) => id !== stk.id)].slice(0, 16);
+    const next = [stk.id, ...recentIds.filter((id) => id !== stk.id)].slice(0, 20);
     setRecentIds(next);
     try {
       localStorage.setItem(RECENT_KEY, JSON.stringify(next));
@@ -108,27 +186,63 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
     onSelectSticker(stk);
   };
 
+  const bottomPackThumbs = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Array<{ key: string; sample?: StickerItem }> = [];
+    const order = ['My Stickers', 'Video Stickers', 'Hi', 'Haha', 'Love', 'Wow', 'Sad'];
+    for (const key of order) {
+      const sample = stickers.find((s) =>
+        key === 'My Stickers'
+          ? !s.isBuiltIn && (s.creatorUid === currentUser.uid || s.packName === 'My Stickers')
+          : key === 'Video Stickers'
+            ? (s.packName || '').toLowerCase() === 'video stickers' || isVideoUrl(s.imageUrl)
+            : (s.packName || '').trim() === key,
+      );
+      if (sample && !seen.has(key)) {
+        seen.add(key);
+        out.push({ key, sample });
+      }
+    }
+    for (const s of stickers) {
+      const k = (s.packName || '').trim();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        out.push({ key: k, sample: s });
+      }
+    }
+    return out;
+  }, [stickers, currentUser.uid]);
+
   return (
-    <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111B21] px-3 sm:px-4 pt-2 pb-2.5 space-y-2.5 shrink-0">
+    <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111B21] px-3 sm:px-4 pt-2 pb-2 space-y-2 shrink-0">
+      {/* Top Drag Handle */}
       <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto" />
 
+      {/* Photo 2 Header: Search icon (left) | Emoji / Stickers pill (center) | Pencil manage icon (right) */}
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={onClose}
-          aria-label="Close sticker tray"
-          className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400"
+          onClick={() => {
+            if (tab !== 'stickers') setTab('stickers');
+            setShowSearch((v) => !v);
+          }}
+          aria-label="Search stickers"
+          className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+            showSearch
+              ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1F2C34]'
+          }`}
         >
-          <X className="w-4 h-4" />
+          <Search className="w-4.5 h-4.5" />
         </button>
 
-        <div className="grid grid-cols-2 bg-[#F4F6F8] dark:bg-[#1F2C34] p-0.5 rounded-xl w-44">
+        <div className="grid grid-cols-2 bg-[#F1F4F7] dark:bg-[#1F2C34] p-0.5 rounded-full w-48">
           <button
             type="button"
             onClick={() => setTab('emoji')}
-            className={`min-h-[32px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+            className={`min-h-[32px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
               tab === 'emoji'
-                ? 'bg-white dark:bg-[#2A3942] text-[#102A43] dark:text-white shadow-xs'
+                ? 'bg-white dark:bg-[#2F3E46] text-[#102A43] dark:text-white shadow-xs'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
@@ -138,9 +252,9 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
           <button
             type="button"
             onClick={() => setTab('stickers')}
-            className={`min-h-[32px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+            className={`min-h-[32px] rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
               tab === 'stickers'
-                ? 'bg-white dark:bg-[#2A3942] text-[#102A43] dark:text-white shadow-xs'
+                ? 'bg-white dark:bg-[#2F3E46] text-[#102A43] dark:text-white shadow-xs'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
@@ -151,130 +265,178 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
 
         <button
           type="button"
-          onClick={() => (tab === 'stickers' ? setManageMode((v) => !v) : setTab('stickers'))}
-          className={`text-xs font-semibold px-2.5 py-1.5 rounded-lg transition-colors ${
+          onClick={() => {
+            if (tab !== 'stickers') setTab('stickers');
+            setManageMode((v) => !v);
+          }}
+          aria-label={manageMode ? 'Done managing stickers' : 'Edit stickers'}
+          className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
             manageMode
               ? 'bg-[#0284C7] text-white'
-              : 'text-[#0284C7] dark:text-[#87CEEB] hover:bg-[#EAF7FC] dark:hover:bg-[#1F2C34]'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1F2C34]'
           }`}
         >
-          {manageMode ? 'Done' : 'Manage'}
+          {manageMode ? <Check className="w-4.5 h-4.5" /> : <Pencil className="w-4 h-4" />}
         </button>
       </div>
 
       {tab === 'stickers' ? (
         <>
-          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-            <div className="relative shrink-0 w-28 sm:w-36">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          {showSearch && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
+                autoFocus
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search"
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-full bg-[#F4F6F8] dark:bg-[#1F2C34] text-xs text-[#102A43] dark:text-white focus:outline-none focus:ring-1 focus:ring-[#87CEEB]"
+                placeholder="Search sticker packs..."
+                className="w-full pl-8 pr-8 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#1F2C34] text-xs text-[#102A43] dark:text-white focus:outline-none focus:ring-1 focus:ring-[#87CEEB]"
               />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
+          )}
 
-            {categoryTabs.map((pack) => (
-              <button
-                key={pack}
-                type="button"
-                onClick={() => setPackFilter(pack)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors shrink-0 ${
-                  packFilter === pack
-                    ? 'bg-[#102A43] dark:bg-[#87CEEB] text-white dark:text-[#102A43]'
-                    : 'bg-[#F4F6F8] dark:bg-[#1F2C34] text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {pack}
-              </button>
-            ))}
-          </div>
+          {/* Scrollable Telegram-style Pack Sections matching Photo 2 */}
+          <div ref={scrollBodyRef} className="max-h-60 overflow-y-auto space-y-4 pr-0.5 py-1">
+            {packSections.map((sec) => {
+              const isExpanded = Boolean(expandedPacks[sec.key]) || Boolean(searchTerm.trim());
+              const cap = sec.isMyPack ? 9 : 10;
+              const visible = isExpanded ? sec.items : sec.items.slice(0, cap);
+              const hiddenCount = Math.max(0, sec.items.length - visible.length);
 
-          <div className="grid grid-cols-5 sm:grid-cols-6 gap-2 max-h-52 overflow-y-auto pr-0.5">
-            <button
-              type="button"
-              onClick={onOpenCreator}
-              className="aspect-square rounded-2xl bg-[#102A43] dark:bg-[#1F2C34] border border-slate-200 dark:border-slate-700/80 flex flex-col items-center justify-center gap-1 p-1.5 text-white hover:opacity-90 transition-opacity"
-            >
-              <span className="w-7 h-7 rounded-xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] flex items-center justify-center">
-                <Plus className="w-4 h-4" />
-              </span>
-              <span className="text-[10px] font-semibold leading-tight text-center">Create sticker</span>
-            </button>
-
-            {visibleStickers.map((stk) => {
-              const canDelete =
-                !stk.isBuiltIn && (stk.creatorUid === currentUser.uid || currentUser.role !== 'user');
-              const isVideoFile = isVideoUrl(stk.imageUrl);
-              const isVideoPack =
-                isVideoFile ||
-                (stk.packName || '').toLowerCase() === 'video stickers' ||
-                stk.imageUrl.includes('<animate');
               return (
-                <div key={stk.id} className="relative group">
-                  <button
-                    type="button"
-                    onClick={() => handlePickSticker(stk)}
-                    title={stk.name}
-                    className="w-full aspect-square rounded-2xl p-1.5 bg-[#F4F6F8]/60 dark:bg-[#1A252D] hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] transition-colors flex items-center justify-center relative overflow-hidden"
-                  >
-                    {isVideoFile ? (
-                      <video
-                        src={stk.imageUrl}
-                        autoPlay
-                        loop
-                        muted
-                        playsInline
-                        onTimeUpdate={(e) => {
-                          if (e.currentTarget.currentTime >= 15) {
-                            e.currentTarget.currentTime = 0;
-                          }
-                        }}
-                        className="w-full h-full object-contain rounded-lg pointer-events-none"
-                      />
-                    ) : (
-                      <img
-                        src={stk.imageUrl}
-                        alt={stk.name}
-                        className="w-full h-full object-contain drop-shadow-xs"
-                      />
+                <div
+                  key={sec.key}
+                  ref={(el) => {
+                    sectionRefs.current[sec.key] = el;
+                  }}
+                  className="space-y-2"
+                >
+                  <div className="flex items-center justify-between px-0.5">
+                    <h4 className="text-sm font-bold text-[#102A43] dark:text-white">{sec.title}</h4>
+                    {hiddenCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedPacks((prev) => ({ ...prev, [sec.key]: true }))}
+                        className="px-2 py-0.5 rounded-full bg-[#F1F4F7] dark:bg-[#1F2C34] text-[11px] font-semibold text-slate-500 dark:text-slate-300"
+                      >
+                        +{hiddenCount}
+                      </button>
+                    ) : sec.items.length > cap && isExpanded ? (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedPacks((prev) => ({ ...prev, [sec.key]: false }))}
+                        className="text-[11px] font-semibold text-[#0284C7] dark:text-[#87CEEB]"
+                      >
+                        Less
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-2">
+                    {sec.isMyPack && (
+                      <button
+                        type="button"
+                        onClick={onOpenCreator}
+                        className="aspect-square rounded-2xl bg-[#F4F6F8] dark:bg-[#1C2A33] hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] flex flex-col items-center justify-center gap-0.5 text-[#0284C7] dark:text-[#87CEEB] transition-colors"
+                      >
+                        <Plus className="w-5 h-5" />
+                        <span className="text-[10px] font-semibold">Create</span>
+                      </button>
                     )}
-                    {isVideoPack && (
-                      <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/65 text-[9px] font-bold text-white leading-tight">
-                        VID
-                      </span>
+
+                    {visible.map((stk) => {
+                      const canDelete =
+                        !stk.isBuiltIn && (stk.creatorUid === currentUser.uid || currentUser.role !== 'user');
+                      const isVideoFile = isVideoUrl(stk.imageUrl);
+                      const isVideoPack =
+                        isVideoFile ||
+                        (stk.packName || '').toLowerCase() === 'video stickers' ||
+                        stk.imageUrl.includes('<animate');
+
+                      return (
+                        <div key={stk.id} className="relative group">
+                          <button
+                            type="button"
+                            onClick={() => handlePickSticker(stk)}
+                            title={stk.name}
+                            className="w-full aspect-square rounded-xl p-1 hover:bg-slate-100/80 dark:hover:bg-white/5 transition-transform active:scale-95 flex items-center justify-center relative overflow-hidden"
+                          >
+                            {isVideoFile ? (
+                              <video
+                                src={stk.imageUrl}
+                                autoPlay
+                                loop
+                                muted
+                                playsInline
+                                onTimeUpdate={(e) => {
+                                  if (e.currentTarget.currentTime >= 15) {
+                                    e.currentTarget.currentTime = 0;
+                                  }
+                                }}
+                                className="w-full h-full object-contain pointer-events-none"
+                              />
+                            ) : (
+                              <img
+                                src={stk.imageUrl}
+                                alt={stk.name}
+                                className="w-full h-full object-contain drop-shadow-xs"
+                              />
+                            )}
+                            {isVideoPack && (
+                              <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/65 text-[8.5px] font-bold text-white leading-tight">
+                                VID
+                              </span>
+                            )}
+                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteSticker(stk.id);
+                              }}
+                              title="Delete sticker"
+                              className={`${
+                                manageMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                              } absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center transition-opacity shadow-xs`}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {sec.isMyPack && sec.items.length === 0 && (
+                      <div className="col-span-4 flex items-center text-xs text-slate-400 dark:text-slate-500 pl-2">
+                        Tap Create to turn any photo or video into a sticker.
+                      </div>
                     )}
-                  </button>
-                  {canDelete && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteSticker(stk.id);
-                      }}
-                      title="Delete sticker"
-                      className={`${
-                        manageMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                      } absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center transition-opacity shadow-xs`}
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
+                  </div>
                 </div>
               );
             })}
           </div>
 
-          <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-slate-100 dark:border-slate-800 overflow-x-auto">
-            <div className="flex items-center gap-1.5">
+          {/* Bottom Sticky Pack-Jump Bar matching Photo 2 */}
+          <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 flex-1">
               <button
                 type="button"
-                onClick={() => setPackFilter('Recent')}
+                onClick={() => jumpToPack('Recent')}
                 title="Recent stickers"
-                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                  packFilter === 'Recent'
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                  activeJump === 'Recent'
                     ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
                     : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
                 }`}
@@ -283,58 +445,10 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setPackFilter('My Stickers')}
-                title="My Stickers"
-                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                  packFilter === 'My Stickers'
-                    ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
-                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
-                }`}
-              >
-                <Star className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPackFilter('Video Stickers')}
-                title="Video Stickers"
-                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                  packFilter === 'Video Stickers'
-                    ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
-                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
-                }`}
-              >
-                <Film className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPackFilter('Hi')}
-                title="Hi pack"
-                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                  packFilter === 'Hi'
-                    ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
-                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
-                }`}
-              >
-                <Smile className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPackFilter('Haha')}
-                title="Haha pack"
-                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                  packFilter === 'Haha'
-                    ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
-                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
-                }`}
-              >
-                <Laugh className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPackFilter('Love')}
-                title="Love pack"
-                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                  packFilter === 'Love'
+                onClick={() => jumpToPack('Favourites')}
+                title="Favourites"
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                  activeJump === 'Favourites'
                     ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
                     : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
                 }`}
@@ -343,30 +457,55 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setPackFilter('Wow')}
-                title="Wow pack"
-                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                  packFilter === 'Wow'
+                onClick={() => jumpToPack('Trending')}
+                title="Trending"
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                  activeJump === 'Trending'
                     ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
                     : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
                 }`}
               >
-                <Sparkles className="w-4 h-4" />
+                <TrendingUp className="w-4 h-4" />
               </button>
+
+              {bottomPackThumbs.map(({ key, sample }) => {
+                const isActive = activeJump === key;
+                const isVid = sample ? isVideoUrl(sample.imageUrl) : false;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => jumpToPack(key)}
+                    title={key}
+                    className={`relative w-8 h-8 rounded-lg p-1 flex items-center justify-center shrink-0 transition-colors ${
+                      isActive ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] ring-1 ring-[#0284C7]/50' : 'hover:bg-slate-100 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    {!sample || isVid ? (
+                      <Film className="w-4 h-4 text-slate-400" />
+                    ) : (
+                      <img src={sample.imageUrl} alt={key} className="w-full h-full object-contain" />
+                    )}
+                    <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#0284C7] text-white text-[9px] font-bold flex items-center justify-center border border-white dark:border-[#111B21]">
+                      +
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             <button
               type="button"
               onClick={onOpenCreator}
               title="Create new sticker"
-              className="w-8 h-8 rounded-lg bg-[#F4F6F8] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB] flex items-center justify-center shrink-0"
+              className="w-8 h-8 rounded-lg bg-[#F1F4F7] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB] flex items-center justify-center shrink-0"
             >
               <Plus className="w-4 h-4" />
             </button>
           </div>
         </>
       ) : (
-        <div className="grid grid-cols-8 gap-1.5 max-h-52 overflow-y-auto">
+        <div className="grid grid-cols-8 gap-1.5 max-h-56 overflow-y-auto py-1">
           {CHAT_EMOJIS.map((em) => (
             <button
               key={em}

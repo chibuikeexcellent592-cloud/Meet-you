@@ -8,7 +8,9 @@ import {
   CheckCheck,
   ChevronLeft,
   Contact2,
+  Copy,
   Flag,
+  Forward,
   Heart,
   Info,
   KeyRound,
@@ -21,8 +23,10 @@ import {
   Phone,
   Pin,
   Plus,
+  QrCode,
   Search,
   Settings as SettingsIcon,
+  Share2,
   ShieldCheck,
   Sticker,
   Sun,
@@ -57,8 +61,9 @@ import {
   updateMyProfile,
 } from './lib/apiClient';
 import { saveChatAppearance } from './lib/appearance';
-import { safeRandomUUID, safeStorageGet, safeStorageSet } from './lib/browserCompat';
+import { safeCopyText, safeRandomUUID, safeStorageGet, safeStorageSet } from './lib/browserCompat';
 import { ensureIdentityKeypair } from './lib/crypto';
+import { normalizeLanguageCode, setAppLanguage, tr, useAppLanguage } from './lib/i18n';
 import {
   registerNotificationServiceWorker,
   showNativeNotification,
@@ -192,8 +197,11 @@ function MeetYouApp() {
     longPressed: boolean;
   }>({ convId: '', startX: 0, startY: 0, timer: null, longPressed: false });
 
+  const appLang = useAppLanguage();
   const [showNewModal, setShowNewModal] = useState(false);
   const [newChatInitialView, setNewChatInitialView] = useState<StartChatInitialView>('menu');
+  const [showMethodsModal, setShowMethodsModal] = useState(false);
+  const [methodsCopied, setMethodsCopied] = useState<string | null>(null);
   const [suspendedNotice, setSuspendedNotice] = useState<SuspendedBannerState | null>(null);
   const [openKeypadOnCalls, setOpenKeypadOnCalls] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
@@ -203,6 +211,12 @@ function MeetYouApp() {
     setNewChatInitialView(view);
     setShowNewModal(true);
   }, []);
+
+  useEffect(() => {
+    if (profile?.language) {
+      setAppLanguage(normalizeLanguageCode(profile.language));
+    }
+  }, [profile?.uid]);
   const [pendingJoinGroupCode, setPendingJoinGroupCode] = useState<string | null>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -883,19 +897,46 @@ function MeetYouApp() {
       ? 'Contacts'
       : navLabels.updates || 'Contacts';
 
+  const hasStartedUserChat = useMemo(
+    () => chats.some((c) => c.peerUid !== 'meetyou_official' && !c.isOfficialSystemAccount),
+    [chats],
+  );
+
+  const handleSharePrivateNumberCard = async () => {
+    if (!profile) return;
+    const formatted = formatPrivateNumber(profile.privateNumber);
+    const inviteUrl = `${window.location.origin}/?invite=${profile.privateNumber}&ref=${encodeURIComponent(profile.displayName)}`;
+    const shareText = `Add me on ${siteConfig.appName || 'MEET YOU'} with my Private Number: ${formatted}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${profile.displayName} · ${siteConfig.appName || 'MEET YOU'}`,
+          text: shareText,
+          url: inviteUrl,
+        });
+        return;
+      } catch {
+        // fallback to clipboard
+      }
+    }
+    await safeCopyText(`${shareText}\n${inviteUrl}`);
+    setMethodsCopied('Private Number & invite link copied');
+    setTimeout(() => setMethodsCopied(null), 2000);
+  };
+
   // Bottom tabs: Contacts, Calls, Chats, Settings
   const mobileTabs: Array<{ id: MainNav; label: string; badge?: number; icon: React.ReactNode }> = [
-    { id: 'contacts', label: contactsLabel, icon: <Contact2 className="w-5 h-5" /> },
-    { id: 'calls', label: navLabels.calls || 'Calls', icon: <Phone className="w-5 h-5" /> },
-    { id: 'chats', label: navLabels.chats || 'Chats', badge: unreadChatsCount, icon: <MessageSquare className="w-5 h-5" /> },
-    { id: 'settings', label: navLabels.settings || 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
+    { id: 'contacts', label: appLang === 'en' ? contactsLabel : tr(appLang, 'contacts'), icon: <Contact2 className="w-5 h-5" /> },
+    { id: 'calls', label: appLang === 'en' ? (navLabels.calls || 'Calls') : tr(appLang, 'calls'), icon: <Phone className="w-5 h-5" /> },
+    { id: 'chats', label: appLang === 'en' ? (navLabels.chats || 'Chats') : tr(appLang, 'chats'), badge: unreadChatsCount, icon: <MessageSquare className="w-5 h-5" /> },
+    { id: 'settings', label: appLang === 'en' ? (navLabels.settings || 'Settings') : tr(appLang, 'settings'), icon: <SettingsIcon className="w-5 h-5" /> },
   ];
 
   const desktopRailItems: Array<{ id: MainNav; label: string; icon: React.ReactNode }> = [
-    { id: 'chats', label: navLabels.chats || 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
-    { id: 'contacts', label: contactsLabel, icon: <Contact2 className="w-5 h-5" /> },
-    { id: 'calls', label: navLabels.calls || 'Calls', icon: <Phone className="w-5 h-5" /> },
-    { id: 'settings', label: navLabels.settings || 'Settings', icon: <SettingsIcon className="w-5 h-5" /> },
+    { id: 'chats', label: appLang === 'en' ? (navLabels.chats || 'Chats') : tr(appLang, 'chats'), icon: <MessageSquare className="w-5 h-5" /> },
+    { id: 'contacts', label: appLang === 'en' ? contactsLabel : tr(appLang, 'contacts'), icon: <Contact2 className="w-5 h-5" /> },
+    { id: 'calls', label: appLang === 'en' ? (navLabels.calls || 'Calls') : tr(appLang, 'calls'), icon: <Phone className="w-5 h-5" /> },
+    { id: 'settings', label: appLang === 'en' ? (navLabels.settings || 'Settings') : tr(appLang, 'settings'), icon: <SettingsIcon className="w-5 h-5" /> },
   ];
 
   const showMobileChatPane = nav === 'chats' && Boolean(selectedConvId);
@@ -1309,7 +1350,7 @@ function MeetYouApp() {
 
                   {/* Large Bold Chats Title */}
                   <h1 className="font-display text-3xl font-extrabold tracking-tight text-[#102A43] dark:text-white">
-                    Chats
+                    {tr(appLang, 'chats')}
                   </h1>
 
                   {/* Search Bar */}
@@ -1319,7 +1360,7 @@ function MeetYouApp() {
                       type="text"
                       value={sidebarSearch}
                       onChange={(e) => setSidebarSearch(e.target.value)}
-                      placeholder="Search chats or 10-digit numbers"
+                      placeholder={tr(appLang, 'searchChats')}
                       className="w-full min-h-[40px] pl-10 pr-3 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#1C2A33] text-sm text-[#102A43] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#87CEEB]"
                     />
                   </div>
@@ -1328,10 +1369,10 @@ function MeetYouApp() {
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                     {(
                       [
-                        { id: 'all', label: 'All' },
-                        { id: 'unread', label: 'Unread' },
-                        { id: 'groups', label: 'Groups' },
-                        { id: 'favourites', label: 'Favourites' },
+                        { id: 'all', label: tr(appLang, 'all') },
+                        { id: 'unread', label: tr(appLang, 'unread') },
+                        { id: 'groups', label: tr(appLang, 'groups') },
+                        { id: 'favourites', label: tr(appLang, 'favourites') },
                       ] as const
                     ).map((f) => (
                       <button
@@ -1462,7 +1503,7 @@ function MeetYouApp() {
                           Swipe left on any conversation to archive it.
                         </p>
                       </>
-                    ) : (
+                    ) : !hasStartedUserChat && chatFilter === 'all' && !sidebarSearch.trim() ? null : (
                       <>
                         <MessageSquare className="w-9 h-9 mx-auto text-[#87CEEB]" />
                         <div className="text-sm font-semibold text-[#102A43] dark:text-white">No conversations yet</div>
@@ -1478,7 +1519,7 @@ function MeetYouApp() {
                           onClick={() => openStartChat('menu')}
                           className="px-4 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold"
                         >
-                          Start a New Chat
+                          {tr(appLang, 'startChat')}
                         </button>
                       </>
                     )}
@@ -1680,16 +1721,66 @@ function MeetYouApp() {
                     );
                   })
                 )}
+
+                {!hasStartedUserChat && chatFilter === 'all' && !sidebarSearch.trim() && (
+                  <div className="px-4 py-4">
+                    <div className="rounded-3xl bg-[#F0F7FB] dark:bg-[#132535] border border-slate-200/80 dark:border-white/10 p-4 space-y-3 shadow-xs">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-11 h-11 rounded-full bg-white flex items-center justify-center shadow-xs shrink-0">
+                            <span className="w-9 h-9 rounded-full bg-[#0284C7] text-white flex items-center justify-center">
+                              <Phone className="w-4.5 h-4.5 fill-current" />
+                            </span>
+                          </div>
+                          <div className="text-xl font-bold font-mono tabular-nums tracking-tight text-[#102A43] dark:text-white truncate">
+                            {formatPrivateNumber(profile.privateNumber)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleSharePrivateNumberCard()}
+                          aria-label="Share Private Number"
+                          className="w-10 h-10 rounded-full bg-[#DCEAF4] dark:bg-[#22384A] text-[#102A43] dark:text-white flex items-center justify-center shrink-0 hover:opacity-90 transition-opacity"
+                        >
+                          <Forward className="w-4.5 h-4.5" />
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5 text-[13.5px] leading-snug">
+                        <p className="text-[#102A43] dark:text-white">
+                          {tr(appLang, 'sharePrivateNumberLead', { app: siteConfig.appName || 'MEET YOU' })}
+                        </p>
+                        <p className="text-slate-500 dark:text-[#6B88A1]">
+                          {tr(appLang, 'sharePrivateNumberSub')}
+                        </p>
+                      </div>
+
+                      {methodsCopied && (
+                        <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                          {methodsCopied}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowMethodsModal(true)}
+                          className="px-4 py-2 rounded-full bg-[#DCEAF4] dark:bg-[#22384A] text-[#0284C7] dark:text-[#38BDF8] text-sm font-semibold hover:opacity-90 transition-opacity"
+                        >
+                          {tr(appLang, 'methods')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openStartChat('menu')}
+                          className="px-4 py-2 rounded-full bg-[#DCEAF4] dark:bg-[#22384A] text-[#0284C7] dark:text-[#38BDF8] text-sm font-semibold hover:opacity-90 transition-opacity"
+                        >
+                          {tr(appLang, 'startChat')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => openStartChat('menu')}
-                title="Start Chat"
-                aria-label="Start Chat"
-                className="absolute right-4 bottom-20 md:bottom-5 z-20 w-13 h-13 rounded-2xl bg-[#0284C7] dark:bg-[#87CEEB] text-white dark:text-[#102A43] shadow-lg flex items-center justify-center hover:scale-105 transition-transform"
-              >
-                <Plus className="w-6 h-6" />
-              </button>
             </aside>
 
             <main className={`${showMobileChatPane ? 'flex' : 'hidden md:flex'} flex-1 h-full min-w-0`}>
@@ -2482,6 +2573,97 @@ function MeetYouApp() {
         }}
         onDataChanged={() => void refreshWorkspaceData()}
       />
+
+      {showMethodsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
+          onClick={() => setShowMethodsModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-3xl p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base text-[#102A43] dark:text-white">
+                Connection Methods
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowMethodsModal(false)}
+                aria-label="Close"
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-[#1C2A33] flex items-center justify-center text-slate-500 dark:text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-[#F4F6F8] dark:bg-[#0D1B2A] border border-slate-200/70 dark:border-slate-800 space-y-2">
+              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Your {siteConfig.appName || 'MEET YOU'} Private Number
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono tabular-nums text-lg font-bold text-[#102A43] dark:text-white">
+                  {formatPrivateNumber(profile.privateNumber)}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await safeCopyText(profile.privateNumber);
+                    setMethodsCopied('Private Number copied');
+                    setTimeout(() => setMethodsCopied(null), 1800);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold flex items-center gap-1"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy</span>
+                </button>
+              </div>
+              {methodsCopied && (
+                <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">{methodsCopied}</div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleSharePrivateNumberCard()}
+                className="w-full px-4 py-3 rounded-2xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center justify-between"
+              >
+                <span className="flex items-center gap-2">
+                  <Share2 className="w-4 h-4" /> Share Private Invite Link
+                </span>
+                <Forward className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMethodsModal(false);
+                  openStartChat('add-contact');
+                }}
+                className="w-full px-4 py-3 rounded-2xl bg-[#F4F6F8] dark:bg-[#1C2A33] text-[#102A43] dark:text-white text-xs font-semibold flex items-center justify-between"
+              >
+                <span className="flex items-center gap-2">
+                  <Phone className="w-4 h-4 text-[#0284C7]" /> Enter Friend&apos;s Private Number
+                </span>
+                <Plus className="w-4 h-4 text-slate-400" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMethodsModal(false);
+                  setNav('settings');
+                }}
+                className="w-full px-4 py-3 rounded-2xl bg-[#F4F6F8] dark:bg-[#1C2A33] text-[#102A43] dark:text-white text-xs font-semibold flex items-center justify-between"
+              >
+                <span className="flex items-center gap-2">
+                  <QrCode className="w-4 h-4 text-[#0284C7]" /> QR Code &amp; Profile Sharing
+                </span>
+                <SettingsIcon className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <CallOverlay
         currentUser={profile}

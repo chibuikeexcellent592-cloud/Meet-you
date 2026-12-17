@@ -2380,6 +2380,9 @@ export class MeetYouStoreDO {
         if (typeof body.countryCode === 'string' && /^[a-zA-Z]{2}$/.test(body.countryCode.trim())) {
           me.countryCode = body.countryCode.trim().toUpperCase();
         }
+        if (typeof body.language === 'string' && /^[a-z]{2,5}$/i.test(body.language.trim())) {
+          me.language = body.language.trim().toLowerCase();
+        }
         if (body.themePreference === 'light' || body.themePreference === 'dark') {
           me.themePreference = body.themePreference;
         }
@@ -3816,9 +3819,17 @@ export class MeetYouStoreDO {
           let syncAction = 'update';
           const syncData: Record<string, unknown> = {};
           if (typeof body.reactionEmoji === 'string') {
-            if (!msg.reactions) msg.reactions = {};
-            if (msg.reactions[me.uid] === body.reactionEmoji) delete msg.reactions[me.uid];
-            else msg.reactions[me.uid] = body.reactionEmoji;
+            if (msg.deletedForAll) {
+              return jsonResponse(req, { error: 'Cannot react to a deleted message.' }, 400);
+            }
+            const emojiVal = body.reactionEmoji.trim().slice(0, 16);
+            if (!emojiVal) {
+              return jsonResponse(req, { error: 'Reaction emoji is required.' }, 400);
+            }
+            const nextReactions: Record<string, string> = { ...(msg.reactions || {}) };
+            if (nextReactions[me.uid] === emojiVal) delete nextReactions[me.uid];
+            else nextReactions[me.uid] = emojiVal;
+            msg.reactions = nextReactions;
             syncAction = 'react';
             syncData.reactions = msg.reactions;
           }
@@ -3849,7 +3860,9 @@ export class MeetYouStoreDO {
             return jsonResponse(req, { ok: true, deletedForMe: true });
           }
           if (body.deleteForAll === true) {
-            if (msg.senderId !== me.uid && me.role === 'user') {
+            const isOfficialDropDelete =
+              Boolean(msg.officialDropId) && (me.uid === OFFICIAL_MEETYOU_UID || me.role !== 'user');
+            if (msg.senderId !== me.uid && !isOfficialDropDelete) {
               return jsonResponse(req, { error: 'You can only delete your own messages for everyone.' }, 403);
             }
             msg.deletedForAll = true;

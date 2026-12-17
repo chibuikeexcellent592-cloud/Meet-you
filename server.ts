@@ -1540,6 +1540,9 @@ async function startServer() {
     if (typeof body.countryCode === 'string' && /^[a-zA-Z]{2}$/.test(body.countryCode.trim())) {
       user.countryCode = body.countryCode.trim().toUpperCase();
     }
+    if (typeof body.language === 'string' && /^[a-z]{2,5}$/i.test(body.language.trim())) {
+      user.language = body.language.trim().toLowerCase();
+    }
     if (body.themePreference === 'light' || body.themePreference === 'dark') {
       user.themePreference = body.themePreference;
     }
@@ -3163,12 +3166,22 @@ async function startServer() {
     const syncData: Record<string, unknown> = {};
 
     if (typeof body.reactionEmoji === 'string') {
-      if (!msg.reactions) msg.reactions = {};
-      if (msg.reactions[me.uid] === body.reactionEmoji) {
-        delete msg.reactions[me.uid];
-      } else {
-        msg.reactions[me.uid] = body.reactionEmoji;
+      if (msg.deletedForAll) {
+        res.status(400).json({ error: 'Cannot react to a deleted message.' });
+        return;
       }
+      const emojiVal = body.reactionEmoji.trim().slice(0, 16);
+      if (!emojiVal) {
+        res.status(400).json({ error: 'Reaction emoji is required.' });
+        return;
+      }
+      const nextReactions: Record<string, string> = { ...(msg.reactions || {}) };
+      if (nextReactions[me.uid] === emojiVal) {
+        delete nextReactions[me.uid];
+      } else {
+        nextReactions[me.uid] = emojiVal;
+      }
+      msg.reactions = nextReactions;
       syncAction = 'react';
       syncData.reactions = msg.reactions;
     }
@@ -3212,7 +3225,9 @@ async function startServer() {
     }
 
     if (body.deleteForAll === true) {
-      if (msg.senderId !== me.uid && me.role === 'user') {
+      const isOfficialDropDelete =
+        Boolean(msg.officialDropId) && (me.uid === OFFICIAL_MEETYOU_UID || me.role !== 'user');
+      if (msg.senderId !== me.uid && !isOfficialDropDelete) {
         res.status(403).json({ error: 'You can only delete your own messages for everyone.' });
         return;
       }
