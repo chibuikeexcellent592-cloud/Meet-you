@@ -3366,20 +3366,23 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </div>
                 ) : null}
 
-                {/* About Section Card (under Profile in Chat, hidden on Official chat which has its welcome card) */}
+                {/* Bio Section Card (under Profile in Chat, hidden on Official chat which has its welcome card) */}
                 {isDirect &&
                   !isOfficialChat &&
                   peerProfile &&
                   peerProfile.privacy?.about !== 'nobody' &&
                   (peerProfile.privacy?.about !== 'contacts' ||
-                    contacts.some((c) => c.contactUid === peerProfile.uid)) && (
+                    contacts.some((c) => c.contactUid === peerProfile.uid)) &&
+                  (Boolean(peerProfile.bio?.trim()) || Boolean(peerProfile.moodNote)) && (
                     <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3.5 space-y-1.5">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
-                        About
+                        Bio
                       </div>
-                      <p className="text-sm text-[#102A43] dark:text-white leading-relaxed break-words">
-                        {peerProfile.bio?.trim() || 'Hey there! I am using MEET YOU.'}
-                      </p>
+                      {peerProfile.bio?.trim() && (
+                        <p className="text-sm text-[#102A43] dark:text-white leading-relaxed break-words">
+                          {peerProfile.bio.trim()}
+                        </p>
+                      )}
                       {peerProfile.moodNote && (
                         <div className="pt-1 flex items-center gap-1.5 text-xs text-[#0284C7] dark:text-[#87CEEB]">
                           <Sparkles className="w-3.5 h-3.5 shrink-0" />

@@ -301,7 +301,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showDevicesLearnMore, setShowDevicesLearnMore] = useState(false);
 
   // Profile editing (IMG_7001)
-  const [editingProfileField, setEditingProfileField] = useState<'name' | 'about' | 'username' | 'links' | null>(null);
+  const [editingProfileField, setEditingProfileField] = useState<'name' | 'bio' | 'username' | 'links' | null>(null);
   const [profileLink, setProfileLink] = useState<string>(() => {
     if (currentUser.profileLinks?.[0]) return currentUser.profileLinks[0];
     try {
@@ -982,6 +982,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>{formatPrivateNumber(currentUser.privateNumber)}</span>
             {copiedNumber ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3 h-3" />}
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setEditingProfileField('bio');
+              setActiveSheet('profile');
+            }}
+            className="max-w-sm px-3 py-1 rounded-lg text-xs text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-[#1C2A33] transition-colors inline-flex items-center gap-1.5"
+          >
+            <span className="truncate">
+              {currentUser.bio?.trim() ? currentUser.bio.trim() : 'Add bio'}
+            </span>
+            <PenLine className="w-3 h-3 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
+          </button>
         </div>
 
         {/* Founder / Admin Console Card (when admin or founder) */}
@@ -1571,31 +1585,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     )}
                   </div>
 
-                  {/* About */}
+                  {/* Bio */}
                   <div className="px-4 py-3.5">
                     <button
                       type="button"
-                      onClick={() => setEditingProfileField(editingProfileField === 'about' ? null : 'about')}
+                      onClick={() => setEditingProfileField(editingProfileField === 'bio' ? null : 'bio')}
                       className="w-full flex items-center justify-between gap-3 text-left"
                     >
-                      <span className="text-sm font-medium text-[#102A43] dark:text-white">About</span>
+                      <span className="text-sm font-medium text-[#102A43] dark:text-white">Bio</span>
                       <span className="flex items-center gap-1.5 text-sm truncate max-w-[65%]">
                         <span className={bio.trim() ? 'text-slate-600 dark:text-slate-300 truncate' : 'text-[#0284C7] dark:text-[#87CEEB]'}>
-                          {bio.trim() || "What's happening?"}
+                          {bio.trim() || 'Add a bio'}
                         </span>
                         <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                       </span>
                     </button>
-                    {editingProfileField === 'about' && (
-                      <input
-                        type="text"
-                        autoFocus
-                        maxLength={240}
-                        value={bio}
-                        onChange={(e) => setBio(e.target.value)}
-                        placeholder="What's happening?"
-                        className="mt-2.5 w-full px-3 py-2 rounded-xl border border-[#87CEEB] bg-white dark:bg-[#102A43] text-sm"
-                      />
+                    {editingProfileField === 'bio' && (
+                      <div className="mt-2.5 space-y-1.5">
+                        <textarea
+                          rows={3}
+                          autoFocus
+                          maxLength={240}
+                          value={bio}
+                          onChange={(e) => setBio(e.target.value)}
+                          placeholder="Write your bio..."
+                          className="w-full px-3 py-2 rounded-xl border border-[#87CEEB] bg-white dark:bg-[#102A43] text-sm text-[#102A43] dark:text-white resize-none focus:outline-none"
+                        />
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 px-0.5">
+                          <span className="tabular-nums">{bio.length}/240</span>
+                          {bio.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => setBio('')}
+                              className="text-red-500 dark:text-red-400 font-semibold hover:underline"
+                            >
+                              Clear bio
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     )}
                   </div>
 
@@ -2336,7 +2364,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {
                             id: 'strict',
                             title: 'Maximum Privacy',
-                            desc: 'Hide last seen, photo, about, and links from strangers.',
+                            desc: 'Hide last seen, photo, bio, and links from strangers.',
                             settings: { lastSeen: 'nobody', online: 'nobody', photo: 'contacts', about: 'contacts', links: 'contacts', groupInvites: 'contacts' } as Partial<PrivacySettings>,
                           },
                           {
@@ -2395,7 +2423,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
                       {privacySubView === 'groupInvites'
                         ? 'Who can add me to groups'
-                        : `Who can see my ${privacySubView === 'lastSeen' ? 'last seen & online' : privacySubView}`}
+                        : `Who can see my ${privacySubView === 'lastSeen' ? 'last seen & online' : privacySubView === 'about' ? 'bio' : privacySubView}`}
                     </div>
                     <div className="bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-200/70 dark:divide-slate-800 overflow-hidden">
                       {options.map((opt) => (
@@ -2592,7 +2620,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       [
                         ['lastSeen', 'Last seen & online', formatVis(privacy.lastSeen)],
                         ['photo', 'Profile picture', formatVis(privacy.photo)],
-                        ['about', 'About', formatVis(privacy.about)],
+                        ['about', 'Bio', formatVis(privacy.about)],
                         ['links', 'Links', formatVis(privacy.links || 'contacts')],
                         ['groupInvites', 'Groups', formatVis(privacy.groupInvites || 'everyone')],
                       ] as const

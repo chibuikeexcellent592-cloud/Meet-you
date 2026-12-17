@@ -553,6 +553,16 @@ function MeetYouApp() {
   const hasAdminAccess = isFounder || profile?.role === 'admin';
 
   const customLists = useMemo(() => profile?.customLists || [], [profile?.customLists]);
+  const hasStartedUserChat = useMemo(
+    () =>
+      chats.some(
+        (c) =>
+          c.peerUid !== 'meetyou_official' &&
+          c.peerNumber !== '0000000000' &&
+          !c.isOfficialSystemAccount,
+      ),
+    [chats],
+  );
 
   const filteredChats = useMemo(() => {
     const q = sidebarSearch.trim().toLowerCase();
@@ -896,11 +906,6 @@ function MeetYouApp() {
     navLabels.updates === 'Updates' || navLabels.updates === 'Groups'
       ? 'Contacts'
       : navLabels.updates || 'Contacts';
-
-  const hasStartedUserChat = useMemo(
-    () => chats.some((c) => c.peerUid !== 'meetyou_official' && !c.isOfficialSystemAccount),
-    [chats],
-  );
 
   const handleSharePrivateNumberCard = async () => {
     if (!profile) return;
