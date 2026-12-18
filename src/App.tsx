@@ -51,6 +51,7 @@ import {
   getSessionToken,
   logoutAccount,
   lookupUserByNumberApi,
+  pollPendingCallsApi,
   prefetchRtcConfig,
   restoreAdminReturnSession,
   restoreSession,
@@ -210,6 +211,8 @@ function MeetYouApp() {
   const [suspendedNotice, setSuspendedNotice] = useState<SuspendedBannerState | null>(null);
   const [openKeypadOnCalls, setOpenKeypadOnCalls] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const activeCallRef = useRef<ActiveCallSession | null>(null);
+  activeCallRef.current = activeCall;
   const [activeGroupCall, setActiveGroupCall] = useState<{
     callId: string;
     convId: string;
@@ -269,6 +272,9 @@ function MeetYouApp() {
     getAdminReturnSession(),
   );
   const [returningToAdmin, setReturningToAdmin] = useState(false);
+  const [openAdminOnAuth, setOpenAdminOnAuth] = useState(false);
+  const maintenanceTapRef = useRef(0);
+  const maintenanceTapTimerRef = useRef<number | null>(null);
   const [draftVersion, setDraftVersion] = useState(0);
   const refreshTimerRef = useRef<number | null>(null);
 
@@ -600,6 +606,87 @@ function MeetYouApp() {
       setLiveBanner({ title: ann.title, body: ann.body });
     });
 
+    const pullPendingIncomingCalls = async () => {
+      if (activeCallRef.current) return;
+      try {
+        const pending = await pollPendingCallsApi();
+        if (!Array.isArray(pending?.offers) || pending.offers.length === 0) return;
+        const latest = pending.offers[pending.offers.length - 1];
+        const offerData = (latest?.offer || {}) as Record<string, unknown>;
+        const callId = String(offerData.callId || '');
+        if (!callId) return;
+
+        const cands: RTCIceCandidateInit[] = Array.isArray(latest?.candidates)
+          ? latest.candidates
+              .map((c) => c?.candidate as RTCIceCandidateInit | undefined)
+              .filter((c): c is RTCIceCandidateInit => Boolean(c && typeof c === 'object'))
+          : [];
+
+        if (offerData.event === 'call:group-offer') {
+          const convId = String(offerData.convId || '');
+          const callType = offerData.callType === 'video' ? 'video' : 'voice';
+          const groupTitle = String(offerData.groupTitle || 'Group Call');
+          const groupPhoto = String(offerData.groupPhoto || '');
+          setActiveGroupCall({ callId, convId, callType, groupTitle, groupPhoto });
+          setActiveCall((curr) =>
+            curr
+              ? curr
+              : {
+                  callId,
+                  direction: 'incoming',
+                  callType,
+                  peerUid: String(offerData.hostUid || 'group'),
+                  peerName: String(offerData.hostName || groupTitle),
+                  peerPhoto: groupPhoto || String(offerData.hostPhoto || ''),
+                  convId,
+                  isGroupCall: true,
+                  isGroupHost: false,
+                  groupTitle,
+                  groupPhoto,
+                  initialIceCandidates: cands,
+                },
+          );
+          return;
+        }
+
+        const callerId = String(offerData.callerId || '');
+        if (!callerId || callerId === profile.uid) return;
+        setActiveCall((curr) =>
+          curr
+            ? curr
+            : {
+                callId,
+                direction: 'incoming',
+                callType: offerData.callType === 'video' ? 'video' : 'voice',
+                peerUid: callerId,
+                peerName: String(offerData.callerName || 'Member'),
+                peerPhoto: String(offerData.callerPhoto || ''),
+                convId: String(offerData.convId || ''),
+                remoteOfferSdp: offerData.sdp as RTCSessionDescriptionInit,
+                initialIceCandidates: cands,
+              },
+        );
+      } catch {
+        // ignore transient polling failure
+      }
+    };
+
+    void pullPendingIncomingCalls();
+
+    const onVisibilityPullCalls = () => {
+      if (document.visibilityState === 'visible') {
+        void pullPendingIncomingCalls();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityPullCalls);
+
+    const pendingCallPoll = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!activeCallRef.current) {
+        void pullPendingIncomingCalls();
+      }
+    }, 2000);
+
     const fallbackPoll = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (!wsClient.connected) {
@@ -609,7 +696,9 @@ function MeetYouApp() {
     }, 4000);
 
     return () => {
+      clearInterval(pendingCallPoll);
       clearInterval(fallbackPoll);
+      document.removeEventListener('visibilitychange', onVisibilityPullCalls);
       if (refreshTimerRef.current) {
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
@@ -904,8 +993,10 @@ function MeetYouApp() {
         siteConfig={siteConfig}
         pendingInvite={pendingInvite}
         suspendedNotice={suspendedNotice}
+        initialAdminView={openAdminOnAuth}
         onClearSuspendedNotice={() => setSuspendedNotice(null)}
         onAuthenticated={(user, cfg, openAdmin) => {
+          setOpenAdminOnAuth(false);
           setSuspendedNotice(null);
           setSiteConfig(cfg);
           setProfile(user);
@@ -965,11 +1056,136 @@ function MeetYouApp() {
     );
   }
 
+  if (siteConfig.maintenanceMode && !hasAdminAccess) {
+    const appName = siteConfig.appName || 'MEET YOU';
+    const accent = siteConfig.accentColor || '#0284C7';
+    const secretTapThreshold = Math.max(3, Math.min(50, siteConfig.adminSecretTapCount || 15));
+    const secretTapTarget = siteConfig.adminSecretTapTarget || 'app_name';
+    const isTapTarget = (target: NonNullable<SiteConfig['adminSecretTapTarget']>) => secretTapTarget === target;
+
+    const handleMaintenanceSecretTap = () => {
+      maintenanceTapRef.current += 1;
+      if (maintenanceTapTimerRef.current) clearTimeout(maintenanceTapTimerRef.current);
+      if (maintenanceTapRef.current >= secretTapThreshold) {
+        maintenanceTapRef.current = 0;
+        void logoutAccount().catch(() => {});
+        clearAdminReturnToken();
+        setAdminReturnSession(null);
+        wsClient.disconnect();
+        setOpenAdminOnAuth(true);
+        setProfile(null);
+        return;
+      }
+      maintenanceTapTimerRef.current = window.setTimeout(() => {
+        maintenanceTapRef.current = 0;
+      }, 4000);
+    };
+
+    return (
+      <div className="min-h-app-screen flex flex-col bg-[#F4F6F8] dark:bg-[#0D1B2A] text-[#102A43] dark:text-white transition-colors">
+        <header className="px-5 pt-4 flex items-center justify-between shrink-0">
+          <button
+            type="button"
+            onClick={async () => {
+              await logoutAccount().catch(() => {});
+              clearAdminReturnToken();
+              setAdminReturnSession(null);
+              wsClient.disconnect();
+              setOpenAdminOnAuth(false);
+              setProfile(null);
+            }}
+            className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102A43] text-xs font-semibold text-[#102A43] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#16324F]"
+          >
+            Sign out &amp; switch account
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleDarkMode}
+            aria-label="Toggle theme"
+            className="min-w-[44px] min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102A43] flex items-center justify-center text-[#102A43] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#16324F]"
+          >
+            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </header>
+
+        <main className="flex-1 flex flex-col items-center justify-center px-6 py-6">
+          <div className="w-full max-w-md bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 rounded-3xl p-7 sm:p-9 text-center space-y-5 shadow-lg">
+            <div className="flex flex-col items-center gap-3">
+              <div
+                onClick={isTapTarget('logo') ? handleMaintenanceSecretTap : undefined}
+                className={isTapTarget('logo') ? 'cursor-pointer select-none active:scale-95 transition-transform' : 'select-none'}
+              >
+                <BrandLogo
+                  size="lg"
+                  showWordmark={false}
+                  logoUrl={siteConfig.logoUrl}
+                  appName={appName}
+                  accentColor={accent}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={isTapTarget('app_name') ? handleMaintenanceSecretTap : undefined}
+                style={{ color: darkMode ? '#87CEEB' : accent }}
+                className="font-display text-2xl font-extrabold tracking-tight select-none focus:outline-none"
+              >
+                {appName}
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={isTapTarget('maintenance_badge') ? handleMaintenanceSecretTap : undefined}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-semibold select-none"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Scheduled Maintenance</span>
+              </button>
+
+              <h1
+                onClick={isTapTarget('headline') ? handleMaintenanceSecretTap : undefined}
+                style={{ textWrap: 'balance' }}
+                className="font-display text-2xl font-bold text-[#102A43] dark:text-white leading-tight select-none"
+              >
+                {siteConfig.maintenanceTitle?.trim() || `${appName} is Under Maintenance`}
+              </h1>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {siteConfig.maintenanceMessage ||
+                  `${appName} is undergoing planned infrastructure upgrades. Your chats and media remain safely preserved and service will resume shortly.`}
+              </p>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              Service will automatically unlock as soon as maintenance finishes.
+            </div>
+          </div>
+        </main>
+
+        <footer
+          onClick={isTapTarget('footer') ? handleMaintenanceSecretTap : undefined}
+          className="pb-5 px-6 text-center text-[11px] text-slate-400 select-none"
+        >
+          {siteConfig.footerText || `${appName} Communication Platform`}
+        </footer>
+      </div>
+    );
+  }
+
   const startCall = (
     peer: { uid: string; name: string; photo?: string },
     callType: 'voice' | 'video',
     convId?: string,
   ) => {
+    if (peer.uid === profile?.uid || convId === `dm_${profile?.uid}_${profile?.uid}`) {
+      setLiveBanner({
+        title: 'Saved Messages',
+        body: 'Voice and video calls are disabled in Saved Messages.',
+      });
+      return;
+    }
     if (siteConfig.allowCalls === false && !hasAdminAccess) {
       setLiveBanner({
         title: 'Calls Temporarily Disabled',
@@ -1136,11 +1352,6 @@ function MeetYouApp() {
           >
             {returningToAdmin ? 'Returning...' : `Return to ${adminReturnSession.label}`}
           </button>
-        </div>
-      )}
-      {siteConfig.maintenanceMode && !hasAdminAccess && (
-        <div className="px-4 py-2 bg-amber-500 text-[#102A43] text-xs font-semibold text-center shrink-0">
-          {siteConfig.maintenanceMessage || `${siteConfig.appName} is currently in scheduled maintenance mode.`}
         </div>
       )}
       {siteConfig.customBannerText && (

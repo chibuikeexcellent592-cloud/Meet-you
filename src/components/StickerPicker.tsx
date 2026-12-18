@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Clock,
@@ -15,12 +15,14 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
+import { toggleFavouriteStickerApi } from '../lib/apiClient';
 import { isVideoUrl } from '../lib/media';
 import type { StickerItem, UserProfile } from '../types/meetyou';
 
 interface StickerPickerProps {
   currentUser: UserProfile;
   stickers: StickerItem[];
+  initialPackName?: string | null;
   onSelectSticker: (sticker: StickerItem) => void;
   onSelectEmoji: (emoji: string) => void;
   onOpenCreator: () => void;
@@ -28,15 +30,328 @@ interface StickerPickerProps {
   onClose: () => void;
 }
 
-const CHAT_EMOJIS = [
-  '😀', '😂', '🥹', '😍', '😎', '🥳', '🤩', '😇',
-  '🫡', '🙏', '👏', '🙌', '🤝', '💯', '🔥', '✨',
-  '💙', '❤️', '🩵', '🎉', '🚀', '⚡', '🫶', '👌',
-  '🤔', '😅', '😭', '🤯', '😴', '👑', '💎', '🌟',
-  '😜', '🥰', '😘', '🤗', '🤭', '🤫', '😬', '🫠',
+interface EmojiEntry {
+  char: string;
+  keywords: string;
+}
+
+interface EmojiCategory {
+  id: string;
+  label: string;
+  icon: string;
+  items: EmojiEntry[];
+}
+
+const EMOJI_CATEGORIES: EmojiCategory[] = [
+  {
+    id: 'smileys',
+    label: 'Smileys & Emotion',
+    icon: '😀',
+    items: [
+      { char: '😀', keywords: 'grinning happy smile face' },
+      { char: '😃', keywords: 'smiley happy big eyes' },
+      { char: '😄', keywords: 'laugh happy smile' },
+      { char: '😁', keywords: 'grin beam happy' },
+      { char: '😆', keywords: 'laughing haha lol' },
+      { char: '😅', keywords: 'sweat smile nervous laugh' },
+      { char: '🤣', keywords: 'rofl laughing tears' },
+      { char: '😂', keywords: 'joy tears laugh crying lol' },
+      { char: '🙂', keywords: 'slightly smiling' },
+      { char: '🙃', keywords: 'upside down silly' },
+      { char: '😉', keywords: 'wink flirt' },
+      { char: '😊', keywords: 'blush smile warm' },
+      { char: '😇', keywords: 'innocent angel halo' },
+      { char: '🥰', keywords: 'love hearts smiling' },
+      { char: '😍', keywords: 'heart eyes love' },
+      { char: '🤩', keywords: 'star struck excited' },
+      { char: '😘', keywords: 'kiss blowing heart' },
+      { char: '😗', keywords: 'kissing' },
+      { char: '😚', keywords: 'kissing closed eyes' },
+      { char: '😋', keywords: 'yum delicious tongue' },
+      { char: '😛', keywords: 'tongue silly' },
+      { char: '😜', keywords: 'wink tongue crazy' },
+      { char: '🤪', keywords: 'zany goofy crazy' },
+      { char: '😝', keywords: 'squinting tongue' },
+      { char: '🤑', keywords: 'money rich dollar' },
+      { char: '🤗', keywords: 'hugging hug warm' },
+      { char: '🤭', keywords: 'hand over mouth giggle' },
+      { char: '🤫', keywords: 'shushing quiet secret' },
+      { char: '🤔', keywords: 'thinking hmm wonder' },
+      { char: '🫡', keywords: 'salute respect yes sir' },
+      { char: '🤐', keywords: 'zipper mouth secret' },
+      { char: '🤨', keywords: 'raised eyebrow skeptic' },
+      { char: '😐', keywords: 'neutral straight face' },
+      { char: '😑', keywords: 'expressionless blank' },
+      { char: '😶', keywords: 'no mouth speechless' },
+      { char: '🫠', keywords: 'melting hot shy' },
+      { char: '😏', keywords: 'smirk confident' },
+      { char: '😒', keywords: 'unamused side eye' },
+      { char: '🙄', keywords: 'rolling eyes whatever' },
+      { char: '😬', keywords: 'grimacing awkward' },
+      { char: '😮‍💨', keywords: 'exhale relief sigh' },
+      { char: '😌', keywords: 'relieved peaceful' },
+      { char: '😔', keywords: 'pensive sad down' },
+      { char: '😪', keywords: 'sleepy tired' },
+      { char: '😴', keywords: 'sleeping zzz nap' },
+      { char: '😷', keywords: 'mask sick' },
+      { char: '🤒', keywords: 'thermometer fever sick' },
+      { char: '🤕', keywords: 'bandage hurt' },
+      { char: '🤢', keywords: 'nauseated sick' },
+      { char: '🥵', keywords: 'hot sweating' },
+      { char: '🥶', keywords: 'cold freezing' },
+      { char: '🥴', keywords: 'woozy dizzy' },
+      { char: '😵', keywords: 'dizzy shocked' },
+      { char: '🤯', keywords: 'mind blown exploding' },
+      { char: '🤠', keywords: 'cowboy hat' },
+      { char: '🥳', keywords: 'party celebrate birthday' },
+      { char: '🥸', keywords: 'disguise glasses' },
+      { char: '😎', keywords: 'cool sunglasses' },
+      { char: '🤓', keywords: 'nerd glasses smart' },
+      { char: '🧐', keywords: 'monocle inspect' },
+      { char: '😕', keywords: 'confused unsure' },
+      { char: '😟', keywords: 'worried concern' },
+      { char: '🙁', keywords: 'frown sad' },
+      { char: '😮', keywords: 'open mouth surprised' },
+      { char: '😯', keywords: 'hushed shocked' },
+      { char: '😲', keywords: 'astonished omg' },
+      { char: '😳', keywords: 'flushed embarrassed' },
+      { char: '🥺', keywords: 'pleading puppy eyes cute' },
+      { char: '🥹', keywords: 'holding back tears touched' },
+      { char: '😦', keywords: 'frowning shock' },
+      { char: '😧', keywords: 'anguished' },
+      { char: '😨', keywords: 'fearful scared' },
+      { char: '😰', keywords: 'anxious sweat' },
+      { char: '😥', keywords: 'sad relieved' },
+      { char: '😢', keywords: 'cry sad tear' },
+      { char: '😭', keywords: 'sob crying loud' },
+      { char: '😱', keywords: 'scream omg scared' },
+      { char: '😖', keywords: 'confounded' },
+      { char: '😣', keywords: 'persevere' },
+      { char: '😞', keywords: 'disappointed' },
+      { char: '😓', keywords: 'downcast sweat' },
+      { char: '😩', keywords: 'weary tired' },
+      { char: '😫', keywords: 'tired exhausted' },
+      { char: '😤', keywords: 'triumph hmph mad' },
+      { char: '😡', keywords: 'rage angry red' },
+      { char: '😠', keywords: 'angry mad' },
+      { char: '🤬', keywords: 'cursing mad furious' },
+      { char: '😈', keywords: 'devil purple smile' },
+      { char: '💀', keywords: 'skull dead lmao' },
+      { char: '👻', keywords: 'ghost boo' },
+      { char: '👽', keywords: 'alien ufo' },
+      { char: '🤖', keywords: 'robot ai' },
+      { char: '💩', keywords: 'poop funny' },
+      { char: '🤡', keywords: 'clown funny' },
+    ],
+  },
+  {
+    id: 'gestures',
+    label: 'Gestures & People',
+    icon: '🙌',
+    items: [
+      { char: '👋', keywords: 'wave hello hi bye' },
+      { char: '🤚', keywords: 'raised back hand' },
+      { char: '✋', keywords: 'stop hand high five' },
+      { char: '👌', keywords: 'ok perfect' },
+      { char: '🤌', keywords: 'pinched fingers chef kiss' },
+      { char: '✌️', keywords: 'peace victory two' },
+      { char: '🤞', keywords: 'crossed fingers luck' },
+      { char: '🫶', keywords: 'heart hands love' },
+      { char: '🤟', keywords: 'love you gesture' },
+      { char: '🤘', keywords: 'rock on metal' },
+      { char: '🤙', keywords: 'call me shaka' },
+      { char: '👈', keywords: 'point left' },
+      { char: '👉', keywords: 'point right' },
+      { char: '👆', keywords: 'point up' },
+      { char: '👇', keywords: 'point down' },
+      { char: '☝️', keywords: 'index up one' },
+      { char: '👍', keywords: 'thumbs up yes like approve' },
+      { char: '👎', keywords: 'thumbs down no dislike' },
+      { char: '✊', keywords: 'fist power' },
+      { char: '👊', keywords: 'fist bump punch' },
+      { char: '👏', keywords: 'clap applause congrats' },
+      { char: '🙌', keywords: 'raising hands celebrate hooray' },
+      { char: '👐', keywords: 'open hands' },
+      { char: '🤲', keywords: 'palms up prayer' },
+      { char: '🤝', keywords: 'handshake deal agree' },
+      { char: '🙏', keywords: 'pray please thank you blessed' },
+      { char: '💪', keywords: 'muscle strong gym flex' },
+      { char: '🫂', keywords: 'people hugging' },
+      { char: '👀', keywords: 'eyes look watching' },
+      { char: '🧠', keywords: 'brain smart think' },
+      { char: '🗣️', keywords: 'speaking voice' },
+      { char: '👑', keywords: 'crown king queen boss' },
+      { char: '🫡', keywords: 'salute respect' },
+    ],
+  },
+  {
+    id: 'hearts',
+    label: 'Hearts & Love',
+    icon: '❤️',
+    items: [
+      { char: '❤️', keywords: 'red heart love' },
+      { char: '🧡', keywords: 'orange heart' },
+      { char: '💛', keywords: 'yellow heart' },
+      { char: '💚', keywords: 'green heart' },
+      { char: '💙', keywords: 'blue heart' },
+      { char: '🩵', keywords: 'light blue sky heart' },
+      { char: '💜', keywords: 'purple heart' },
+      { char: '🤎', keywords: 'brown heart' },
+      { char: '🖤', keywords: 'black heart' },
+      { char: '🩶', keywords: 'grey heart' },
+      { char: '🤍', keywords: 'white heart' },
+      { char: '🩷', keywords: 'pink heart' },
+      { char: '💔', keywords: 'broken heart' },
+      { char: '❤️‍🔥', keywords: 'heart on fire passion' },
+      { char: '💕', keywords: 'two hearts' },
+      { char: '💞', keywords: 'revolving hearts' },
+      { char: '💓', keywords: 'beating heart' },
+      { char: '💗', keywords: 'growing heart' },
+      { char: '💖', keywords: 'sparkling heart' },
+      { char: '💘', keywords: 'cupid arrow heart' },
+      { char: '💝', keywords: 'gift heart ribbon' },
+      { char: '💋', keywords: 'kiss mark lips' },
+      { char: '💌', keywords: 'love letter' },
+      { char: '💐', keywords: 'bouquet flowers' },
+      { char: '🌹', keywords: 'rose flower' },
+    ],
+  },
+  {
+    id: 'nature',
+    label: 'Animals & Nature',
+    icon: '🦁',
+    items: [
+      { char: '🐶', keywords: 'dog puppy' },
+      { char: '🐱', keywords: 'cat kitty' },
+      { char: '🐭', keywords: 'mouse' },
+      { char: '🐰', keywords: 'rabbit bunny' },
+      { char: '🦊', keywords: 'fox' },
+      { char: '🐻', keywords: 'bear' },
+      { char: '🐼', keywords: 'panda' },
+      { char: '🦁', keywords: 'lion king' },
+      { char: '🐯', keywords: 'tiger' },
+      { char: '🐸', keywords: 'frog' },
+      { char: '🐵', keywords: 'monkey' },
+      { char: '🦅', keywords: 'eagle' },
+      { char: '🦋', keywords: 'butterfly' },
+      { char: '🐝', keywords: 'bee honey' },
+      { char: '🐬', keywords: 'dolphin' },
+      { char: '🦈', keywords: 'shark' },
+      { char: '🌸', keywords: 'cherry blossom flower' },
+      { char: '🌻', keywords: 'sunflower' },
+      { char: '🌴', keywords: 'palm tree beach' },
+      { char: '🌍', keywords: 'earth globe world' },
+      { char: '🌙', keywords: 'moon night' },
+      { char: '☀️', keywords: 'sun sunny bright' },
+      { char: '⭐', keywords: 'star' },
+      { char: '🌟', keywords: 'glowing star' },
+      { char: '⚡', keywords: 'lightning bolt fast' },
+      { char: '🔥', keywords: 'fire flame hot lit' },
+      { char: '💧', keywords: 'water drop' },
+      { char: '🌈', keywords: 'rainbow' },
+      { char: '❄️', keywords: 'snowflake cold' },
+      { char: '🌊', keywords: 'ocean wave' },
+    ],
+  },
+  {
+    id: 'food',
+    label: 'Food & Drink',
+    icon: '🍕',
+    items: [
+      { char: '🍎', keywords: 'apple fruit' },
+      { char: '🍉', keywords: 'watermelon' },
+      { char: '🍇', keywords: 'grapes' },
+      { char: '🍓', keywords: 'strawberry' },
+      { char: '🥭', keywords: 'mango' },
+      { char: '🍍', keywords: 'pineapple' },
+      { char: '🥑', keywords: 'avocado' },
+      { char: '🍔', keywords: 'burger' },
+      { char: '🍟', keywords: 'fries' },
+      { char: '🍕', keywords: 'pizza' },
+      { char: '🌮', keywords: 'taco' },
+      { char: '🍗', keywords: 'chicken drumstick' },
+      { char: '🍖', keywords: 'meat' },
+      { char: '🍚', keywords: 'rice' },
+      { char: '🍜', keywords: 'noodles ramen' },
+      { char: '🍣', keywords: 'sushi' },
+      { char: '🍰', keywords: 'cake slice' },
+      { char: '🎂', keywords: 'birthday cake' },
+      { char: '🍫', keywords: 'chocolate' },
+      { char: '🍩', keywords: 'donut' },
+      { char: '🍦', keywords: 'ice cream' },
+      { char: '☕', keywords: 'coffee tea cup' },
+      { char: '🥤', keywords: 'drink soda' },
+      { char: '🧃', keywords: 'juice box' },
+      { char: '🥂', keywords: 'cheers toast celebrate' },
+      { char: '🍾', keywords: 'champagne bottle celebrate' },
+    ],
+  },
+  {
+    id: 'activities',
+    label: 'Activities & Objects',
+    icon: '🎉',
+    items: [
+      { char: '🎉', keywords: 'party popper confetti' },
+      { char: '🎊', keywords: 'confetti ball' },
+      { char: '🎈', keywords: 'balloon' },
+      { char: '🎁', keywords: 'gift present' },
+      { char: '🏆', keywords: 'trophy winner champion' },
+      { char: '🥇', keywords: 'gold medal first' },
+      { char: '⚽', keywords: 'soccer football' },
+      { char: '🏀', keywords: 'basketball' },
+      { char: '🎮', keywords: 'gaming controller' },
+      { char: '🎬', keywords: 'movie clapper film' },
+      { char: '🎤', keywords: 'microphone sing' },
+      { char: '🎧', keywords: 'headphones audio' },
+      { char: '📸', keywords: 'camera photo' },
+      { char: '📱', keywords: 'phone mobile' },
+      { char: '💻', keywords: 'laptop computer' },
+      { char: '📞', keywords: 'telephone call' },
+      { char: '🚀', keywords: 'rocket launch space fast' },
+      { char: '✈️', keywords: 'airplane travel flight' },
+      { char: '🚗', keywords: 'car drive' },
+      { char: '🏠', keywords: 'house home' },
+      { char: '💎', keywords: 'diamond gem vip' },
+      { char: '💰', keywords: 'money bag cash' },
+      { char: '💵', keywords: 'dollar cash' },
+      { char: '🔒', keywords: 'lock secure private' },
+      { char: '🔑', keywords: 'key access' },
+      { char: '📌', keywords: 'pin' },
+      { char: '📝', keywords: 'memo note write' },
+      { char: '⏰', keywords: 'alarm clock time' },
+    ],
+  },
+  {
+    id: 'symbols',
+    label: 'Symbols & Status',
+    icon: '💯',
+    items: [
+      { char: '💯', keywords: '100 hundred perfect' },
+      { char: '✨', keywords: 'sparkles magic shine' },
+      { char: '💥', keywords: 'boom explosion' },
+      { char: '💫', keywords: 'dizzy star' },
+      { char: '💬', keywords: 'speech bubble chat' },
+      { char: '💭', keywords: 'thought bubble' },
+      { char: '✅', keywords: 'check mark done yes' },
+      { char: '❌', keywords: 'cross x no cancel' },
+      { char: '⚠️', keywords: 'warning alert' },
+      { char: '❓', keywords: 'question' },
+      { char: '❗', keywords: 'exclamation' },
+      { char: '🔴', keywords: 'red circle' },
+      { char: '🟢', keywords: 'green circle' },
+      { char: '🔵', keywords: 'blue circle' },
+      { char: '➕', keywords: 'plus add' },
+      { char: '➡️', keywords: 'arrow right' },
+      { char: '⬅️', keywords: 'arrow left' },
+      { char: '🔄', keywords: 'refresh cycle' },
+      { char: '♾️', keywords: 'infinity forever' },
+      { char: '🏁', keywords: 'checkered flag finish' },
+    ],
+  },
 ];
 
 const RECENT_KEY = 'meetyou_recent_stickers';
+const RECENT_EMOJIS_KEY = 'meetyou_recent_emojis';
 const FAV_KEY = 'meetyou_fav_stickers';
 const PINNED_PACKS_KEY = 'meetyou_pinned_sticker_packs';
 
@@ -67,12 +382,14 @@ interface PackSection {
 export const StickerPicker: React.FC<StickerPickerProps> = ({
   currentUser,
   stickers,
+  initialPackName = null,
   onSelectSticker,
   onSelectEmoji,
   onOpenCreator,
   onDeleteSticker,
 }) => {
   const recentStorageKey = `${RECENT_KEY}_${currentUser.uid}`;
+  const recentEmojiStorageKey = `${RECENT_EMOJIS_KEY}_${currentUser.uid}`;
   const favStorageKey = `${FAV_KEY}_${currentUser.uid}`;
   const pinnedStorageKey = `${PINNED_PACKS_KEY}_${currentUser.uid}`;
 
@@ -80,21 +397,44 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
   const [activeJump, setActiveJump] = useState<string>('Trending');
   const [showSearch, setShowSearch] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [emojiSearch, setEmojiSearch] = useState('');
+  const [activeEmojiCat, setActiveEmojiCat] = useState<string>('smileys');
   const [manageMode, setManageMode] = useState(false);
   const [expandedPacks, setExpandedPacks] = useState<Record<string, boolean>>({});
-  const [previewPackKey, setPreviewPackKey] = useState<string | null>(null);
+  const [previewPackKey, setPreviewPackKey] = useState<string | null>(initialPackName || null);
   const [recentIds, setRecentIds] = useState<string[]>(() => {
     const perUser = readIds(recentStorageKey);
     return perUser.length > 0 ? perUser : readIds(RECENT_KEY);
   });
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => readIds(recentEmojiStorageKey));
   const [favIds, setFavIds] = useState<string[]>(() => {
+    const serverFavs = currentUser.favouriteStickerIds || [];
     const perUser = readIds(favStorageKey);
-    return perUser.length > 0 ? perUser : readIds(FAV_KEY);
+    return Array.from(new Set([...serverFavs, ...(perUser.length > 0 ? perUser : readIds(FAV_KEY))]));
   });
   const [pinnedPacks, setPinnedPacks] = useState<string[]>(() => readIds(pinnedStorageKey));
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const emojiScrollRef = useRef<HTMLDivElement | null>(null);
+  const emojiCatRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    if (!initialPackName) return;
+    setTab('stickers');
+    setActiveJump(initialPackName);
+    setPreviewPackKey(initialPackName);
+  }, [initialPackName]);
+
+  useEffect(() => {
+    const serverFavs = currentUser.favouriteStickerIds || [];
+    if (serverFavs.length === 0) return;
+    setFavIds((prev) => {
+      const merged = Array.from(new Set([...serverFavs, ...prev]));
+      saveIds(favStorageKey, merged);
+      return merged;
+    });
+  }, [currentUser.favouriteStickerIds, favStorageKey]);
 
   const packSections = useMemo<PackSection[]>(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -220,7 +560,33 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
       saveIds(favStorageKey, next);
       return next;
     });
+    void toggleFavouriteStickerApi(stickerId)
+      .then((res) => {
+        if (Array.isArray(res.favouriteStickerIds)) {
+          setFavIds(res.favouriteStickerIds);
+          saveIds(favStorageKey, res.favouriteStickerIds);
+        }
+      })
+      .catch(() => {});
   };
+
+  const handlePickEmoji = (em: string) => {
+    const next = [em, ...recentEmojis.filter((x) => x !== em)].slice(0, 24);
+    setRecentEmojis(next);
+    saveIds(recentEmojiStorageKey, next);
+    onSelectEmoji(em);
+  };
+
+  const filteredEmojiCategories = useMemo(() => {
+    const q = emojiSearch.trim().toLowerCase();
+    if (!q) return EMOJI_CATEGORIES;
+    return EMOJI_CATEGORIES.map((cat) => ({
+      ...cat,
+      items: cat.items.filter(
+        (item) => item.keywords.includes(q) || cat.label.toLowerCase().includes(q) || item.char === q,
+      ),
+    })).filter((cat) => cat.items.length > 0);
+  }, [emojiSearch]);
 
   const togglePinPack = (packKey: string) => {
     setPinnedPacks((prev) => {
@@ -283,7 +649,7 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
             setShowSearch((v) => !v);
           }}
           aria-label="Search stickers"
-          className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+          className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
             showSearch
               ? 'bg-[#EAF7FC] dark:bg-[#1F2C34] text-[#0284C7] dark:text-[#87CEEB]'
               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1F2C34]'
@@ -472,10 +838,6 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                         !stk.isBuiltIn && (stk.creatorUid === currentUser.uid || currentUser.role !== 'user');
                       const isFav = favIds.includes(stk.id);
                       const isVideoFile = isVideoUrl(stk.imageUrl);
-                      const isVideoPack =
-                        isVideoFile ||
-                        (stk.packName || '').toLowerCase() === 'video stickers' ||
-                        stk.imageUrl.includes('<animate');
 
                       return (
                         <div key={stk.id} className="relative group">
@@ -505,11 +867,6 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
                                 alt={stk.name}
                                 className="w-full h-full object-contain drop-shadow-xs"
                               />
-                            )}
-                            {isVideoPack && (
-                              <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/65 text-[8.5px] font-bold text-white leading-tight">
-                                VID
-                              </span>
                             )}
                           </button>
 
@@ -725,17 +1082,111 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
           )}
         </>
       ) : (
-        <div className="grid grid-cols-8 gap-1.5 max-h-56 overflow-y-auto py-1">
-          {CHAT_EMOJIS.map((em) => (
-            <button
-              key={em}
-              type="button"
-              onClick={() => onSelectEmoji(em)}
-              className="h-10 rounded-xl text-xl hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] flex items-center justify-center"
-            >
-              {em}
-            </button>
-          ))}
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={emojiSearch}
+              onChange={(e) => setEmojiSearch(e.target.value)}
+              placeholder="Search emojis (love, fire, laugh, party...)"
+              className="w-full pl-8 pr-8 py-2 rounded-xl bg-[#F4F6F8] dark:bg-[#1F2C34] text-xs text-[#102A43] dark:text-white focus:outline-none focus:ring-1 focus:ring-[#87CEEB]"
+            />
+            {emojiSearch && (
+              <button
+                type="button"
+                onClick={() => setEmojiSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div ref={emojiScrollRef} className="max-h-56 overflow-y-auto space-y-3 pr-0.5 py-0.5">
+            {!emojiSearch.trim() && recentEmojis.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Recently Used</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecentEmojis([]);
+                      saveIds(recentEmojiStorageKey, []);
+                    }}
+                    className="text-[11px] font-semibold text-red-500"
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div className="grid grid-cols-7 sm:grid-cols-8 gap-1">
+                  {recentEmojis.map((em) => (
+                    <button
+                      key={`rec-${em}`}
+                      type="button"
+                      onClick={() => handlePickEmoji(em)}
+                      className="min-h-[44px] rounded-xl text-2xl hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] flex items-center justify-center active:scale-95 transition-transform"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {filteredEmojiCategories.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">No emojis match "{emojiSearch}"</div>
+            ) : (
+              filteredEmojiCategories.map((cat) => (
+                <div
+                  key={cat.id}
+                  ref={(el) => {
+                    emojiCatRefs.current[cat.id] = el;
+                  }}
+                  className="space-y-1.5"
+                >
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 px-1">{cat.label}</div>
+                  <div className="grid grid-cols-7 sm:grid-cols-8 gap-1">
+                    {cat.items.map((item) => (
+                      <button
+                        key={`${cat.id}-${item.char}`}
+                        type="button"
+                        onClick={() => handlePickEmoji(item.char)}
+                        title={item.keywords}
+                        className="min-h-[44px] rounded-xl text-2xl hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] flex items-center justify-center active:scale-95 transition-transform"
+                      >
+                        {item.char}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 pt-1.5 border-t border-slate-100 dark:border-slate-800 overflow-x-auto">
+            {EMOJI_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => {
+                  setEmojiSearch('');
+                  setActiveEmojiCat(cat.id);
+                  requestAnimationFrame(() => {
+                    emojiCatRefs.current[cat.id]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  });
+                }}
+                title={cat.label}
+                className={`min-w-[40px] h-9 rounded-lg text-base flex items-center justify-center shrink-0 transition-colors ${
+                  activeEmojiCat === cat.id
+                    ? 'bg-[#EAF7FC] dark:bg-[#1F2C34]'
+                    : 'hover:bg-slate-100 dark:hover:bg-[#1F2C34]'
+                }`}
+              >
+                {cat.icon}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

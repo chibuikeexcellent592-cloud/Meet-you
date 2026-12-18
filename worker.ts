@@ -224,7 +224,15 @@ const DEFAULT_SITE_CONFIG: SiteConfig = {
   footerText: 'MEET YOU Private Communication Platform',
   customBannerText: '',
   maintenanceMode: false,
+  maintenanceTitle: 'Scheduled Maintenance',
   maintenanceMessage: 'MEET YOU is undergoing scheduled maintenance.',
+  adminSecretTapCount: 15,
+  adminSecretTapTarget: 'app_name',
+  reservedFeatures: {
+    enabled: false,
+    notes: 'Reserved unreleased feature staging store',
+    flags: {},
+  },
   allowRegistrations: true,
   allowGroupCreation: true,
   allowCalls: true,
@@ -241,66 +249,165 @@ const DEFAULT_SITE_CONFIG: SiteConfig = {
   updatedAt: Date.now(),
 };
 
-function svgStickerUrl(
-  bg: string,
-  border: string,
-  title: string,
-  accent: string,
-  shape: 'circle' | 'pill' | 'badge',
-): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220" width="220" height="220">${
-    shape === 'circle'
-      ? `<circle cx="110" cy="110" r="96" fill="${bg}" stroke="${border}" stroke-width="10"/>`
-      : shape === 'pill'
-        ? `<rect x="14" y="42" width="192" height="136" rx="44" fill="${bg}" stroke="${border}" stroke-width="10"/>`
-        : `<polygon points="110,12 138,62 195,52 178,108 206,158 148,168 110,208 72,168 14,158 42,108 25,52 82,62" fill="${bg}" stroke="${border}" stroke-width="8" stroke-linejoin="round"/>`
-  }<circle cx="110" cy="64" r="10" fill="${accent}" opacity="0.22"/><text x="110" y="122" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="30" fill="${accent}">${title}</text></svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
-function animatedSvgStickerUrl(
-  bg: string,
-  border: string,
-  title: string,
-  accent: string,
-  motion: 'pulse' | 'bounce' | 'spin' | 'wave',
-): string {
-  const anim =
+function illustratedStickerSvg(kind: string, motion?: 'pulse' | 'bounce' | 'spin' | 'wave'): string {
+  const animWrapStart =
     motion === 'pulse'
-      ? `<animateTransform attributeName="transform" type="scale" values="1;1.07;1" dur="1.1s" repeatCount="indefinite" additive="sum"/>`
+      ? '<g transform-origin="110 110"><animateTransform attributeName="transform" type="scale" values="1;1.07;1" dur="1.1s" repeatCount="indefinite"/>'
       : motion === 'bounce'
-        ? `<animateTransform attributeName="transform" type="translate" values="0,0;0,-9;0,0" dur="0.9s" repeatCount="indefinite"/>`
+        ? '<g transform-origin="110 110"><animateTransform attributeName="transform" type="translate" values="0,0;0,-10;0,0" dur="0.9s" repeatCount="indefinite"/>'
         : motion === 'spin'
-          ? `<animateTransform attributeName="transform" type="rotate" values="-5 110 110;5 110 110;-5 110 110" dur="1.2s" repeatCount="indefinite"/>`
-          : `<animateTransform attributeName="transform" type="rotate" values="-8 110 110;8 110 110;-8 110 110" dur="0.8s" repeatCount="indefinite"/>`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220" width="220" height="220"><g transform-origin="110 110">${anim}<rect x="18" y="34" width="184" height="152" rx="48" fill="${bg}" stroke="${border}" stroke-width="10"/><circle cx="48" cy="64" r="10" fill="${accent}" opacity="0.35"><animate attributeName="opacity" values="0.2;0.85;0.2" dur="1.1s" repeatCount="indefinite"/></circle><circle cx="172" cy="156" r="8" fill="${accent}" opacity="0.35"><animate attributeName="opacity" values="0.85;0.2;0.85" dur="1.1s" repeatCount="indefinite"/></circle><text x="110" y="122" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="800" font-size="30" fill="${accent}">${title}</text><rect x="74" y="144" width="72" height="18" rx="9" fill="${accent}" opacity="0.18"/><text x="110" y="157" text-anchor="middle" font-family="JetBrains Mono, monospace" font-weight="700" font-size="11" fill="${accent}">VID</text></g></svg>`;
+          ? '<g transform-origin="110 110"><animateTransform attributeName="transform" type="rotate" values="-6 110 110;6 110 110;-6 110 110" dur="1.1s" repeatCount="indefinite"/>'
+          : motion === 'wave'
+            ? '<g transform-origin="110 110"><animateTransform attributeName="transform" type="rotate" values="-10 110 120;10 110 120;-10 110 120" dur="0.85s" repeatCount="indefinite"/>'
+            : '<g>';
+
+  let artwork = '';
+  switch (kind) {
+    case 'hey':
+      artwork = `
+        <circle cx="110" cy="116" r="76" fill="#FDE047" stroke="#FFFFFF" stroke-width="8"/>
+        <circle cx="84" cy="100" r="9" fill="#1E293B"/>
+        <circle cx="136" cy="100" r="9" fill="#1E293B"/>
+        <circle cx="81" cy="97" r="3" fill="#FFFFFF"/>
+        <circle cx="133" cy="97" r="3" fill="#FFFFFF"/>
+        <ellipse cx="68" cy="118" rx="10" ry="6" fill="#FB7185" opacity="0.55"/>
+        <ellipse cx="152" cy="118" rx="10" ry="6" fill="#FB7185" opacity="0.55"/>
+        <path d="M84 128 Q110 154 136 128" fill="none" stroke="#1E293B" stroke-width="8" stroke-linecap="round"/>
+        <path d="M168 68 C178 52 196 58 188 76 C183 88 171 95 162 92 Z" fill="#FBBF24" stroke="#FFFFFF" stroke-width="5"/>`;
+      break;
+    case 'hi':
+      artwork = `
+        <circle cx="110" cy="112" r="78" fill="#38BDF8" stroke="#FFFFFF" stroke-width="8"/>
+        <path d="M74 98 Q86 84 98 98" fill="none" stroke="#0F172A" stroke-width="7" stroke-linecap="round"/>
+        <path d="M122 98 Q134 84 146 98" fill="none" stroke="#0F172A" stroke-width="7" stroke-linecap="round"/>
+        <path d="M82 124 Q110 156 138 124 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="6" stroke-linejoin="round"/>
+        <circle cx="52" cy="48" r="10" fill="#FDE047"/>
+        <circle cx="174" cy="54" r="7" fill="#F472B6"/>`;
+      break;
+    case 'omw':
+      artwork = `
+        <ellipse cx="110" cy="178" rx="64" ry="12" fill="#0F172A" opacity="0.18"/>
+        <path d="M48 136 L142 74 L178 106 L94 166 Z" fill="#0EA5E9" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+        <circle cx="144" cy="96" r="14" fill="#FDE047" stroke="#FFFFFF" stroke-width="4"/>
+        <path d="M32 108 L64 96 M24 128 L54 118 M40 148 L66 138" stroke="#38BDF8" stroke-width="7" stroke-linecap="round"/>`;
+      break;
+    case 'haha':
+      artwork = `
+        <circle cx="110" cy="112" r="78" fill="#FBBF24" stroke="#FFFFFF" stroke-width="8"/>
+        <path d="M68 92 L92 102 L68 112" fill="none" stroke="#1E293B" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M152 92 L128 102 L152 112" fill="none" stroke="#1E293B" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M74 126 Q110 172 146 126 Z" fill="#EF4444" stroke="#1E293B" stroke-width="6" stroke-linejoin="round"/>
+        <path d="M84 128 Q110 138 136 128" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+        <path d="M48 112 C34 124 38 140 50 136 C56 134 56 122 48 112 Z" fill="#38BDF8"/>
+        <path d="M172 112 C186 124 182 140 170 136 C164 134 164 122 172 112 Z" fill="#38BDF8"/>`;
+      break;
+    case 'cool':
+      artwork = `
+        <circle cx="110" cy="112" r="78" fill="#FDE047" stroke="#FFFFFF" stroke-width="8"/>
+        <rect x="52" y="84" width="52" height="30" rx="8" fill="#0F172A" stroke="#FFFFFF" stroke-width="4"/>
+        <rect x="116" y="84" width="52" height="30" rx="8" fill="#0F172A" stroke="#FFFFFF" stroke-width="4"/>
+        <line x1="104" y1="95" x2="116" y2="95" stroke="#0F172A" stroke-width="6"/>
+        <line x1="62" y1="92" x2="78" y2="106" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+        <line x1="126" y1="92" x2="142" y2="106" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+        <path d="M84 136 Q114 152 142 128" fill="none" stroke="#1E293B" stroke-width="7" stroke-linecap="round"/>`;
+      break;
+    case 'love':
+      artwork = `
+        <path d="M110 184 C110 184 32 136 32 80 C32 52 54 34 78 34 C94 34 104 44 110 56 C116 44 126 34 142 34 C166 34 188 52 188 80 C188 136 110 184 110 184 Z" fill="#F43F5E" stroke="#FFFFFF" stroke-width="8" stroke-linejoin="round"/>
+        <circle cx="72" cy="70" r="10" fill="#FDA4AF" opacity="0.7"/>
+        <path d="M86 106 Q110 130 134 106" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+        <circle cx="84" cy="90" r="6" fill="#FFFFFF"/>
+        <circle cx="136" cy="90" r="6" fill="#FFFFFF"/>`;
+      break;
+    case 'thanks':
+      artwork = `
+        <circle cx="110" cy="112" r="80" fill="#10B981" stroke="#FFFFFF" stroke-width="8"/>
+        <path d="M74 128 Q84 74 106 74 L106 122 L106 58 Q116 58 118 110 L122 66 Q132 68 130 116 L138 82 Q146 86 142 128 C140 156 80 158 74 128 Z" fill="#FDE68A" stroke="#064E3B" stroke-width="5" stroke-linejoin="round"/>
+        <path d="M52 60 L60 44 L68 60 L84 68 L68 76 L60 92 L52 76 L36 68 Z" fill="#FDE047"/>`;
+      break;
+    case 'respect':
+      artwork = `
+        <circle cx="110" cy="112" r="78" fill="#1E3A8A" stroke="#FFFFFF" stroke-width="8"/>
+        <path d="M74 108 L106 62 C112 52 124 58 120 72 L114 96 L152 96 C162 96 168 106 164 116 L154 148 C150 158 142 162 130 162 L84 162 L74 150 Z" fill="#FBBF24" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/>
+        <rect x="52" y="106" width="24" height="56" rx="8" fill="#38BDF8" stroke="#FFFFFF" stroke-width="5"/>`;
+      break;
+    case 'sad':
+      artwork = `
+        <circle cx="110" cy="112" r="78" fill="#94A3B8" stroke="#FFFFFF" stroke-width="8"/>
+        <path d="M72 96 Q84 106 96 96" fill="none" stroke="#0F172A" stroke-width="7" stroke-linecap="round"/>
+        <path d="M124 96 Q136 106 148 96" fill="none" stroke="#0F172A" stroke-width="7" stroke-linecap="round"/>
+        <path d="M84 142 Q110 120 136 142" fill="none" stroke="#0F172A" stroke-width="7" stroke-linecap="round"/>
+        <path d="M76 112 C68 126 74 138 82 132 C88 128 84 118 76 112 Z" fill="#38BDF8"/>`;
+      break;
+    case 'wait':
+      artwork = `
+        <circle cx="110" cy="112" r="78" fill="#6366F1" stroke="#FFFFFF" stroke-width="8"/>
+        <circle cx="110" cy="112" r="52" fill="#FFFFFF"/>
+        <line x1="110" y1="112" x2="110" y2="76" stroke="#312E81" stroke-width="8" stroke-linecap="round"/>
+        <line x1="110" y1="112" x2="138" y2="124" stroke="#F43F5E" stroke-width="7" stroke-linecap="round"/>
+        <circle cx="110" cy="112" r="7" fill="#312E81"/>`;
+      break;
+    case 'fire':
+      artwork = `
+        <path d="M114 26 C140 58 168 82 168 124 C168 162 142 188 110 188 C78 188 52 162 52 124 C52 94 70 72 82 58 C82 78 96 84 102 72 C108 58 106 40 114 26 Z" fill="#F97316" stroke="#FFFFFF" stroke-width="8" stroke-linejoin="round"/>
+        <path d="M112 88 C128 106 140 120 140 142 C140 162 126 174 110 174 C94 174 80 162 80 142 C80 122 96 106 112 88 Z" fill="#FDE047"/>`;
+      break;
+    case 'ok':
+      artwork = `
+        <circle cx="110" cy="112" r="78" fill="#0D9488" stroke="#FFFFFF" stroke-width="8"/>
+        <path d="M72 114 L98 140 L152 84" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>`;
+      break;
+    case 'wave':
+      artwork = `
+        <circle cx="110" cy="112" r="80" fill="#0284C7" stroke="#FFFFFF" stroke-width="8"/>
+        <path d="M76 132 C68 100 72 72 82 70 C90 68 92 94 94 104 L98 54 C106 50 112 58 112 102 L120 58 C128 56 134 64 130 106 L142 74 C150 76 152 88 144 126 C138 156 84 160 76 132 Z" fill="#FDE047" stroke="#0F172A" stroke-width="5" stroke-linejoin="round"/>
+        <path d="M46 72 Q36 56 48 44 M174 72 Q184 56 172 44" fill="none" stroke="#BAE6FD" stroke-width="6" stroke-linecap="round"/>`;
+      break;
+    case 'heart_anim':
+      artwork = `
+        <path d="M110 184 C110 184 30 134 30 78 C30 48 54 30 80 30 C96 30 104 42 110 54 C116 42 124 30 140 30 C166 30 190 48 190 78 C190 134 110 184 110 184 Z" fill="#E11D48" stroke="#FFFFFF" stroke-width="8"/>
+        <circle cx="70" cy="68" r="11" fill="#FECDD3" opacity="0.7"/>
+        <path d="M160 40 L166 28 L172 40 L184 46 L172 52 L166 64 L160 52 L148 46 Z" fill="#FDE047"/>`;
+      break;
+    case 'rocket':
+      artwork = `
+        <circle cx="110" cy="112" r="82" fill="#0F172A" stroke="#38BDF8" stroke-width="8"/>
+        <path d="M110 42 C134 68 140 104 132 138 L88 138 C80 104 86 68 110 42 Z" fill="#F8FAFC" stroke="#38BDF8" stroke-width="5"/>
+        <circle cx="110" cy="94" r="14" fill="#0EA5E9" stroke="#0F172A" stroke-width="4"/>
+        <path d="M88 122 L66 144 L88 142 Z M132 122 L154 144 L132 142 Z" fill="#F43F5E"/>
+        <path d="M96 142 Q110 182 124 142 Z" fill="#F97316"/>`;
+      break;
+    case 'party':
+    default:
+      artwork = `
+        <circle cx="110" cy="112" r="80" fill="#7C3AED" stroke="#FFFFFF" stroke-width="8"/>
+        <polygon points="56,162 94,76 144,126" fill="#FBBF24" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/>
+        <circle cx="144" cy="68" r="9" fill="#38BDF8"/>
+        <circle cx="168" cy="96" r="8" fill="#F43F5E"/>
+        <circle cx="118" cy="52" r="7" fill="#34D399"/>
+        <path d="M148 110 Q168 118 174 136" fill="none" stroke="#FDE047" stroke-width="6" stroke-linecap="round"/>`;
+      break;
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220" width="220" height="220">${animWrapStart}${artwork}</g></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
 function buildDefaultStickers(): Record<string, StickerItem> {
   const now = 1700000000000;
-  const defs: Array<{
-    id: string;
-    name: string;
-    packName: string;
-    bg: string;
-    border: string;
-    text: string;
-    accent: string;
-    shape: 'circle' | 'pill' | 'badge';
-  }> = [
-    { id: 'stk_hey', name: 'HEY!', packName: 'Hi', bg: '#0284C7', border: '#FFFFFF', text: 'HEY!', accent: '#FFFFFF', shape: 'pill' },
-    { id: 'stk_hi', name: 'HELLO', packName: 'Hi', bg: '#0EA5E9', border: '#FFFFFF', text: 'HELLO', accent: '#FFFFFF', shape: 'circle' },
-    { id: 'stk_onmyway', name: 'ON MY WAY', packName: 'Hi', bg: '#0F766E', border: '#FFFFFF', text: 'OMW!', accent: '#FFFFFF', shape: 'pill' },
-    { id: 'stk_haha', name: 'HAHA!', packName: 'Haha', bg: '#F59E0B', border: '#102A43', text: 'HAHA!', accent: '#102A43', shape: 'circle' },
-    { id: 'stk_lol', name: 'LMAO', packName: 'Haha', bg: '#FBBF24', border: '#FFFFFF', text: 'LMAO', accent: '#102A43', shape: 'pill' },
-    { id: 'stk_love', name: 'LOVE IT', packName: 'Love', bg: '#E11D48', border: '#FFFFFF', text: 'LOVE IT', accent: '#FFFFFF', shape: 'badge' },
-    { id: 'stk_thanks', name: 'THANKS!', packName: 'Love', bg: '#16A34A', border: '#FFFFFF', text: 'THANKS', accent: '#FFFFFF', shape: 'pill' },
-    { id: 'stk_respect', name: 'RESPECT', packName: 'Love', bg: '#102A43', border: '#87CEEB', text: 'RESPECT', accent: '#87CEEB', shape: 'pill' },
-    { id: 'stk_sad', name: 'OOF...', packName: 'Sad', bg: '#475569', border: '#FFFFFF', text: 'OOF...', accent: '#FFFFFF', shape: 'circle' },
-    { id: 'stk_wait', name: 'HOLD ON', packName: 'Sad', bg: '#4338CA', border: '#FFFFFF', text: 'WAIT', accent: '#FFFFFF', shape: 'pill' },
-    { id: 'stk_fire', name: '100%', packName: 'Wow', bg: '#EA580C', border: '#FFFFFF', text: '100%', accent: '#FFFFFF', shape: 'badge' },
-    { id: 'stk_ok', name: 'GOT IT', packName: 'Wow', bg: '#102A43', border: '#87CEEB', text: 'GOT IT', accent: '#87CEEB', shape: 'circle' },
+  const defs: Array<{ id: string; name: string; packName: string; kind: string }> = [
+    { id: 'stk_hey', name: 'Wave Smile', packName: 'Hi', kind: 'hey' },
+    { id: 'stk_hi', name: 'Cheerful Hi', packName: 'Hi', kind: 'hi' },
+    { id: 'stk_onmyway', name: 'Zooming', packName: 'Hi', kind: 'omw' },
+    { id: 'stk_haha', name: 'Tears of Joy', packName: 'Haha', kind: 'haha' },
+    { id: 'stk_lol', name: 'Cool Shades', packName: 'Haha', kind: 'cool' },
+    { id: 'stk_love', name: 'Big Heart', packName: 'Love', kind: 'love' },
+    { id: 'stk_thanks', name: 'High Five', packName: 'Love', kind: 'thanks' },
+    { id: 'stk_respect', name: 'Thumbs Up', packName: 'Love', kind: 'respect' },
+    { id: 'stk_sad', name: 'Sad Tear', packName: 'Sad', kind: 'sad' },
+    { id: 'stk_wait', name: 'Clock', packName: 'Sad', kind: 'wait' },
+    { id: 'stk_fire', name: 'Flame', packName: 'Wow', kind: 'fire' },
+    { id: 'stk_ok', name: 'Checkmark', packName: 'Wow', kind: 'ok' },
   ];
   const map: Record<string, StickerItem> = {};
   for (const d of defs) {
@@ -308,7 +415,7 @@ function buildDefaultStickers(): Record<string, StickerItem> {
       id: d.id,
       name: d.name,
       packName: d.packName,
-      imageUrl: svgStickerUrl(d.bg, d.border, d.text, d.accent, d.shape),
+      imageUrl: illustratedStickerSvg(d.kind),
       creatorUid: 'system',
       creatorName: 'MEET YOU',
       isPublic: true,
@@ -319,23 +426,20 @@ function buildDefaultStickers(): Record<string, StickerItem> {
   const animatedDefs: Array<{
     id: string;
     name: string;
-    bg: string;
-    border: string;
-    text: string;
-    accent: string;
+    kind: string;
     motion: 'pulse' | 'bounce' | 'spin' | 'wave';
   }> = [
-    { id: 'stk_gif_wave', name: 'WAVE!', bg: '#0284C7', border: '#FFFFFF', text: 'WAVE!', accent: '#FFFFFF', motion: 'wave' },
-    { id: 'stk_gif_heart', name: 'HEART', bg: '#E11D48', border: '#FFFFFF', text: 'HEART', accent: '#FFFFFF', motion: 'pulse' },
-    { id: 'stk_gif_rocket', name: 'ROCKET', bg: '#102A43', border: '#87CEEB', text: 'ROCKET', accent: '#87CEEB', motion: 'bounce' },
-    { id: 'stk_gif_party', name: 'PARTY!', bg: '#7C3AED', border: '#FFFFFF', text: 'PARTY!', accent: '#FFFFFF', motion: 'spin' },
+    { id: 'stk_gif_wave', name: 'Waving Hand', kind: 'wave', motion: 'wave' },
+    { id: 'stk_gif_heart', name: 'Sparkle Heart', kind: 'heart_anim', motion: 'pulse' },
+    { id: 'stk_gif_rocket', name: 'Rocket Boost', kind: 'rocket', motion: 'bounce' },
+    { id: 'stk_gif_party', name: 'Party Popper', kind: 'party', motion: 'spin' },
   ];
   for (const a of animatedDefs) {
     map[a.id] = {
       id: a.id,
       name: a.name,
-      packName: 'Video Stickers',
-      imageUrl: animatedSvgStickerUrl(a.bg, a.border, a.text, a.accent, a.motion),
+      packName: 'Motion Stickers',
+      imageUrl: illustratedStickerSvg(a.kind, a.motion),
       creatorUid: 'system',
       creatorName: 'MEET YOU',
       isPublic: true,
@@ -722,7 +826,7 @@ export class MeetYouStoreDO {
     }
   }
 
-  private queuePendingCallSignal(targetUid: string, payload: Record<string, unknown>, ttlMs = 28_000): void {
+  private queuePendingCallSignal(targetUid: string, payload: Record<string, unknown>, ttlMs = 65_000): void {
     this.pruneExpiredCallQueues();
     const list = this.pendingCallSignals.get(targetUid) || [];
     list.push({ payload, expiresAt: Date.now() + ttlMs });
@@ -1436,6 +1540,18 @@ export class MeetYouStoreDO {
         error: jsonResponse(req, { error: `Account is ${user.accountStatus}. Contact an administrator.` }, 403),
       };
     }
+    if (this.siteConfig.maintenanceMode && user.role === 'user') {
+      return {
+        error: jsonResponse(
+          req,
+          {
+            error: this.siteConfig.maintenanceMessage || 'Platform is currently undergoing scheduled maintenance.',
+            maintenanceMode: true,
+          },
+          503,
+        ),
+      };
+    }
     return { user, token };
   }
 
@@ -1639,6 +1755,17 @@ export class MeetYouStoreDO {
           const calleeId = typeof msg.calleeId === 'string' ? msg.calleeId : '';
           const callId = typeof msg.callId === 'string' ? msg.callId : '';
           if (!calleeId || !callId) return;
+          if (calleeId === uid || msg.convId === `dm_${uid}_${uid}`) {
+            server.send(
+              JSON.stringify({
+                event: 'call:unavailable',
+                callId,
+                calleeId,
+                reason: 'Calls are not available in Saved Messages',
+              }),
+            );
+            return;
+          }
           this.callMetrics.totalSignaled++;
           const targetUser = this.users[calleeId];
           if (
@@ -1677,14 +1804,21 @@ export class MeetYouStoreDO {
               calleeId,
               offerPayload,
               candidates: [],
-              expiresAt: Date.now() + 28_000,
+              expiresAt: Date.now() + 65_000,
+            });
+            await this.pushUserNotification(calleeId, {
+              senderId: uid,
+              type: 'call_incoming',
+              title: `Incoming ${offerPayload.callType === 'video' ? 'video' : 'voice'} call`,
+              body: `${String(offerPayload.callerName || clientRecord.displayName)} is calling you`,
+              refId: callId,
             });
             server.send(
               JSON.stringify({
                 event: 'call:waking',
                 callId,
                 calleeId,
-                reason: 'Reaching recipient on mobile/low network...',
+                reason: 'Ringing recipient...',
               }),
             );
           } else {
@@ -1911,6 +2045,16 @@ export class MeetYouStoreDO {
 
       // --- Registration (Name + Optional Password / Skip Password -> Unique 10-digit Private Number) ---
       if (method === 'POST' && rawPath === '/api/auth/register') {
+        if (this.siteConfig.maintenanceMode) {
+          return jsonResponse(
+            req,
+            {
+              error: this.siteConfig.maintenanceMessage || 'Platform is currently undergoing scheduled maintenance.',
+              maintenanceMode: true,
+            },
+            503,
+          );
+        }
         if (!this.siteConfig.allowRegistrations) {
           return jsonResponse(req, { error: 'New registrations are currently paused by the administrator.' }, 403);
         }
@@ -2071,6 +2215,16 @@ export class MeetYouStoreDO {
               reason: user.suspensionReason || 'Violation of platform community guidelines.',
             },
             403,
+          );
+        }
+        if (this.siteConfig.maintenanceMode && user.role === 'user') {
+          return jsonResponse(
+            req,
+            {
+              error: this.siteConfig.maintenanceMessage || 'Platform is currently undergoing scheduled maintenance.',
+              maintenanceMode: true,
+            },
+            503,
           );
         }
         if (user.twoStepEnabled && user.twoStepPinHash && user.twoStepPinSalt) {
@@ -2277,6 +2431,17 @@ export class MeetYouStoreDO {
             },
             200,
             { 'Set-Cookie': buildCookieHeader(req, '', true) },
+          );
+        }
+        if (this.siteConfig.maintenanceMode && user.role === 'user') {
+          return jsonResponse(
+            req,
+            {
+              authenticated: false,
+              user: null,
+              maintenanceMode: true,
+              siteConfig: this.siteConfig,
+            },
           );
         }
         const refreshedToken = await signHmacToken(this.sessionSecret, user.uid, user.role);
@@ -2489,7 +2654,7 @@ export class MeetYouStoreDO {
               : 'sm',
           };
         }
-        if (me.role === 'founder') {
+        if (me.role === 'founder' || me.role === 'admin') {
           if (typeof body.customCallVideoUrl === 'string') {
             const vUrl = body.customCallVideoUrl.trim().slice(0, 600);
             if (!vUrl || /^(https?:\/\/|\/uploads\/|\/api\/media\/|data:video\/)/i.test(vUrl)) {
@@ -2499,6 +2664,11 @@ export class MeetYouStoreDO {
           if (typeof body.useCustomCallVideo === 'boolean') {
             me.useCustomCallVideo = body.useCustomCallVideo;
           }
+        }
+        if (Array.isArray(body.favouriteStickerIds)) {
+          me.favouriteStickerIds = body.favouriteStickerIds
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            .slice(0, 200);
         }
         if (typeof body.defaultDisappearingSec === 'number') {
           me.defaultDisappearingSec = Math.max(0, Math.min(7776000, Math.floor(body.defaultDisappearingSec)));
@@ -2690,6 +2860,102 @@ export class MeetYouStoreDO {
         return jsonResponse(req, { user: sanitizeUser(me) });
       }
 
+      if (method === 'GET' && rawPath === '/api/account/backup') {
+        const userChats = await this.buildUserChatPointers(me.uid);
+        const convMessages: Record<string, ChatMessage[]> = {};
+        for (const c of userChats) {
+          const list = await this.getMessages(c.convId);
+          convMessages[c.convId] = list
+            .filter((m) => !(m.deletedForUids || []).includes(me.uid))
+            .slice(-250);
+        }
+        const myStickers = Object.values(this.stickers).filter((s) => s.creatorUid === me.uid);
+        return jsonResponse(req, {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          appName: this.siteConfig.appName,
+          user: sanitizeUser(me),
+          contacts: this.contacts[me.uid] || [],
+          favourites: this.favourites[me.uid] || [],
+          blocked: this.blocked[me.uid] || [],
+          starred: this.starred[me.uid] || [],
+          stickers: myStickers,
+          chats: userChats,
+          messages: convMessages,
+        });
+      }
+
+      if (method === 'POST' && rawPath === '/api/account/backup/restore') {
+        const body = await readJsonBody(req);
+        let restoredContacts = 0;
+        let restoredFavourites = 0;
+        let restoredStickers = 0;
+
+        if (body.user && typeof body.user === 'object') {
+          const u = body.user as Record<string, unknown>;
+          if (typeof u.bio === 'string') me.bio = u.bio.slice(0, 240);
+          if (typeof u.language === 'string' && /^[a-z]{2,5}$/i.test(u.language)) me.language = u.language.toLowerCase();
+          if (u.themePreference === 'light' || u.themePreference === 'dark') me.themePreference = u.themePreference;
+          if (Array.isArray(u.customLists)) me.customLists = (u.customLists as CustomChatList[]).slice(0, 15);
+          if (Array.isArray(u.favouriteStickerIds)) {
+            me.favouriteStickerIds = u.favouriteStickerIds
+              .filter((id): id is string => typeof id === 'string')
+              .slice(0, 200);
+          }
+          if (u.chatAppearance && typeof u.chatAppearance === 'object') {
+            me.chatAppearance = u.chatAppearance as UserProfile['chatAppearance'];
+          }
+        }
+        if (Array.isArray(body.contacts)) {
+          const existing = this.contacts[me.uid] || [];
+          const seen = new Set(existing.map((c) => c.contactUid));
+          for (const item of body.contacts as ContactItem[]) {
+            if (item?.contactUid && item.contactUid !== me.uid && this.users[item.contactUid] && !seen.has(item.contactUid)) {
+              existing.push({ ...item, uid: me.uid });
+              seen.add(item.contactUid);
+              restoredContacts++;
+            }
+          }
+          this.contacts[me.uid] = existing;
+          await this.state.storage.put('contacts', this.contacts);
+        }
+        if (Array.isArray(body.favourites)) {
+          const existingFavs = new Set(this.favourites[me.uid] || []);
+          for (const fid of body.favourites) {
+            if (typeof fid === 'string' && fid && !existingFavs.has(fid)) {
+              existingFavs.add(fid);
+              restoredFavourites++;
+            }
+          }
+          this.favourites[me.uid] = Array.from(existingFavs);
+          await this.state.storage.put('favourites', this.favourites);
+        }
+        if (Array.isArray(body.stickers)) {
+          for (const st of body.stickers as StickerItem[]) {
+            if (st && typeof st.id === 'string' && typeof st.imageUrl === 'string' && !this.stickers[st.id]) {
+              this.stickers[st.id] = {
+                ...st,
+                creatorUid: me.uid,
+                creatorName: me.displayName,
+                isPublic: false,
+                isBuiltIn: false,
+              };
+              restoredStickers++;
+            }
+          }
+          await this.state.storage.put('stickers', this.stickers);
+        }
+        me.updatedAt = Date.now();
+        await this.state.storage.put('users', this.users);
+        return jsonResponse(req, {
+          ok: true,
+          user: sanitizeUser(me),
+          restoredContacts,
+          restoredFavourites,
+          restoredStickers,
+        });
+      }
+
       if (method === 'DELETE' && rawPath === '/api/auth/me') {
         if (me.role === 'user') {
           return jsonResponse(
@@ -2803,13 +3069,12 @@ export class MeetYouStoreDO {
         if (digits.length !== 10) return jsonResponse(req, { user: null });
         const found = Object.values(this.users).find(
           (u) =>
-            u.uid !== me.uid &&
             u.accountStatus !== 'banned' &&
             u.accountStatus !== 'deactivated' &&
             u.privateNumber === digits,
         );
         return jsonResponse(req, {
-          user: found ? { ...sanitizeUser(found), isOnline: this.userSockets.has(found.uid) } : null,
+          user: found ? { ...sanitizeUser(found), isOnline: found.uid === me.uid || this.userSockets.has(found.uid) } : null,
         });
       }
 
@@ -2819,12 +3084,11 @@ export class MeetYouStoreDO {
         const found = Object.values(this.users)
           .filter(
             (u) =>
-              u.uid !== me.uid &&
               u.accountStatus !== 'banned' &&
               u.accountStatus !== 'deactivated' &&
               u.privateNumber === digits,
           )
-          .map((u) => ({ ...sanitizeUser(u), isOnline: this.userSockets.has(u.uid) }));
+          .map((u) => ({ ...sanitizeUser(u), isOnline: u.uid === me.uid || this.userSockets.has(u.uid) }));
         return jsonResponse(req, { users: found });
       }
 
@@ -3059,7 +3323,7 @@ export class MeetYouStoreDO {
 
       if (method === 'GET' && rawPath === '/api/stickers') {
         const all = Object.values(this.stickers)
-          .filter((s) => s.isPublic || s.creatorUid === me.uid || me.role !== 'user')
+          .filter((s) => s.isBuiltIn || s.isPublic || s.creatorUid === me.uid)
           .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         return jsonResponse(req, { stickers: all });
       }
@@ -3079,6 +3343,7 @@ export class MeetYouStoreDO {
         ) {
           return jsonResponse(req, { error: 'Valid sticker image or video URL is required.' }, 400);
         }
+        const isPublic = me.role === 'user' ? false : body.isPublic === true;
         const sticker: StickerItem = {
           id: `stk_${randomHex(6)}`,
           name,
@@ -3086,15 +3351,36 @@ export class MeetYouStoreDO {
           imageUrl,
           creatorUid: me.uid,
           creatorName: me.displayName,
-          isPublic: body.isPublic !== false,
+          isPublic,
           isBuiltIn: false,
           createdAt: Date.now(),
         };
         this.stickers[sticker.id] = sticker;
         await this.state.storage.put('stickers', this.stickers);
         await this.recordActivity('sticker', me.uid, me.displayName, `Created custom sticker "${sticker.name}"`, sticker.id);
-        this.broadcastAll({ event: 'sticker:created', sticker });
+        if (sticker.isPublic) {
+          this.broadcastAll({ event: 'sticker:created', sticker });
+        } else {
+          this.sendToUser(me.uid, { event: 'sticker:created', sticker });
+        }
         return jsonResponse(req, { sticker }, 201);
+      }
+
+      if (method === 'POST' && rawPath.startsWith('/api/stickers/') && rawPath.endsWith('/favourite')) {
+        const stickerId = decodeURIComponent(rawPath.slice('/api/stickers/'.length, -'/favourite'.length));
+        const current = Array.isArray(me.favouriteStickerIds) ? [...me.favouriteStickerIds] : [];
+        const idx = current.indexOf(stickerId);
+        let isFavourite = false;
+        if (idx >= 0) {
+          current.splice(idx, 1);
+        } else {
+          current.unshift(stickerId);
+          isFavourite = true;
+        }
+        me.favouriteStickerIds = current.slice(0, 200);
+        me.updatedAt = Date.now();
+        await this.state.storage.put('users', this.users);
+        return jsonResponse(req, { ok: true, isFavourite, favouriteStickerIds: me.favouriteStickerIds, user: sanitizeUser(me) });
       }
 
       if (method === 'DELETE' && rawPath.startsWith('/api/stickers/')) {
@@ -4367,6 +4653,9 @@ export class MeetYouStoreDO {
         const body = await readJsonBody(req);
         const callee = typeof body.calleeId === 'string' ? this.users[body.calleeId] : undefined;
         if (!callee) return jsonResponse(req, { error: 'Recipient not found.' }, 404);
+        if (callee.uid === me.uid || body.convId === `dm_${me.uid}_${me.uid}`) {
+          return jsonResponse(req, { error: 'Calls are not available in Saved Messages.' }, 400);
+        }
         if (callee.uid === OFFICIAL_MEETYOU_UID || callee.isOfficialSystemAccount) {
           return jsonResponse(req, { error: 'The official MEET YOU account does not accept calls.' }, 403);
         }
@@ -4391,6 +4680,15 @@ export class MeetYouStoreDO {
         };
         this.calls[record.id] = record;
         await this.state.storage.put('calls', this.calls);
+        if (!this.userSockets.has(callee.uid)) {
+          await this.pushUserNotification(callee.uid, {
+            senderId: me.uid,
+            type: 'call_incoming',
+            title: `Incoming ${record.callType} call`,
+            body: `${me.displayName} is calling you`,
+            refId: record.id,
+          });
+        }
         return jsonResponse(req, { call: record }, 201);
       }
 
@@ -4466,6 +4764,7 @@ export class MeetYouStoreDO {
           const targetUser = this.users[targetUid];
           if (
             !targetUser ||
+            targetUser.uid === me.uid ||
             targetUser.accountStatus === 'banned' ||
             targetUser.accountStatus === 'suspended' ||
             targetUser.uid === OFFICIAL_MEETYOU_UID ||
@@ -4491,7 +4790,14 @@ export class MeetYouStoreDO {
               calleeId: targetUid,
               offerPayload,
               candidates: [],
-              expiresAt: Date.now() + 28_000,
+              expiresAt: Date.now() + 65_000,
+            });
+            await this.pushUserNotification(targetUid, {
+              senderId: me.uid,
+              type: 'call_incoming',
+              title: `Incoming ${offerPayload.callType === 'video' ? 'video' : 'voice'} call`,
+              body: `${String(offerPayload.callerName || me.displayName)} is calling you`,
+              refId: callId,
             });
           }
           return jsonResponse(req, { ok: true, delivered, queued: delivered === 0 });
@@ -5937,10 +6243,42 @@ export class MeetYouStoreDO {
               typeof body.customBannerText === 'string' ? body.customBannerText.slice(0, 200) : current.customBannerText,
             maintenanceMode:
               typeof body.maintenanceMode === 'boolean' ? body.maintenanceMode : current.maintenanceMode,
+            maintenanceTitle:
+              typeof body.maintenanceTitle === 'string' && body.maintenanceTitle.trim()
+                ? body.maintenanceTitle.trim().slice(0, 80)
+                : current.maintenanceTitle ?? 'Scheduled Maintenance',
             maintenanceMessage:
               typeof body.maintenanceMessage === 'string'
                 ? body.maintenanceMessage.slice(0, 240)
                 : current.maintenanceMessage,
+            adminSecretTapCount:
+              typeof body.adminSecretTapCount === 'number' && Number.isFinite(body.adminSecretTapCount)
+                ? Math.max(3, Math.min(30, Math.floor(body.adminSecretTapCount)))
+                : current.adminSecretTapCount ?? 15,
+            adminSecretTapTarget:
+              body.adminSecretTapTarget === 'logo' ||
+              body.adminSecretTapTarget === 'headline' ||
+              body.adminSecretTapTarget === 'maintenance_badge' ||
+              body.adminSecretTapTarget === 'footer'
+                ? body.adminSecretTapTarget
+                : body.adminSecretTapTarget === 'app_name'
+                  ? 'app_name'
+                  : current.adminSecretTapTarget ?? 'app_name',
+            reservedFeatures:
+              body.reservedFeatures && typeof body.reservedFeatures === 'object'
+                ? {
+                    enabled: Boolean((body.reservedFeatures as Record<string, unknown>).enabled),
+                    notes:
+                      typeof (body.reservedFeatures as Record<string, unknown>).notes === 'string'
+                        ? String((body.reservedFeatures as Record<string, unknown>).notes).slice(0, 240)
+                        : current.reservedFeatures?.notes || '',
+                    flags:
+                      (body.reservedFeatures as Record<string, unknown>).flags &&
+                      typeof (body.reservedFeatures as Record<string, unknown>).flags === 'object'
+                        ? ((body.reservedFeatures as Record<string, unknown>).flags as Record<string, boolean>)
+                        : current.reservedFeatures?.flags || {},
+                  }
+                : current.reservedFeatures ?? DEFAULT_SITE_CONFIG.reservedFeatures,
             allowRegistrations:
               typeof body.allowRegistrations === 'boolean' ? body.allowRegistrations : current.allowRegistrations,
             allowGroupCreation:
@@ -5984,6 +6322,32 @@ export class MeetYouStoreDO {
           await this.ensureOfficialAccount(true);
           this.broadcastAll({ event: 'site:config-updated', siteConfig: updated });
           return jsonResponse(req, { siteConfig: updated });
+        }
+
+        if (method === 'GET' && rawPath === '/api/admin/reserved-features') {
+          return jsonResponse(req, {
+            reservedFeatures: this.siteConfig.reservedFeatures || {
+              enabled: false,
+              notes: 'Reserved unreleased feature staging store',
+              flags: {},
+            },
+          });
+        }
+
+        if (method === 'PUT' && rawPath === '/api/admin/reserved-features') {
+          const body = await readJsonBody(req);
+          const prev = this.siteConfig.reservedFeatures || { enabled: false, notes: '', flags: {} };
+          const next = {
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : prev.enabled,
+            notes: typeof body.notes === 'string' ? body.notes.slice(0, 240) : prev.notes,
+            flags:
+              body.flags && typeof body.flags === 'object' ? (body.flags as Record<string, boolean>) : prev.flags,
+          };
+          this.siteConfig.reservedFeatures = next;
+          this.siteConfig.updatedBy = me.displayName;
+          this.siteConfig.updatedAt = Date.now();
+          await this.state.storage.put('meta:cfg', this.siteConfig);
+          return jsonResponse(req, { reservedFeatures: next });
         }
 
         if (method === 'POST' && rawPath === '/api/admin/broadcast') {

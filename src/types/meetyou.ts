@@ -79,6 +79,7 @@ export interface UserProfile {
   profileLinks?: string[];
   customLists?: CustomChatList[];
   closeFriendUids?: string[];
+  favouriteStickerIds?: string[];
   defaultDisappearingSec?: number;
   moodNote?: string;
   privacy?: PrivacySettings;
@@ -581,7 +582,15 @@ export interface SiteConfig {
   footerText: string;
   customBannerText: string;
   maintenanceMode: boolean;
+  maintenanceTitle?: string;
   maintenanceMessage: string;
+  adminSecretTapCount?: number;
+  adminSecretTapTarget?: 'app_name' | 'logo' | 'headline' | 'maintenance_badge' | 'footer';
+  reservedFeatures?: {
+    enabled: boolean;
+    notes?: string;
+    flags?: Record<string, boolean>;
+  };
   allowRegistrations: boolean;
   allowGroupCreation: boolean;
   allowCalls: boolean;

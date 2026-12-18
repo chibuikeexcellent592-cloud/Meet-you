@@ -143,7 +143,7 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
     }
     try {
       const user = await lookupUserByNumberApi(clean);
-      setCallDirUsers(user ? [user] : []);
+      setCallDirUsers(user && user.uid !== currentUser.uid ? [user] : []);
     } catch {
       setCallDirUsers([]);
     }
@@ -453,11 +453,13 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
               <div className="text-xs text-[#0284C7] dark:text-[#87CEEB] h-4">
                 {dialSearching
                   ? 'Searching directory...'
-                  : dialMatch
-                    ? `Matched: ${dialMatch.displayName}`
-                    : dialDigits.length === 10
-                      ? 'No member found with this number'
-                      : ''}
+                  : dialMatch?.uid === currentUser.uid
+                    ? 'Own number · Calls unavailable in Saved Messages'
+                    : dialMatch
+                      ? `Matched: ${dialMatch.displayName}`
+                      : dialDigits.length === 10
+                        ? 'No member found with this number'
+                        : ''}
               </div>
             </div>
 
@@ -480,9 +482,9 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
-                disabled={!dialMatch}
+                disabled={!dialMatch || dialMatch.uid === currentUser.uid}
                 onClick={() => {
-                  if (!dialMatch) return;
+                  if (!dialMatch || dialMatch.uid === currentUser.uid) return;
                   setShowKeypadModal(false);
                   onStartCall(
                     { uid: dialMatch.uid, name: dialMatch.displayName, photo: dialMatch.photoURL },
@@ -495,9 +497,9 @@ export const CallsHistoryView: React.FC<CallsHistoryViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={!dialMatch}
+                disabled={!dialMatch || dialMatch.uid === currentUser.uid}
                 onClick={() => {
-                  if (!dialMatch) return;
+                  if (!dialMatch || dialMatch.uid === currentUser.uid) return;
                   setShowKeypadModal(false);
                   onStartCall(
                     { uid: dialMatch.uid, name: dialMatch.displayName, photo: dialMatch.photoURL },

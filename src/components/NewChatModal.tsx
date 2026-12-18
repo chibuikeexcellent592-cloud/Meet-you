@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   Camera,
   Check,
   ChevronLeft,
@@ -237,7 +238,9 @@ export const NewChatModal: React.FC<NewChatModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
-      await addContactApi(matchedUser.uid);
+      if (matchedUser.uid !== currentUser.uid) {
+        await addContactApi(matchedUser.uid);
+      }
       const convId = await createOrOpenDirectChatApi(matchedUser.uid);
       onDataChanged?.();
       onOpenConversation(convId);
@@ -470,10 +473,34 @@ export const NewChatModal: React.FC<NewChatModalProps> = ({
                     type="text"
                     value={dirSearch}
                     onChange={(e) => setDirSearch(e.target.value)}
-                    placeholder="Search saved contacts by name or number"
+                    placeholder="Search saved contacts or paste your 10-digit number"
                     className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-[#162230] border border-slate-200 dark:border-slate-800 text-xs text-[#102A43] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#87CEEB]"
                   />
                 </div>
+
+                {dirSearch.replace(/\D/g, '').length === 10 &&
+                  dirSearch.replace(/\D/g, '') === currentUser.privateNumber && (
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenContactChat(currentUser.uid)}
+                      className="w-full p-3.5 rounded-2xl bg-[#EAF7FC] dark:bg-[#16324F] border border-[#0284C7]/40 flex items-center justify-between gap-3 text-left"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-10 h-10 rounded-full bg-[#0284C7] text-white flex items-center justify-center shrink-0">
+                          <Bookmark className="w-5 h-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-[#102A43] dark:text-white">
+                            Saved Messages
+                          </div>
+                          <div className="text-[11px] font-mono-tabular text-[#0284C7] dark:text-[#87CEEB]">
+                            {formatPrivateNumber(currentUser.privateNumber)} · Message yourself
+                          </div>
+                        </div>
+                      </div>
+                      <MessageSquare className="w-4 h-4 text-[#0284C7] dark:text-[#87CEEB] shrink-0" />
+                    </button>
+                  )}
 
                 {filteredContacts.length === 0 ? (
                   <div className="p-6 rounded-2xl bg-white dark:bg-[#162230] border border-slate-200 dark:border-slate-800 text-center space-y-3">
@@ -639,14 +666,25 @@ export const NewChatModal: React.FC<NewChatModalProps> = ({
               {matchedUser && (
                 <div className="p-3.5 rounded-2xl bg-white dark:bg-[#162230] border border-[#0284C7]/40 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <Avatar src={matchedUser.photoURL} name={matchedUser.displayName} size="md" />
+                    {matchedUser.uid === currentUser.uid ? (
+                      <span className="w-10 h-10 rounded-full bg-[#0284C7] text-white flex items-center justify-center shrink-0">
+                        <Bookmark className="w-5 h-5" />
+                      </span>
+                    ) : (
+                      <Avatar src={matchedUser.photoURL} name={matchedUser.displayName} size="md" />
+                    )}
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-[#102A43] dark:text-white truncate flex items-center gap-1">
-                        <span className="truncate">{matchedUser.displayName}</span>
-                        <VerifiedBadge verified={matchedUser.verified} size="xs" />
+                        <span className="truncate">
+                          {matchedUser.uid === currentUser.uid ? 'Saved Messages' : matchedUser.displayName}
+                        </span>
+                        {matchedUser.uid !== currentUser.uid && (
+                          <VerifiedBadge verified={matchedUser.verified} size="xs" />
+                        )}
                       </div>
                       <div className="text-[11px] font-mono-tabular text-[#0284C7] dark:text-[#38BDF8]">
                         {formatPrivateNumber(matchedUser.privateNumber)}
+                        {matchedUser.uid === currentUser.uid ? ' · Note to self' : ''}
                       </div>
                     </div>
                   </div>
@@ -665,8 +703,16 @@ export const NewChatModal: React.FC<NewChatModalProps> = ({
                 disabled={!matchedUser || submitting}
                 className="w-full min-h-[46px] rounded-2xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
               >
-                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-                <span>Save Contact &amp; Start Chat</span>
+                {submitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : matchedUser?.uid === currentUser.uid ? (
+                  <Bookmark className="w-4 h-4" />
+                ) : (
+                  <UserPlus className="w-4 h-4" />
+                )}
+                <span>
+                  {matchedUser?.uid === currentUser.uid ? 'Open Saved Messages' : 'Save Contact & Start Chat'}
+                </span>
               </button>
             </form>
           )}

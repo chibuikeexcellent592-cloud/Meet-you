@@ -218,6 +218,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [stickerName, setStickerName] = useState('');
   const [stickerPack, setStickerPack] = useState('MEET YOU Official');
   const [stickerImgUrl, setStickerImgUrl] = useState('');
+  const [stickerIsPublic, setStickerIsPublic] = useState(true);
   const [stickerUploading, setStickerUploading] = useState(false);
   const stickerFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1098,12 +1099,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         name: stickerName.trim(),
         packName: stickerPack.trim() || 'MEET YOU Official',
         imageUrl: stickerImgUrl.trim(),
-        isPublic: true,
+        isPublic: stickerIsPublic,
       });
       setStickers((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
       setStickerName('');
       setStickerImgUrl('');
-      flash(`Published official sticker "${created.name}".`);
+      flash(
+        stickerIsPublic
+          ? `Published official sticker "${created.name}".`
+          : `Saved private admin sticker "${created.name}".`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create official sticker.');
     } finally {
@@ -2474,33 +2479,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </button>
                       </div>
                     </div>
-                    <div className="flex items-center justify-end gap-3">
-                      {stickerImgUrl && (
-                        isVideoUrl(stickerImgUrl) ? (
-                          <video
-                            src={stickerImgUrl}
-                            autoPlay
-                            loop
-                            muted
-                            playsInline
-                            className="w-12 h-12 object-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-black/5"
-                          />
-                        ) : (
-                          <img
-                            src={stickerImgUrl}
-                            alt="Preview"
-                            className="w-10 h-10 object-contain rounded-lg border border-slate-200 dark:border-slate-700"
-                          />
-                        )
-                      )}
-                      <button
-                        type="submit"
-                        disabled={saving || stickerUploading}
-                        className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Publish Official Sticker</span>
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#102A43] dark:text-slate-200 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={stickerIsPublic}
+                          onChange={(e) => setStickerIsPublic(e.target.checked)}
+                          className="w-4 h-4 accent-[#0284C7]"
+                        />
+                        <span className="font-medium">
+                          {stickerIsPublic ? 'Share publicly with all users' : 'Private (Admin only)'}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-3 ml-auto">
+                        {stickerImgUrl && (
+                          isVideoUrl(stickerImgUrl) ? (
+                            <video
+                              src={stickerImgUrl}
+                              autoPlay
+                              loop
+                              muted
+                              playsInline
+                              className="w-12 h-12 object-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-black/5"
+                            />
+                          ) : (
+                            <img
+                              src={stickerImgUrl}
+                              alt="Preview"
+                              className="w-10 h-10 object-contain rounded-lg border border-slate-200 dark:border-slate-700"
+                            />
+                          )
+                        )}
+                        <button
+                          type="submit"
+                          disabled={saving || stickerUploading}
+                          className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{stickerIsPublic ? 'Publish Official Sticker' : 'Save Private Sticker'}</span>
+                        </button>
+                      </div>
                     </div>
                   </form>
 
@@ -3585,14 +3603,74 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold mb-1.5">Maintenance Notice Message</label>
-                      <input
-                        type="text"
-                        value={cmsDraft.maintenanceMessage}
-                        onChange={(e) => setCmsDraft({ ...cmsDraft, maintenanceMessage: e.target.value })}
-                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm"
-                      />
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
+                      <div className="text-xs font-bold text-[#102A43] dark:text-white uppercase tracking-wider">
+                        Maintenance Lock &amp; Admin Portal Access
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold mb-1.5 text-[#102A43] dark:text-slate-200">
+                          Maintenance Lock Headline
+                        </label>
+                        <input
+                          type="text"
+                          value={cmsDraft.maintenanceTitle || ''}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, maintenanceTitle: e.target.value })}
+                          placeholder={`${cmsDraft.appName || 'MEET YOU'} is Under Maintenance`}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold mb-1.5 text-[#102A43] dark:text-slate-200">
+                          Maintenance Notice Message
+                        </label>
+                        <input
+                          type="text"
+                          value={cmsDraft.maintenanceMessage}
+                          onChange={(e) => setCmsDraft({ ...cmsDraft, maintenanceMessage: e.target.value })}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                        />
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold mb-1.5 text-[#102A43] dark:text-slate-200">
+                            Admin Portal Secret Tap Count
+                          </label>
+                          <input
+                            type="number"
+                            min={3}
+                            max={50}
+                            value={cmsDraft.adminSecretTapCount ?? 15}
+                            onChange={(e) =>
+                              setCmsDraft({
+                                ...cmsDraft,
+                                adminSecretTapCount: Math.max(3, Math.min(50, Number(e.target.value) || 15)),
+                              })
+                            }
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm font-mono-tabular text-[#102A43] dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1.5 text-[#102A43] dark:text-slate-200">
+                            Admin Portal Secret Tap Target
+                          </label>
+                          <select
+                            value={cmsDraft.adminSecretTapTarget || 'app_name'}
+                            onChange={(e) =>
+                              setCmsDraft({
+                                ...cmsDraft,
+                                adminSecretTapTarget: e.target.value as SiteConfig['adminSecretTapTarget'],
+                              })
+                            }
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0B1929] text-sm text-[#102A43] dark:text-white"
+                          >
+                            <option value="app_name">App Name</option>
+                            <option value="logo">App Logo</option>
+                            <option value="headline">Headline / Tagline</option>
+                            <option value="maintenance_badge">Maintenance Badge</option>
+                            <option value="footer">Footer Text</option>
+                          </select>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 )}

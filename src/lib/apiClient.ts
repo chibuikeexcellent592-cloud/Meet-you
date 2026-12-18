@@ -142,10 +142,12 @@ export async function apiFetch<T = unknown>(url: string, options: RequestInit = 
           status?: number;
           accountStatus?: string;
           suspensionReason?: string;
+          maintenanceMode?: boolean;
         };
         err.status = res.status;
         if (typeof parsed.accountStatus === 'string') err.accountStatus = parsed.accountStatus;
         if (typeof parsed.reason === 'string') err.suspensionReason = parsed.reason;
+        if (parsed.maintenanceMode === true) err.maintenanceMode = true;
         throw err;
       }
       return parsed as T;
@@ -349,6 +351,23 @@ export async function rotateQrTokenApi(): Promise<UserProfile> {
   return res.user;
 }
 
+export async function exportAccountBackupApi(): Promise<Record<string, unknown>> {
+  return apiFetch('/api/account/backup');
+}
+
+export async function restoreAccountBackupApi(backupData: Record<string, unknown>): Promise<{
+  ok: boolean;
+  user: UserProfile;
+  restoredContacts: number;
+  restoredFavourites: number;
+  restoredStickers: number;
+}> {
+  return apiFetch('/api/account/backup/restore', {
+    method: 'POST',
+    body: JSON.stringify(backupData),
+  });
+}
+
 export async function deleteMyAccount(): Promise<void> {
   await apiFetch('/api/auth/me', { method: 'DELETE' });
   setSessionToken(null);
@@ -524,6 +543,15 @@ export async function createStickerApi(payload: {
 
 export async function deleteStickerApi(stickerId: string): Promise<void> {
   await apiFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, { method: 'DELETE' });
+}
+
+export async function toggleFavouriteStickerApi(stickerId: string): Promise<{
+  ok: boolean;
+  isFavourite: boolean;
+  favouriteStickerIds: string[];
+  user: UserProfile;
+}> {
+  return apiFetch(`/api/stickers/${encodeURIComponent(stickerId)}/favourite`, { method: 'POST' });
 }
 
 // --- Chats & Messages ---

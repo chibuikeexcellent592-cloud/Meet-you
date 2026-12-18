@@ -5,6 +5,7 @@ import { trimVideoStickerTo15Seconds, uploadMediaFile } from '../lib/media';
 import type { StickerItem } from '../types/meetyou';
 
 interface StickerCreatorModalProps {
+  initialSticker?: { name?: string; packName?: string; imageUrl?: string } | null;
   onClose: () => void;
   onCreated: (sticker: StickerItem) => void;
 }
@@ -29,17 +30,22 @@ const BG_SWATCHES = [
   'transparent',
 ];
 
-export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClose, onCreated }) => {
-  const [mode, setMode] = useState<'studio' | 'photo' | 'video'>('studio');
-  const [name, setName] = useState('');
-  const [packName, setPackName] = useState('My Stickers');
-  const [isPublic, setIsPublic] = useState(true);
+export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({
+  initialSticker = null,
+  onClose,
+  onCreated,
+}) => {
+  const [mode, setMode] = useState<'studio' | 'photo' | 'video'>(
+    initialSticker?.imageUrl ? 'photo' : 'studio',
+  );
+  const [name, setName] = useState(initialSticker?.name || '');
+  const [packName, setPackName] = useState(initialSticker?.packName || 'My Stickers');
 
   // Studio design controls
   const [shape, setShape] = useState<StickerShape>('circle');
   const [bgColor, setBgColor] = useState('#0284C7');
   const [emoji, setEmoji] = useState('🔥');
-  const [caption, setCaption] = useState('LET’S GO!');
+  const [caption, setCaption] = useState(initialSticker?.imageUrl ? '' : 'LET’S GO!');
   const [whiteBorder, setWhiteBorder] = useState(true);
 
   // Photo sticker controls
@@ -58,8 +64,23 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!initialSticker?.imageUrl) return;
+    const url = initialSticker.imageUrl;
+    if (/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url)) {
+      setMode('video');
+      setVideoPreviewUrl(url);
+      return;
+    }
+    setMode('photo');
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => setPhotoImg(img);
+    img.src = url;
+  }, [initialSticker?.imageUrl]);
+
+  useEffect(() => {
     return () => {
-      if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+      if (videoPreviewUrl && videoPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(videoPreviewUrl);
     };
   }, [videoPreviewUrl]);
 
@@ -236,7 +257,7 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
           name: cleanTitle,
           packName: packName.trim() || 'Video Stickers',
           imageUrl: uploaded.mediaUrl,
-          isPublic,
+          isPublic: false,
         });
         onCreated(created);
       } catch (err) {
@@ -266,7 +287,7 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
         name: cleanTitle,
         packName: packName.trim() || 'My Stickers',
         imageUrl: uploaded.mediaUrl,
-        isPublic,
+        isPublic: false,
       });
       onCreated(created);
     } catch (err) {
@@ -595,15 +616,9 @@ export const StickerCreatorModal: React.FC<StickerCreatorModalProps> = ({ onClos
               </div>
             </div>
 
-            <label className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0D1B2A] text-xs font-medium cursor-pointer text-[#102A43] dark:text-slate-200">
-              <span>Share sticker with community pack</span>
-              <input
-                type="checkbox"
-                checked={isPublic}
-                onChange={(e) => setIsPublic(e.target.checked)}
-                className="w-4 h-4 accent-[#0284C7]"
-              />
-            </label>
+            <div className="px-3.5 py-2 rounded-xl bg-[#EAF7FC] dark:bg-[#0D1B2A] text-[11.5px] font-medium text-[#0284C7] dark:text-[#87CEEB]">
+              Saved privately to your personal sticker collection. Only you can see stickers you create.
+            </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <button

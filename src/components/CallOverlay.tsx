@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Film,
   Gauge,
+  Loader2,
   Maximize2,
   Mic,
   MicOff,
@@ -10,6 +12,7 @@ import {
   PhoneOff,
   PictureInPicture2,
   RefreshCw,
+  Upload,
   Users,
   Video,
   VideoOff,
@@ -22,6 +25,7 @@ import {
   pollPendingCallsApi,
   sendCallSignalFallbackApi,
   updateCallRecordApi,
+  updateMyProfile,
 } from '../lib/apiClient';
 import { safeRandomUUID } from '../lib/browserCompat';
 import { formatDuration, uploadMediaFile } from '../lib/media';
@@ -39,6 +43,7 @@ export interface ActiveCallSession {
   peerPhoto?: string;
   convId?: string;
   remoteOfferSdp?: RTCSessionDescriptionInit;
+  initialIceCandidates?: RTCIceCandidateInit[];
   isGroupCall?: boolean;
   isGroupHost?: boolean;
   groupTitle?: string;
@@ -116,6 +121,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [usingTurn, setUsingTurn] = useState(false);
   const [groupParticipants, setGroupParticipants] = useState<GroupRemoteParticipant[]>([]);
+  const [customVideoActive, setCustomVideoActive] = useState(
+    Boolean(currentUser.useCustomCallVideo && currentUser.customCallVideoUrl),
+  );
+  const [uploadingCallVideo, setUploadingCallVideo] = useState(false);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const groupPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
@@ -128,9 +137,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const customVideoInputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const customVideoElRef = useRef<HTMLVideoElement | null>(null);
   const customCanvasRafRef = useRef<number | null>(null);
+  const customCanvasIntervalRef = useRef<number | null>(null);
+  const customAudioCtxRef = useRef<AudioContext | null>(null);
+  const videoDeviceIndexRef = useRef<number>(0);
   const connectedAtRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const statusRef = useRef(status);
@@ -275,6 +288,14 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       cancelAnimationFrame(customCanvasRafRef.current);
       customCanvasRafRef.current = null;
     }
+    if (customCanvasIntervalRef.current) {
+      clearInterval(customCanvasIntervalRef.current);
+      customCanvasIntervalRef.current = null;
+    }
+    if (customAudioCtxRef.current) {
+      void customAudioCtxRef.current.close().catch(() => {});
+      customAudioCtxRef.current = null;
+    }
     if (customVideoElRef.current) {
       try {
         customVideoElRef.current.pause();
@@ -404,10 +425,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       }
       if (remoteVideoRef.current) {
         remoteVideoRef.current.srcObject = remoteStream;
+        remoteVideoRef.current.muted = false;
         void remoteVideoRef.current.play().catch(() => {});
       }
       if (remoteAudioRef.current) {
         remoteAudioRef.current.srcObject = remoteStream;
+        // Avoid double audio echo when remoteVideoRef is actively playing audio in 1:1 video calls
+        remoteAudioRef.current.muted = callSession?.callType === 'video';
         void remoteAudioRef.current.play().catch(() => {});
       }
     };
@@ -471,23 +495,26 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       }
       video.loop = true;
       video.muted = true;
+      video.defaultMuted = true;
       video.playsInline = true;
+      video.setAttribute('muted', '');
       video.setAttribute('playsinline', '');
       video.setAttribute('webkit-playsinline', '');
       video.preload = 'auto';
-      // Attach invisibly to DOM so iOS Safari and Android WebView continuously decode frames
+      // Keep inside viewport (behind overlay) so Android Chrome & iOS Safari never throttle offscreen video decoding
       video.style.position = 'fixed';
-      video.style.left = '-9999px';
-      video.style.top = '-9999px';
-      video.style.width = '2px';
-      video.style.height = '2px';
+      video.style.left = '0';
+      video.style.top = '0';
+      video.style.width = '240px';
+      video.style.height = '180px';
       video.style.opacity = '0.01';
       video.style.pointerEvents = 'none';
+      video.style.zIndex = '-1';
       document.body?.appendChild(video);
       customVideoElRef.current = video;
 
       await new Promise<void>((resolve, reject) => {
-        const timeout = window.setTimeout(() => reject(new Error('Video load timeout')), 15000);
+        const timeout = window.setTimeout(() => reject(new Error('Video load timeout')), 18000);
         const onReady = () => {
           clearTimeout(timeout);
           resolve();
@@ -499,6 +526,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           reject(new Error('Video load failed'));
         };
         video.src = videoUrl;
+        try {
+          video.load();
+        } catch {
+          // ignore
+        }
       });
       return video;
     };
@@ -513,6 +545,48 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
       await video.play().catch(() => {});
 
+      // Prefer canvas captureStream on all platforms (Android Chrome, iOS Safari, Desktop)
+      // because raw HTMLVideoElement.captureStream() often stalls on Android WebRTC encoders.
+      const canvas = document.createElement('canvas');
+      const srcW = video.videoWidth || 640;
+      const srcH = video.videoHeight || 480;
+      const scale = Math.min(1, 640 / Math.max(srcW, srcH, 1));
+      canvas.width = Math.max(320, Math.round(srcW * scale));
+      canvas.height = Math.max(240, Math.round(srcH * scale));
+      const ctx = canvas.getContext('2d');
+
+      let canvasDrawBlocked = false;
+      const paintFrame = () => {
+        if (!customVideoElRef.current || canvasDrawBlocked) return;
+        if (video.paused && !video.ended) {
+          void video.play().catch(() => {});
+        }
+        if (ctx && video.readyState >= 2) {
+          try {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          } catch {
+            canvasDrawBlocked = true;
+          }
+        }
+      };
+
+      paintFrame();
+
+      if (!canvasDrawBlocked && typeof canvas.captureStream === 'function') {
+        const rafTick = () => {
+          if (!customVideoElRef.current) return;
+          paintFrame();
+          customCanvasRafRef.current = requestAnimationFrame(rafTick);
+        };
+        rafTick();
+        // Backup interval keeps frames pushing even when rAF pauses briefly during mobile call setup
+        customCanvasIntervalRef.current = window.setInterval(paintFrame, 42);
+        const cStream = canvas.captureStream(24);
+        if (cStream.getVideoTracks().length > 0) {
+          return cStream;
+        }
+      }
+
       const vAny = video as HTMLVideoElement & {
         captureStream?: (fps?: number) => MediaStream;
         mozCaptureStream?: (fps?: number) => MediaStream;
@@ -522,7 +596,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           const captured = vAny.captureStream(24);
           if (captured.getVideoTracks().length > 0) return captured;
         } catch {
-          // fallback to canvas capture
+          // ignore
         }
       }
       if (typeof vAny.mozCaptureStream === 'function') {
@@ -530,40 +604,109 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           const captured = vAny.mozCaptureStream(24);
           if (captured.getVideoTracks().length > 0) return captured;
         } catch {
-          // fallback to canvas capture
+          // ignore
         }
       }
-
-      // Universal fallback for Safari / WebKit browsers via canvas captureStream
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.min(720, video.videoWidth || 640);
-      canvas.height = Math.min(720, video.videoHeight || 480);
-      const ctx = canvas.getContext('2d');
-      const drawLoop = () => {
-        if (!customVideoElRef.current) return;
-        if (ctx && video.readyState >= 2) {
-          try {
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          } catch {
-            // ignore SecurityError if external video lacks CORS headers
-          }
-        }
-        customCanvasRafRef.current = requestAnimationFrame(drawLoop);
-      };
-      drawLoop();
-      return canvas.captureStream(24);
+      return null;
     } catch {
       cleanupCustomVideo();
       return null;
     }
   };
 
-  const acquireMedia = async (video: boolean, facing: 'user' | 'environment') => {
-    const wantsCustomVideo =
-      video && Boolean(currentUser.useCustomCallVideo && currentUser.customCallVideoUrl);
+  const acquireCameraTrackWithFallback = async (
+    facing: 'user' | 'environment',
+    lowNetwork: boolean,
+    explicitDeviceId?: string,
+  ): Promise<MediaStream> => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Camera access requires HTTPS or a supported browser.');
+    }
+    const audioConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+    const attempts: MediaStreamConstraints[] = explicitDeviceId
+      ? [
+          {
+            audio: audioConstraints,
+            video: { deviceId: { exact: explicitDeviceId }, width: { ideal: 640 }, height: { ideal: 480 } },
+          },
+          { audio: true, video: { deviceId: explicitDeviceId } },
+        ]
+      : [
+          {
+            audio: audioConstraints,
+            video: {
+              facingMode: facing,
+              width: { ideal: lowNetwork ? 480 : 640 },
+              height: { ideal: lowNetwork ? 360 : 480 },
+              frameRate: { ideal: lowNetwork ? 15 : 24 },
+            },
+          },
+          { audio: true, video: { facingMode: facing } },
+          { audio: true, video: true },
+        ];
 
-    if (wantsCustomVideo && currentUser.customCallVideoUrl) {
-      const customStream = await buildCustomVideoStream(currentUser.customCallVideoUrl);
+    for (const constraints of attempts) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(constraints);
+      } catch {
+        // try next fallback constraint
+      }
+    }
+
+    // Separate audio-first then video-only fallback for older Android WebViews
+    let audioStream: MediaStream | null = null;
+    try {
+      audioStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+    } catch {
+      try {
+        audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      } catch {
+        audioStream = null;
+      }
+    }
+    let videoOnlyStream: MediaStream | null = null;
+    try {
+      videoOnlyStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing }, audio: false });
+    } catch {
+      try {
+        videoOnlyStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      } catch {
+        videoOnlyStream = null;
+      }
+    }
+    if (audioStream || videoOnlyStream) {
+      const merged = new MediaStream();
+      audioStream?.getAudioTracks().forEach((t) => merged.addTrack(t));
+      videoOnlyStream?.getVideoTracks().forEach((t) => merged.addTrack(t));
+      return merged;
+    }
+    throw new Error('Unable to access camera or microphone on this device.');
+  };
+
+  const attachLocalPreview = (stream: MediaStream) => {
+    localStreamRef.current = stream;
+    if (localVideoRef.current && stream.getVideoTracks().length > 0) {
+      localVideoRef.current.srcObject = stream;
+      localVideoRef.current.muted = true;
+      void localVideoRef.current.play().catch(() => {});
+    }
+  };
+
+  const acquireMedia = async (
+    video: boolean,
+    facing: 'user' | 'environment',
+    forceCustomUrl?: string,
+  ) => {
+    const customUrl = forceCustomUrl ?? currentUser.customCallVideoUrl;
+    const wantsCustomVideo =
+      video && Boolean((forceCustomUrl || currentUser.useCustomCallVideo) && customUrl);
+
+    if (wantsCustomVideo && customUrl) {
+      const customStream = await buildCustomVideoStream(customUrl);
       if (customStream) {
         let micTrack: MediaStreamTrack | null = null;
         if (navigator.mediaDevices?.getUserMedia) {
@@ -574,21 +717,39 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             });
             micTrack = micStream.getAudioTracks()[0] || null;
           } catch {
-            // continue even if mic fails on restricted browser
+            try {
+              const micBasic = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+              micTrack = micBasic.getAudioTracks()[0] || null;
+            } catch {
+              micTrack = null;
+            }
+          }
+        }
+        // Synthesize silent audio track if microphone is denied/unavailable so WebRTC SDP negotiation succeeds cleanly
+        if (!micTrack) {
+          try {
+            const AudioCtx =
+              window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            if (AudioCtx) {
+              const ctx = new AudioCtx();
+              customAudioCtxRef.current = ctx;
+              const dest = ctx.createMediaStreamDestination();
+              micTrack = dest.stream.getAudioTracks()[0] || null;
+            }
+          } catch {
+            // ignore
           }
         }
         const combined = new MediaStream();
         if (micTrack) combined.addTrack(micTrack);
         customStream.getVideoTracks().forEach((t) => combined.addTrack(t));
-        localStreamRef.current = combined;
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = combined;
-          void localVideoRef.current.play().catch(() => {});
-        }
+        setCustomVideoActive(true);
+        attachLocalPreview(combined);
         return combined;
       }
     }
 
+    setCustomVideoActive(false);
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Camera and microphone access requires HTTPS or a supported modern browser.');
     }
@@ -598,32 +759,24 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       ((navigator as Navigator & { connection?: { effectiveType?: string } }).connection?.effectiveType || '').includes('2g');
 
     let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: video
-          ? {
-              facingMode: facing,
-              width: { ideal: lowNetwork ? 480 : 854 },
-              height: { ideal: lowNetwork ? 360 : 480 },
-              frameRate: { ideal: lowNetwork ? 15 : 24, max: 30 },
-            }
-          : false,
-      });
-    } catch {
-      // Fallback to audio-only if camera hardware fails so the call still goes through
-      if (!video) throw new Error('Microphone permission is required to make a voice call.');
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      });
+    if (video) {
+      stream = await acquireCameraTrackWithFallback(facing, lowNetwork);
+    } else {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false,
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch {
+          throw new Error('Microphone permission is required to make a voice call.');
+        }
+      }
     }
 
-    localStreamRef.current = stream;
-    if (localVideoRef.current && video && stream.getVideoTracks().length > 0) {
-      localVideoRef.current.srcObject = stream;
-      void localVideoRef.current.play().catch(() => {});
-    }
+    attachLocalPreview(stream);
     return stream;
   };
 
@@ -722,7 +875,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     setMuted(false);
     setCameraOff(false);
     connectedAtRef.current = null;
-    pendingIceRef.current = [];
+    pendingIceRef.current = [...(callSession.initialIceCandidates || [])];
     groupPeersRef.current.clear();
     groupPendingIceRef.current.clear();
     groupMetaRef.current.clear();
@@ -982,12 +1135,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
     const handleAnswerSignal = async (data: Record<string, unknown>) => {
       if (data.callId !== callSession.callId || !pcRef.current) return;
+      if (pcRef.current.signalingState !== 'have-local-offer') return;
       toneEngine.stopRingtone();
       setStatus('connecting');
       try {
         await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
         for (const ice of pendingIceRef.current) {
-          await pcRef.current.addIceCandidate(new RTCIceCandidate(ice));
+          await pcRef.current.addIceCandidate(new RTCIceCandidate(ice)).catch(() => {});
         }
         pendingIceRef.current = [];
       } catch (err) {
@@ -1002,7 +1156,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         try {
           await pcRef.current.addIceCandidate(new RTCIceCandidate(cand));
         } catch {
-          // ignore
+          // ignore duplicate ICE candidate
         }
       } else {
         pendingIceRef.current.push(cand);
@@ -1125,6 +1279,22 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       cleanupMedia();
     };
   }, [callSession?.callId]);
+
+  useEffect(() => {
+    if (localVideoRef.current && localStreamRef.current && localStreamRef.current.getVideoTracks().length > 0) {
+      if (localVideoRef.current.srcObject !== localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+      localVideoRef.current.muted = true;
+      void localVideoRef.current.play().catch(() => {});
+    }
+    if (remoteVideoRef.current && remoteStreamRef.current) {
+      if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
+        remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      }
+      void remoteVideoRef.current.play().catch(() => {});
+    }
+  }, [status, callSession?.callId, cameraOff, customVideoActive]);
 
   useEffect(() => {
     if (status !== 'connected') return;
@@ -1280,34 +1450,136 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     }
   };
 
-  const switchCamera = async () => {
-    if (callSession.callType !== 'video') return;
-    if (!pcRef.current && groupPeersRef.current.size === 0) return;
-    if (currentUser.useCustomCallVideo && currentUser.customCallVideoUrl) return;
-    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
-    try {
-      const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: nextFacing, width: { ideal: 854 }, height: { ideal: 480 } },
-      });
-      const newVideoTrack = newStream.getVideoTracks()[0];
-      const allPcs: RTCPeerConnection[] = [];
-      if (pcRef.current) allPcs.push(pcRef.current);
-      for (const pc of groupPeersRef.current.values()) allPcs.push(pc);
-      for (const pc of allPcs) {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender && newVideoTrack) await sender.replaceTrack(newVideoTrack);
+  const replaceOutboundVideoTrack = async (newVideoTrack: MediaStreamTrack) => {
+    const allPcs: RTCPeerConnection[] = [];
+    if (pcRef.current) allPcs.push(pcRef.current);
+    for (const pc of groupPeersRef.current.values()) allPcs.push(pc);
+    for (const pc of allPcs) {
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender) {
+        await sender.replaceTrack(newVideoTrack);
+      } else if (localStreamRef.current) {
+        pc.addTrack(newVideoTrack, localStreamRef.current);
       }
-      localStreamRef.current?.getVideoTracks().forEach((t) => {
+    }
+    localStreamRef.current?.getVideoTracks().forEach((t) => {
+      if (t.id !== newVideoTrack.id) {
         t.stop();
         localStreamRef.current?.removeTrack(t);
-      });
-      if (newVideoTrack) localStreamRef.current?.addTrack(newVideoTrack);
-      if (localVideoRef.current && localStreamRef.current) {
-        localVideoRef.current.srcObject = localStreamRef.current;
       }
+    });
+    if (!localStreamRef.current) localStreamRef.current = new MediaStream();
+    if (!localStreamRef.current.getVideoTracks().some((t) => t.id === newVideoTrack.id)) {
+      localStreamRef.current.addTrack(newVideoTrack);
+    }
+    attachLocalPreview(localStreamRef.current);
+  };
+
+  const handleUploadCustomCallVideo = async (file: File) => {
+    if (!file || uploadingCallVideo) return;
+    setUploadingCallVideo(true);
+    setErrorMsg(null);
+    try {
+      const uploaded = await uploadMediaFile(file, file.name);
+      await updateMyProfile({
+        customCallVideoUrl: uploaded.mediaUrl,
+        useCustomCallVideo: true,
+      }).catch(() => null);
+      const customStream = await buildCustomVideoStream(uploaded.mediaUrl);
+      const newVideoTrack = customStream?.getVideoTracks()[0];
+      if (!newVideoTrack) {
+        throw new Error('Could not decode uploaded video. Try MP4 or WebM.');
+      }
+      await replaceOutboundVideoTrack(newVideoTrack);
+      setCustomVideoActive(true);
+      setCameraOff(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to upload custom call video.');
+    } finally {
+      setUploadingCallVideo(false);
+    }
+  };
+
+  const toggleCustomCallVideoMode = async () => {
+    if (callSession.callType !== 'video') return;
+    setErrorMsg(null);
+    if (customVideoActive) {
+      cleanupCustomVideo();
+      try {
+        const camStream = await acquireCameraTrackWithFallback(facingMode, dataSaver);
+        const camTrack = camStream.getVideoTracks()[0];
+        camStream.getAudioTracks().forEach((t) => t.stop());
+        if (camTrack) {
+          await replaceOutboundVideoTrack(camTrack);
+        }
+        setCustomVideoActive(false);
+        await updateMyProfile({ useCustomCallVideo: false }).catch(() => null);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to switch back to live camera.');
+      }
+      return;
+    }
+    if (currentUser.customCallVideoUrl) {
+      const customStream = await buildCustomVideoStream(currentUser.customCallVideoUrl);
+      const track = customStream?.getVideoTracks()[0];
+      if (track) {
+        await replaceOutboundVideoTrack(track);
+        setCustomVideoActive(true);
+        setCameraOff(false);
+        await updateMyProfile({ useCustomCallVideo: true }).catch(() => null);
+        return;
+      }
+    }
+    customVideoInputRef.current?.click();
+  };
+
+  const switchCamera = async () => {
+    if (callSession.callType !== 'video') return;
+    setErrorMsg(null);
+    if (customVideoActive) {
+      await toggleCustomCallVideoMode();
+      return;
+    }
+    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+    try {
+      let newStream: MediaStream | null = null;
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: nextFacing }, width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+      } catch {
+        try {
+          newStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: nextFacing },
+            audio: false,
+          });
+        } catch {
+          newStream = null;
+        }
+      }
+
+      if (!newStream && navigator.mediaDevices?.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cameras = devices.filter((d) => d.kind === 'videoinput');
+        if (cameras.length > 1) {
+          videoDeviceIndexRef.current = (videoDeviceIndexRef.current + 1) % cameras.length;
+          const targetCam = cameras[videoDeviceIndexRef.current];
+          newStream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: targetCam.deviceId } },
+            audio: false,
+          });
+        }
+      }
+
+      const newVideoTrack = newStream?.getVideoTracks()[0];
+      if (!newVideoTrack) {
+        throw new Error('Only one camera is available on this device.');
+      }
+      await replaceOutboundVideoTrack(newVideoTrack);
       setFacingMode(nextFacing);
-    } catch {
-      setErrorMsg('Unable to switch camera on this device.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to switch camera on this device.');
     }
   };
 
@@ -1581,7 +1853,18 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         )}
       </div>
 
-      <div className="flex items-center justify-center gap-4 z-10 pb-2">
+      <input
+        ref={customVideoInputRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void handleUploadCustomCallVideo(f);
+        }}
+      />
+      <div className="flex items-center justify-center gap-3 sm:gap-4 z-10 pb-2 flex-wrap">
         {callSession.direction === 'incoming' && status === 'ringing' ? (
           <>
             <button
@@ -1645,6 +1928,30 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 >
                   <RefreshCw className="w-5 h-5" />
                 </button>
+                {(currentUser.role === 'founder' || currentUser.role === 'admin') && (
+                  <button
+                    type="button"
+                    disabled={uploadingCallVideo}
+                    onClick={() => customVideoInputRef.current?.click()}
+                    title="Upload custom video for this call"
+                    className={`min-h-[48px] px-3.5 rounded-full flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors ${
+                      customVideoActive
+                        ? 'bg-[#0284C7] text-white'
+                        : 'bg-white/15 hover:bg-white/25 text-white'
+                    }`}
+                  >
+                    {uploadingCallVideo ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : customVideoActive ? (
+                      <Film className="w-4 h-4" />
+                    ) : (
+                      <Upload className="w-4 h-4" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {customVideoActive ? 'Custom Video' : 'Upload Video'}
+                    </span>
+                  </button>
+                )}
               </>
             )}
 

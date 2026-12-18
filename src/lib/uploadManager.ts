@@ -136,6 +136,23 @@ export function removeOfflineMessage(uid: string, tempId: string): void {
   if (target) notify(target.convId);
 }
 
+export function cancelBackgroundUpload(uid: string, tempId: string): void {
+  const active = activeUploads.get(tempId);
+  if (active) {
+    activeUploads.delete(tempId);
+    const previewUrl = active.optimisticMsg?.mediaUrl;
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(previewUrl);
+      } catch {
+        // ignore
+      }
+    }
+    notify(active.convId);
+  }
+  removeOfflineMessage(uid, tempId);
+}
+
 export async function flushOfflineOutbox(
   uid: string,
   onDelivered?: (convId: string, tempId: string, realMsg: ChatMessage) => void,

@@ -24,6 +24,7 @@ import {
   Forward,
   History,
   Image as ImageIcon,
+  LayoutGrid,
   Link2,
   Loader2,
   Lock,
@@ -42,6 +43,7 @@ import {
   Send,
   Settings,
   Smile,
+  Star,
   Sticker as StickerIcon,
   Timer,
   Trash2,
@@ -76,6 +78,7 @@ import {
   scheduleMessageApi,
   searchUsersApi,
   sendMessageApi,
+  toggleFavouriteStickerApi,
   unblockUserApi,
   updateChatPrefsApi,
   updateConversationApi,
@@ -94,8 +97,9 @@ import {
 } from '../lib/appearance';
 import { safeCopyText, safeRandomUUID } from '../lib/browserCompat';
 import { formatDuration, formatFileSize, isVideoUrl, uploadMediaFile } from '../lib/media';
-import { loadCachedMessages, saveCachedMessages } from '../lib/offlineCache';
+import { loadCachedMessages, removeCachedMessage, saveCachedMessages } from '../lib/offlineCache';
 import {
+  cancelBackgroundUpload,
   enqueueOfflineMessage,
   getPendingMessagesForConversation,
   getUploadSummaryForConversation,
@@ -518,8 +522,39 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showStickerPicker, setShowStickerPicker] = useState(false);
+  const [stickerPickerInitialPack, setStickerPickerInitialPack] = useState<string | null>(null);
   const [showStickerCreator, setShowStickerCreator] = useState(false);
+  const [editingStickerDraft, setEditingStickerDraft] = useState<{
+    name?: string;
+    packName?: string;
+    imageUrl?: string;
+  } | null>(null);
+  const [stickerActionMsg, setStickerActionMsg] = useState<ChatMessage | null>(null);
+  const [favStickerIds, setFavStickerIds] = useState<string[]>(() => {
+    const serverFavs = currentUser.favouriteStickerIds || [];
+    try {
+      const raw = localStorage.getItem(`meetyou_fav_stickers_${currentUser.uid}`);
+      const localFavs = raw ? (JSON.parse(raw) as string[]) : [];
+      return Array.from(new Set([...serverFavs, ...localFavs]));
+    } catch {
+      return serverFavs;
+    }
+  });
   const [stickers, setStickers] = useState<StickerItem[]>([]);
+
+  useEffect(() => {
+    const serverFavs = currentUser.favouriteStickerIds || [];
+    if (serverFavs.length === 0) return;
+    setFavStickerIds((prev) => {
+      const merged = Array.from(new Set([...serverFavs, ...prev]));
+      try {
+        localStorage.setItem(`meetyou_fav_stickers_${currentUser.uid}`, JSON.stringify(merged));
+      } catch {
+        // ignore
+      }
+      return merged;
+    });
+  }, [currentUser.favouriteStickerIds, currentUser.uid]);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [showContactShare, setShowContactShare] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -1463,13 +1498,32 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
   };
 
+  const isPendingLocalMessage = (m: ChatMessage) =>
+    Boolean(m.pendingStatus) || m.id.startsWith('tmp_') || m.id.startsWith('up_');
+
+  const isNotFoundMessageError = (err: unknown) => {
+    const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+    return msg.includes('404') || msg.includes('not found') || msg.includes('does not exist');
+  };
+
   const handleDeleteForAll = async (m: ChatMessage) => {
     setFocusedMsg(null);
     setDeleteTargetMsg(null);
+    if (isPendingLocalMessage(m)) {
+      cancelBackgroundUpload(currentUser.uid, m.id);
+      removeCachedMessage(convId, m.id);
+      setRawMessages((prev) => prev.filter((item) => item.id !== m.id));
+      return;
+    }
     try {
       const updated = await patchMessageApi(convId, m.id, { deleteForAll: true });
       setRawMessages((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     } catch (err) {
+      if (isNotFoundMessageError(err)) {
+        removeCachedMessage(convId, m.id);
+        setRawMessages((prev) => prev.filter((item) => item.id !== m.id));
+        return;
+      }
       setErrorBanner(err instanceof Error ? err.message : 'Unable to delete message.');
     }
   };
@@ -1477,10 +1531,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const handleDeleteForMe = async (m: ChatMessage) => {
     setFocusedMsg(null);
     setDeleteTargetMsg(null);
+    if (isPendingLocalMessage(m)) {
+      cancelBackgroundUpload(currentUser.uid, m.id);
+      removeCachedMessage(convId, m.id);
+      setRawMessages((prev) => prev.filter((item) => item.id !== m.id));
+      return;
+    }
     try {
       await patchMessageApi(convId, m.id, { deleteForMe: true });
+      removeCachedMessage(convId, m.id);
       setRawMessages((prev) => prev.filter((item) => item.id !== m.id));
     } catch (err) {
+      if (isNotFoundMessageError(err)) {
+        removeCachedMessage(convId, m.id);
+        setRawMessages((prev) => prev.filter((item) => item.id !== m.id));
+        return;
+      }
       setErrorBanner(err instanceof Error ? err.message : 'Unable to delete message.');
     }
   };
@@ -1510,7 +1576,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const handleBatchDeleteSelected = async () => {
     const picked = rawMessages.filter((m) => selectedMsgIds.has(m.id));
     for (const m of picked) {
-      await patchMessageApi(convId, m.id, { deleteForMe: true }).catch(() => {});
+      if (isPendingLocalMessage(m)) {
+        cancelBackgroundUpload(currentUser.uid, m.id);
+      } else {
+        await patchMessageApi(convId, m.id, { deleteForMe: true }).catch(() => {});
+      }
+      removeCachedMessage(convId, m.id);
     }
     setRawMessages((prev) => prev.filter((m) => !selectedMsgIds.has(m.id)));
     setSelectedMsgIds(new Set());
@@ -1593,13 +1664,48 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         name: m.stickerName || 'Saved Sticker',
         packName: 'My Stickers',
         imageUrl: m.mediaUrl,
-        isPublic: true,
+        isPublic: false,
       });
       setStickers((prev) => [created, ...prev]);
       setCopiedNotice('Saved to My Stickers');
       setTimeout(() => setCopiedNotice(null), 1800);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to save sticker.');
+    }
+  };
+
+  const handleToggleStickerActionFavourite = async (m: ChatMessage) => {
+    if (!m.mediaUrl) return;
+    const matched = stickers.find((s) => s.id === m.stickerId || s.imageUrl === m.mediaUrl);
+    let targetId = matched?.id || m.stickerId;
+    try {
+      if (!targetId) {
+        const created = await createStickerApi({
+          name: m.stickerName || 'Saved Sticker',
+          packName: 'My Stickers',
+          imageUrl: m.mediaUrl,
+          isPublic: false,
+        });
+        setStickers((prev) => [created, ...prev]);
+        targetId = created.id;
+      }
+      const res = await toggleFavouriteStickerApi(targetId);
+      const nextFavs = Array.isArray(res.favouriteStickerIds)
+        ? res.favouriteStickerIds
+        : favStickerIds.includes(targetId)
+          ? favStickerIds.filter((id) => id !== targetId)
+          : [targetId, ...favStickerIds];
+      setFavStickerIds(nextFavs);
+      try {
+        localStorage.setItem(`meetyou_fav_stickers_${currentUser.uid}`, JSON.stringify(nextFavs));
+      } catch {
+        // ignore
+      }
+      setCopiedNotice(res.isFavourite ? 'Added to Favourites' : 'Removed from Favourites');
+      setTimeout(() => setCopiedNotice(null), 1600);
+      setStickerActionMsg(null);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to update favourite sticker.');
     }
   };
 
@@ -2274,14 +2380,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                             }
                           }}
                           className="w-36 h-36 object-contain drop-shadow-sm select-none cursor-pointer rounded-xl"
-                          onClick={() => openHoldOverlay(m)}
+                          onClick={() => {
+                            if (!suppressNextClickRef.current) setStickerActionMsg(m);
+                          }}
                         />
                       ) : (
                         <img
                           src={m.mediaUrl}
                           alt={m.stickerName || 'Sticker'}
                           className="w-36 h-36 object-contain drop-shadow-sm select-none cursor-pointer"
-                          onClick={() => openHoldOverlay(m)}
+                          onClick={() => {
+                            if (!suppressNextClickRef.current) setStickerActionMsg(m);
+                          }}
                         />
                       )}
                       <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/90 dark:bg-[#1C2A33]/90 text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300 mt-1 shadow-2xs">
@@ -2822,10 +2932,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           <StickerPicker
             currentUser={currentUser}
             stickers={stickers}
-            onSelectSticker={(stk) => void handleSendSticker(stk)}
+            initialPackName={stickerPickerInitialPack}
+            onSelectSticker={(stk) => {
+              setStickerPickerInitialPack(null);
+              void handleSendSticker(stk);
+            }}
             onSelectEmoji={(em) => setTextInput((t) => t + em)}
             onOpenCreator={() => {
               setShowStickerPicker(false);
+              setStickerPickerInitialPack(null);
+              setEditingStickerDraft(null);
               setShowStickerCreator(true);
             }}
             onDeleteSticker={(id) =>
@@ -2833,7 +2949,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 .then(() => setStickers((prev) => prev.filter((s) => s.id !== id)))
                 .catch((err) => setErrorBanner(err instanceof Error ? err.message : 'Unable to delete sticker.'))
             }
-            onClose={() => setShowStickerPicker(false)}
+            onClose={() => {
+              setShowStickerPicker(false);
+              setStickerPickerInitialPack(null);
+            }}
           />
         )}
 
@@ -4707,10 +4826,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
       {showStickerCreator && (
         <StickerCreatorModal
-          onClose={() => setShowStickerCreator(false)}
+          initialSticker={editingStickerDraft}
+          onClose={() => {
+            setShowStickerCreator(false);
+            setEditingStickerDraft(null);
+          }}
           onCreated={(created) => {
             setStickers((prev) => [created, ...prev]);
             setShowStickerCreator(false);
+            setEditingStickerDraft(null);
             void handleSendSticker(created);
           }}
         />
@@ -4803,50 +4927,180 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
       {/* Poll modal ended cleanly; event creation removed */}
 
-      {/* Delete Options Modal (Delete for me / Delete for everyone) */}
-      {deleteTargetMsg && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setDeleteTargetMsg(null)}
-        >
+      {/* Sticker Tap Action Sheet matching IMG_7091 */}
+      {stickerActionMsg && stickerActionMsg.mediaUrl && (() => {
+        const matchedSticker = stickers.find(
+          (s) => s.id === stickerActionMsg.stickerId || s.imageUrl === stickerActionMsg.mediaUrl,
+        );
+        const targetStickerId = matchedSticker?.id || stickerActionMsg.stickerId || '';
+        const isFav = Boolean(targetStickerId && favStickerIds.includes(targetStickerId));
+        const packName = matchedSticker?.packName || 'My Stickers';
+        const creatorName = matchedSticker?.creatorName || stickerActionMsg.senderName || 'MEET YOU';
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-5 space-y-3 shadow-2xl"
+            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex flex-col items-center justify-end sm:justify-center p-4 pb-6"
+            onClick={() => setStickerActionMsg(null)}
           >
-            <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">Delete message?</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-300">
-              {deleteTargetMsg.senderId === currentUser.uid && !deleteTargetMsg.deletedForAll
-                ? 'Choose whether to remove this message just for you or for everyone in the chat.'
-                : 'This will remove the message from your device only. The sender will still keep their copy.'}
-            </p>
-            <div className="space-y-2 pt-1">
-              {deleteTargetMsg.senderId === currentUser.uid && !deleteTargetMsg.deletedForAll && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm flex flex-col items-center gap-4 relative"
+            >
+              <button
+                type="button"
+                onClick={() => setStickerActionMsg(null)}
+                aria-label="Close sticker menu"
+                className="self-end w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+
+              <div className="flex flex-col items-center gap-2">
+                {isVideoUrl(stickerActionMsg.mediaUrl) ? (
+                  <video
+                    src={stickerActionMsg.mediaUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    onTimeUpdate={(e) => {
+                      if (e.currentTarget.currentTime >= 15) {
+                        e.currentTarget.currentTime = 0;
+                      }
+                    }}
+                    className="w-36 h-36 sm:w-44 sm:h-44 object-contain drop-shadow-xl rounded-2xl"
+                  />
+                ) : (
+                  <img
+                    src={stickerActionMsg.mediaUrl}
+                    alt={stickerActionMsg.stickerName || 'Sticker'}
+                    className="w-36 h-36 sm:w-44 sm:h-44 object-contain drop-shadow-xl"
+                  />
+                )}
+                <div className="text-xs font-medium text-slate-300 text-center">
+                  {packName} · {creatorName}
+                </div>
+              </div>
+
+              <div className="w-full rounded-2xl bg-white dark:bg-[#232D35] border border-slate-200 dark:border-white/10 divide-y divide-slate-100 dark:divide-white/10 shadow-2xl overflow-hidden">
                 <button
                   type="button"
-                  onClick={() => void handleDeleteForAll(deleteTargetMsg)}
-                  className="w-full py-2.5 rounded-xl bg-red-600 text-white text-xs font-semibold"
+                  onClick={() => void handleToggleStickerActionFavourite(stickerActionMsg)}
+                  className="w-full min-h-[50px] px-4 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
                 >
-                  Delete for everyone
+                  <span>{isFav ? 'Remove from Favourites' : 'Add to Favourites'}</span>
+                  <Star className={`w-5 h-5 ${isFav ? 'fill-amber-400 text-amber-400' : 'text-slate-500 dark:text-slate-300'}`} />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleDeleteForMe(deleteTargetMsg)}
-                className="w-full py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#1C2A33] text-red-600 dark:text-red-400 text-xs font-semibold"
-              >
-                Delete for me
-              </button>
-              <button
-                type="button"
-                onClick={() => setDeleteTargetMsg(null)}
-                className="w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
-              >
-                Cancel
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = stickerActionMsg;
+                    setStickerActionMsg(null);
+                    setEditingStickerDraft({
+                      name: target.stickerName || matchedSticker?.name,
+                      packName,
+                      imageUrl: target.mediaUrl,
+                    });
+                    setShowStickerCreator(true);
+                  }}
+                  className="w-full min-h-[50px] px-4 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
+                >
+                  <span>Edit sticker</span>
+                  <Edit3 className="w-5 h-5 text-slate-500 dark:text-slate-300" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStickerActionMsg(null);
+                    setEditingStickerDraft(null);
+                    setShowStickerCreator(true);
+                  }}
+                  className="w-full min-h-[50px] px-4 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
+                >
+                  <span>Create your own</span>
+                  <StickerIcon className="w-5 h-5 text-slate-500 dark:text-slate-300" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStickerActionMsg(null);
+                    setStickerPickerInitialPack(packName);
+                    setShowStickerPicker(true);
+                  }}
+                  className="w-full min-h-[50px] px-4 flex items-center justify-between text-sm font-medium text-[#102A43] dark:text-white hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
+                >
+                  <span>View sticker pack</span>
+                  <LayoutGrid className="w-5 h-5 text-slate-500 dark:text-slate-300" />
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* Delete Options Modal (Delete for me / Delete for everyone) */}
+      {deleteTargetMsg && (() => {
+        const isUnsentLocal = isPendingLocalMessage(deleteTargetMsg);
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setDeleteTargetMsg(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xs bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-5 space-y-3 shadow-2xl"
+            >
+              <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                {isUnsentLocal ? 'Remove unsent message?' : 'Delete message?'}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-300">
+                {isUnsentLocal
+                  ? 'Cancel any pending upload and remove this unsent message from your chat.'
+                  : deleteTargetMsg.senderId === currentUser.uid && !deleteTargetMsg.deletedForAll
+                    ? 'Choose whether to remove this message just for you or for everyone in the chat.'
+                    : 'This will remove the message from your device only. The sender will still keep their copy.'}
+              </p>
+              <div className="space-y-2 pt-1">
+                {isUnsentLocal ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteForMe(deleteTargetMsg)}
+                    className="w-full min-h-[44px] py-2.5 rounded-xl bg-red-600 text-white text-xs font-semibold"
+                  >
+                    Remove unsent message
+                  </button>
+                ) : (
+                  <>
+                    {deleteTargetMsg.senderId === currentUser.uid && !deleteTargetMsg.deletedForAll && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteForAll(deleteTargetMsg)}
+                        className="w-full min-h-[44px] py-2.5 rounded-xl bg-red-600 text-white text-xs font-semibold"
+                      >
+                        Delete for everyone
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteForMe(deleteTargetMsg)}
+                      className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#F4F6F8] dark:bg-[#1C2A33] text-red-600 dark:text-red-400 text-xs font-semibold"
+                    >
+                      Delete for me
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDeleteTargetMsg(null)}
+                  className="w-full min-h-[44px] py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#102A43] dark:text-slate-200"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Edit History Modal */}
       {historyModalMsg && (

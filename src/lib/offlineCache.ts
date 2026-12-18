@@ -47,3 +47,16 @@ export function loadCachedMessages(convId: string): ChatMessage[] {
     return [];
   }
 }
+
+export function removeCachedMessage(convId: string, msgId: string): void {
+  if (!convId || !msgId) return;
+  try {
+    const current = loadCachedMessages(convId);
+    const next = current.filter((m) => m.id !== msgId);
+    if (next.length !== current.length) {
+      saveCachedMessages(convId, next);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}

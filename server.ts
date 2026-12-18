@@ -22,6 +22,7 @@ import type {
   AuditLog,
   CallRecord,
   ChatMessage,
+  ContactItem,
   ConversationMember,
   ConversationTopic,
   CustomChatList,
@@ -37,6 +38,7 @@ import type {
   StoragePerChatItem,
   StorageSummaryResponse,
   UserChatPointer,
+  UserProfile,
 } from './src/types/meetyou.ts';
 
 dotenv.config();
@@ -234,6 +236,13 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
   }
   if (user.accountStatus === 'banned' || user.accountStatus === 'suspended') {
     res.status(403).json({ error: `Account is ${user.accountStatus}. Contact an administrator.` });
+    return;
+  }
+  if (store.data.siteConfig.maintenanceMode && user.role === 'user') {
+    res.status(503).json({
+      error: store.data.siteConfig.maintenanceMessage || 'Platform is currently undergoing scheduled maintenance.',
+      maintenanceMode: true,
+    });
     return;
   }
   req.currentUser = user;
@@ -594,7 +603,7 @@ function pruneExpiredCallQueues(now = Date.now()): void {
   }
 }
 
-function queuePendingCallSignal(targetUid: string, payload: Record<string, unknown>, ttlMs = 28_000): void {
+function queuePendingCallSignal(targetUid: string, payload: Record<string, unknown>, ttlMs = 65_000): void {
   pruneExpiredCallQueues();
   const list = pendingCallSignals.get(targetUid) || [];
   list.push({ payload, expiresAt: Date.now() + ttlMs });
@@ -1080,6 +1089,13 @@ async function startServer() {
 
   // --- Authentication: Name + Optional Password Registration (Auto-generates 10-digit Private Number) ---
   app.post('/api/auth/register', rateLimit(20, 60_000), (req: Request, res: Response) => {
+    if (store.data.siteConfig.maintenanceMode) {
+      res.status(503).json({
+        error: store.data.siteConfig.maintenanceMessage || 'Platform is currently undergoing scheduled maintenance.',
+        maintenanceMode: true,
+      });
+      return;
+    }
     if (!store.data.siteConfig.allowRegistrations) {
       res.status(403).json({ error: 'New registrations are currently paused by the administrator.' });
       return;
@@ -1234,6 +1250,14 @@ async function startServer() {
         error: `This account is not allowed to use ${store.data.siteConfig.appName}.`,
         accountStatus: user.accountStatus,
         reason: user.suspensionReason || 'Violation of platform community guidelines.',
+      });
+      return;
+    }
+
+    if (store.data.siteConfig.maintenanceMode && user.role === 'user') {
+      res.status(503).json({
+        error: store.data.siteConfig.maintenanceMessage || 'Platform is currently undergoing scheduled maintenance.',
+        maintenanceMode: true,
       });
       return;
     }
@@ -1476,6 +1500,15 @@ async function startServer() {
       });
       return;
     }
+    if (store.data.siteConfig.maintenanceMode && user.role === 'user') {
+      res.json({
+        authenticated: false,
+        user: null,
+        maintenanceMode: true,
+        siteConfig: store.data.siteConfig,
+      });
+      return;
+    }
     const refreshedToken = signSessionToken(user.uid, user.role);
     setSessionCookie(req, res, refreshedToken);
     res.json({
@@ -1578,7 +1611,7 @@ async function startServer() {
         fontSize: sizes.includes(ca.fontSize) ? ca.fontSize : 'sm',
       };
     }
-    if (user.role === 'founder') {
+    if (user.role === 'founder' || user.role === 'admin') {
       if (typeof body.customCallVideoUrl === 'string') {
         const vUrl = body.customCallVideoUrl.trim().slice(0, 600);
         if (!vUrl || /^(https?:\/\/|\/uploads\/|\/api\/media\/|data:video\/)/i.test(vUrl)) {
@@ -1588,6 +1621,11 @@ async function startServer() {
       if (typeof body.useCustomCallVideo === 'boolean') {
         user.useCustomCallVideo = body.useCustomCallVideo;
       }
+    }
+    if (Array.isArray(body.favouriteStickerIds)) {
+      user.favouriteStickerIds = body.favouriteStickerIds
+        .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+        .slice(0, 200);
     }
     if (typeof body.defaultDisappearingSec === 'number') {
       user.defaultDisappearingSec = Math.max(0, Math.min(7776000, Math.floor(body.defaultDisappearingSec)));
@@ -1800,6 +1838,100 @@ async function startServer() {
     res.json({ user: store.sanitizeUser(user) });
   });
 
+  app.get('/api/account/backup', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const userChats = buildUserChatPointers(me.uid);
+    const convMessages: Record<string, ChatMessage[]> = {};
+    for (const c of userChats) {
+      convMessages[c.convId] = (store.data.messages[c.convId] || [])
+        .filter((m) => !(m.deletedForUids || []).includes(me.uid))
+        .slice(-250);
+    }
+    const myStickers = Object.values(store.data.stickers).filter((s) => s.creatorUid === me.uid);
+    res.json({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      appName: store.data.siteConfig.appName,
+      user: store.sanitizeUser(me),
+      contacts: store.data.contacts[me.uid] || [],
+      favourites: store.data.favourites[me.uid] || [],
+      blocked: store.data.blocked[me.uid] || [],
+      starred: store.data.starred[me.uid] || [],
+      stickers: myStickers,
+      chats: userChats,
+      messages: convMessages,
+    });
+  });
+
+  app.post('/api/account/backup/restore', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const body = req.body || {};
+    let restoredContacts = 0;
+    let restoredFavourites = 0;
+    let restoredStickers = 0;
+
+    if (body.user && typeof body.user === 'object') {
+      const u = body.user as Record<string, unknown>;
+      if (typeof u.bio === 'string') me.bio = u.bio.slice(0, 240);
+      if (typeof u.language === 'string' && /^[a-z]{2,5}$/i.test(u.language)) me.language = u.language.toLowerCase();
+      if (u.themePreference === 'light' || u.themePreference === 'dark') me.themePreference = u.themePreference;
+      if (Array.isArray(u.customLists)) me.customLists = u.customLists.slice(0, 15);
+      if (Array.isArray(u.favouriteStickerIds)) {
+        me.favouriteStickerIds = u.favouriteStickerIds
+          .filter((id: unknown): id is string => typeof id === 'string')
+          .slice(0, 200);
+      }
+      if (u.chatAppearance && typeof u.chatAppearance === 'object') {
+        me.chatAppearance = u.chatAppearance as UserProfile['chatAppearance'];
+      }
+    }
+    if (Array.isArray(body.contacts)) {
+      const existing = store.data.contacts[me.uid] || [];
+      const seen = new Set(existing.map((c) => c.contactUid));
+      for (const item of body.contacts as ContactItem[]) {
+        if (item?.contactUid && item.contactUid !== me.uid && store.data.users[item.contactUid] && !seen.has(item.contactUid)) {
+          existing.push({ ...item, uid: me.uid });
+          seen.add(item.contactUid);
+          restoredContacts++;
+        }
+      }
+      store.data.contacts[me.uid] = existing;
+    }
+    if (Array.isArray(body.favourites)) {
+      const existingFavs = new Set(store.data.favourites[me.uid] || []);
+      for (const fid of body.favourites) {
+        if (typeof fid === 'string' && fid && !existingFavs.has(fid)) {
+          existingFavs.add(fid);
+          restoredFavourites++;
+        }
+      }
+      store.data.favourites[me.uid] = Array.from(existingFavs);
+    }
+    if (Array.isArray(body.stickers)) {
+      for (const st of body.stickers as StickerItem[]) {
+        if (st && typeof st.id === 'string' && typeof st.imageUrl === 'string' && !store.data.stickers[st.id]) {
+          store.data.stickers[st.id] = {
+            ...st,
+            creatorUid: me.uid,
+            creatorName: me.displayName,
+            isPublic: false,
+            isBuiltIn: false,
+          };
+          restoredStickers++;
+        }
+      }
+    }
+    me.updatedAt = Date.now();
+    store.saveImmediate();
+    res.json({
+      ok: true,
+      user: store.sanitizeUser(me),
+      restoredContacts,
+      restoredFavourites,
+      restoredStickers,
+    });
+  });
+
   // Accounts are permanent unless deleted by an Admin/Founder
   app.delete('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const user = req.currentUser!;
@@ -1964,7 +2096,6 @@ async function startServer() {
     }
     const found = Object.values(store.data.users).find(
       (u) =>
-        u.uid !== req.currentUser!.uid &&
         u.accountStatus !== 'banned' &&
         u.accountStatus !== 'deactivated' &&
         u.privateNumber === digits,
@@ -1976,7 +2107,7 @@ async function startServer() {
     res.json({
       user: {
         ...store.sanitizeUser(found),
-        isOnline: userSockets.has(found.uid),
+        isOnline: found.uid === req.currentUser!.uid ? true : userSockets.has(found.uid),
       },
     });
   });
@@ -1992,14 +2123,13 @@ async function startServer() {
     const found = Object.values(store.data.users)
       .filter(
         (u) =>
-          u.uid !== req.currentUser!.uid &&
           u.accountStatus !== 'banned' &&
           u.accountStatus !== 'deactivated' &&
           u.privateNumber === digits,
       )
       .map((u) => ({
         ...store.sanitizeUser(u),
-        isOnline: userSockets.has(u.uid),
+        isOnline: u.uid === req.currentUser!.uid ? true : userSockets.has(u.uid),
       }));
     res.json({ users: found });
   });
@@ -2255,7 +2385,7 @@ async function startServer() {
   app.get('/api/stickers', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const uid = req.currentUser!.uid;
     const all = Object.values(store.data.stickers)
-      .filter((s) => s.isPublic || s.creatorUid === uid || req.currentUser!.role !== 'user')
+      .filter((s) => s.isBuiltIn || s.isPublic || s.creatorUid === uid)
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     res.json({ stickers: all });
   });
@@ -2279,6 +2409,9 @@ async function startServer() {
       return;
     }
 
+    // Normal users' created stickers are strictly private to their creator; only admins/founders can publish public stickers.
+    const isPublic = me.role === 'user' ? false : body.isPublic === true;
+
     const sticker: StickerItem = {
       id: `stk_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
       name,
@@ -2286,15 +2419,37 @@ async function startServer() {
       imageUrl,
       creatorUid: me.uid,
       creatorName: me.displayName,
-      isPublic: body.isPublic !== false,
+      isPublic,
       isBuiltIn: false,
       createdAt: Date.now(),
     };
     store.data.stickers[sticker.id] = sticker;
     recordActivity('sticker', me.uid, me.displayName, `Created custom sticker "${sticker.name}"`, sticker.id);
     store.saveImmediate();
-    broadcastAll({ event: 'sticker:created', sticker });
+    if (sticker.isPublic) {
+      broadcastAll({ event: 'sticker:created', sticker });
+    } else {
+      sendToUser(me.uid, { event: 'sticker:created', sticker });
+    }
     res.status(201).json({ sticker });
+  });
+
+  app.post('/api/stickers/:id/favourite', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const me = req.currentUser!;
+    const stickerId = req.params.id;
+    const current = Array.isArray(me.favouriteStickerIds) ? [...me.favouriteStickerIds] : [];
+    const idx = current.indexOf(stickerId);
+    let isFavourite = false;
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    } else {
+      current.unshift(stickerId);
+      isFavourite = true;
+    }
+    me.favouriteStickerIds = current.slice(0, 200);
+    me.updatedAt = Date.now();
+    store.saveImmediate();
+    res.json({ ok: true, isFavourite, favouriteStickerIds: me.favouriteStickerIds, user: store.sanitizeUser(me) });
   });
 
   app.delete('/api/stickers/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -3859,6 +4014,10 @@ async function startServer() {
       res.status(404).json({ error: 'Recipient not found.' });
       return;
     }
+    if (callee.uid === me.uid || body.convId === `dm_${me.uid}_${me.uid}`) {
+      res.status(400).json({ error: 'Calls are not available in Saved Messages.' });
+      return;
+    }
     const now = Date.now();
     const record: CallRecord = {
       id: typeof body.id === 'string' && body.id ? body.id : crypto.randomUUID(),
@@ -3879,6 +4038,15 @@ async function startServer() {
       updatedAt: now,
     };
     store.data.calls[record.id] = record;
+    if (!userSockets.has(callee.uid)) {
+      pushUserNotification(callee.uid, {
+        senderId: me.uid,
+        type: 'call_incoming',
+        title: `Incoming ${record.callType} call`,
+        body: `${me.displayName} is calling you`,
+        refId: record.id,
+      });
+    }
     recordActivity('call', me.uid, me.displayName, `Started ${record.callType} call to ${callee.displayName}`, record.id);
     store.save();
     res.status(201).json({ call: record });
@@ -3940,7 +4108,7 @@ async function startServer() {
 
     if (event === 'call:offer') {
       const targetUser = store.data.users[targetUid];
-      if (!targetUser || targetUser.accountStatus === 'banned' || targetUser.accountStatus === 'suspended') {
+      if (!targetUser || targetUser.uid === me.uid || targetUser.accountStatus === 'banned' || targetUser.accountStatus === 'suspended') {
         res.status(404).json({ error: 'Recipient is unavailable' });
         return;
       }
@@ -3962,7 +4130,7 @@ async function startServer() {
           calleeId: targetUid,
           offerPayload,
           candidates: [],
-          expiresAt: Date.now() + 28_000,
+          expiresAt: Date.now() + 65_000,
         });
       }
       res.json({ ok: true, delivered, queued: delivered === 0 });
@@ -4754,6 +4922,14 @@ async function startServer() {
     if (typeof body.department === 'string') target.department = body.department.trim().slice(0, 80);
     if (typeof body.jobTitle === 'string') target.jobTitle = body.jobTitle.trim().slice(0, 80);
     if (typeof body.photoURL === 'string') target.photoURL = body.photoURL.slice(0, 500);
+    if (typeof body.customCallVideoUrl === 'string') {
+      const vUrl = body.customCallVideoUrl.trim().slice(0, 600);
+      if (!vUrl || /^(https?:\/\/|\/uploads\/|\/api\/media\/|data:video\/)/i.test(vUrl)) {
+        target.customCallVideoUrl = vUrl;
+      }
+    }
+    if (typeof body.useCustomCallVideo === 'boolean') target.useCustomCallVideo = body.useCustomCallVideo;
+    if (typeof body.suspensionReason === 'string') target.suspensionReason = body.suspensionReason.trim().slice(0, 300);
     if (typeof body.verified === 'boolean') target.verified = body.verified;
     if (body.canMessageOfficial === null) {
       delete target.canMessageOfficial;
@@ -5542,7 +5718,39 @@ async function startServer() {
       footerText: typeof body.footerText === 'string' ? body.footerText.slice(0, 140) : current.footerText,
       customBannerText: typeof body.customBannerText === 'string' ? body.customBannerText.slice(0, 200) : current.customBannerText,
       maintenanceMode: typeof body.maintenanceMode === 'boolean' ? body.maintenanceMode : current.maintenanceMode,
+      maintenanceTitle:
+        typeof body.maintenanceTitle === 'string'
+          ? body.maintenanceTitle.trim().slice(0, 120)
+          : current.maintenanceTitle || 'Scheduled Maintenance',
       maintenanceMessage: typeof body.maintenanceMessage === 'string' ? body.maintenanceMessage.slice(0, 240) : current.maintenanceMessage,
+      adminSecretTapCount:
+        typeof body.adminSecretTapCount === 'number' && Number.isFinite(body.adminSecretTapCount)
+          ? Math.max(3, Math.min(50, Math.floor(body.adminSecretTapCount)))
+          : current.adminSecretTapCount ?? 15,
+      adminSecretTapTarget:
+        body.adminSecretTapTarget === 'logo' ||
+        body.adminSecretTapTarget === 'headline' ||
+        body.adminSecretTapTarget === 'maintenance_badge' ||
+        body.adminSecretTapTarget === 'footer'
+          ? body.adminSecretTapTarget
+          : body.adminSecretTapTarget === 'app_name'
+            ? 'app_name'
+            : current.adminSecretTapTarget || 'app_name',
+      reservedFeatures:
+        body.reservedFeatures && typeof body.reservedFeatures === 'object'
+          ? {
+              enabled: Boolean((body.reservedFeatures as { enabled?: unknown }).enabled),
+              notes:
+                typeof (body.reservedFeatures as { notes?: unknown }).notes === 'string'
+                  ? String((body.reservedFeatures as { notes?: unknown }).notes).slice(0, 240)
+                  : current.reservedFeatures?.notes || '',
+              flags:
+                (body.reservedFeatures as { flags?: unknown }).flags &&
+                typeof (body.reservedFeatures as { flags?: unknown }).flags === 'object'
+                  ? ((body.reservedFeatures as { flags?: Record<string, boolean> }).flags || {})
+                  : current.reservedFeatures?.flags || {},
+            }
+          : current.reservedFeatures ?? { enabled: false, notes: 'Reserved unreleased feature staging store', flags: {} },
       allowRegistrations: typeof body.allowRegistrations === 'boolean' ? body.allowRegistrations : current.allowRegistrations,
       allowGroupCreation: typeof body.allowGroupCreation === 'boolean' ? body.allowGroupCreation : current.allowGroupCreation,
       allowCalls: typeof body.allowCalls === 'boolean' ? body.allowCalls : current.allowCalls,
@@ -5574,6 +5782,32 @@ async function startServer() {
     store.saveImmediate();
     broadcastAll({ event: 'site:config-updated', siteConfig: updated });
     res.json({ siteConfig: updated });
+  });
+
+  app.get('/api/admin/reserved-features', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({
+      reservedFeatures: store.data.siteConfig.reservedFeatures || {
+        enabled: false,
+        notes: 'Reserved unreleased feature staging store',
+        flags: {},
+      },
+    });
+  });
+
+  app.put('/api/admin/reserved-features', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.currentUser!;
+    const body = req.body || {};
+    const prev = store.data.siteConfig.reservedFeatures || { enabled: false, notes: '', flags: {} };
+    const next = {
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : prev.enabled,
+      notes: typeof body.notes === 'string' ? body.notes.slice(0, 240) : prev.notes,
+      flags: body.flags && typeof body.flags === 'object' ? (body.flags as Record<string, boolean>) : prev.flags,
+    };
+    store.data.siteConfig.reservedFeatures = next;
+    store.data.siteConfig.updatedBy = actor.displayName;
+    store.data.siteConfig.updatedAt = Date.now();
+    store.saveImmediate();
+    res.json({ reservedFeatures: next });
   });
 
   app.post('/api/admin/broadcast', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
@@ -5899,7 +6133,7 @@ async function startServer() {
           if (!calleeId || !callId) return;
           callMetrics.totalSignaled++;
           const targetUser = store.data.users[calleeId];
-          if (!targetUser || targetUser.accountStatus === 'banned' || targetUser.accountStatus === 'suspended') {
+          if (!targetUser || calleeId === uid || targetUser.accountStatus === 'banned' || targetUser.accountStatus === 'suspended') {
             callMetrics.failedSignals++;
             ws.send(
               JSON.stringify({
@@ -5929,14 +6163,14 @@ async function startServer() {
               calleeId,
               offerPayload,
               candidates: [],
-              expiresAt: Date.now() + 28_000,
+              expiresAt: Date.now() + 65_000,
             });
             ws.send(
               JSON.stringify({
                 event: 'call:waking',
                 callId,
                 calleeId,
-                reason: 'Reaching recipient on mobile/low network...',
+                reason: 'Ringing recipient...',
               }),
             );
           } else {

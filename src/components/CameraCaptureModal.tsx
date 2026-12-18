@@ -1,19 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Camera,
   Check,
   Crop,
   Image as ImageIcon,
   Loader2,
-  Moon,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Send,
   Smile,
   Sparkles,
-  SwitchCamera,
   Trash2,
   Type,
   Undo2,
@@ -47,23 +49,36 @@ const EFFECTS = [
   { id: 'vivid', label: 'Vivid', css: 'contrast(1.14) saturate(1.28)' },
   { id: 'warm', label: 'Warm', css: 'sepia(0.22) saturate(1.18) brightness(1.04)' },
   { id: 'cool', label: 'Cool', css: 'hue-rotate(-10deg) saturate(1.1) brightness(1.03)' },
+  { id: 'lowlight', label: 'Night', css: 'brightness(1.36) contrast(1.08)' },
   { id: 'bw', label: 'Mono', css: 'grayscale(1) contrast(1.15)' },
 ] as const;
 
 type EditorTool = 'none' | 'crop' | 'draw' | 'text' | 'sticker';
-type CropPreset = 'orig' | '1:1' | '4:3' | '16:9' | '3:4';
+type CropPreset = 'free' | 'orig' | '1:1' | '4:3' | '16:9' | '3:4';
+type TextFontStyle = 'classic' | 'modern' | 'neon' | 'typewriter' | 'strong';
+type TextBgStyle = 'solid' | 'translucent' | 'outline' | 'none';
+type CropDragMode = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e';
+
+interface CropBox {
+  x: number; // 0..1
+  y: number; // 0..1
+  w: number; // 0..1
+  h: number; // 0..1
+}
 
 interface DrawStroke {
   color: string;
   width: number;
-  points: Array<{ x: number; y: number }>; // normalized 0..1 relative to canvas stage
+  points: Array<{ x: number; y: number }>;
 }
 
 interface OverlayTextItem {
   id: string;
   text: string;
   color: string;
-  bgStyle: 'pill' | 'outline';
+  bgStyle: TextBgStyle;
+  fontStyle: TextFontStyle;
+  align: 'left' | 'center' | 'right';
   x: number; // 0..1
   y: number; // 0..1
 }
@@ -80,6 +95,7 @@ interface StoredRecentItem {
   id: string;
   name: string;
   mediaType: 'image' | 'video';
+  durationSec?: number;
   blob: Blob;
   createdAt: number;
 }
@@ -88,14 +104,61 @@ interface DisplayRecentItem extends StoredRecentItem {
   previewUrl: string;
 }
 
-const DRAW_COLORS = ['#FFFFFF', '#0F172A', '#EF4444', '#38BDF8', '#22C55E', '#FACC15', '#F97316', '#A855F7'];
+const DRAW_COLORS = [
+  '#FFFFFF',
+  '#0F172A',
+  '#EF4444',
+  '#F97316',
+  '#FACC15',
+  '#22C55E',
+  '#38BDF8',
+  '#3B82F6',
+  '#A855F7',
+  '#EC4899',
+];
+
 const EDITOR_STICKERS = ['❤️', '🔥', '😂', '👍', '😍', '🎉', '✨', '💯', '🙌', '🥳', '😎', '💙'];
+
 const CROP_PRESETS: Array<{ id: CropPreset; label: string; ratio: number | null }> = [
+  { id: 'free', label: 'Free', ratio: null },
   { id: 'orig', label: 'Original', ratio: null },
   { id: '1:1', label: '1:1', ratio: 1 },
   { id: '4:3', label: '4:3', ratio: 4 / 3 },
   { id: '16:9', label: '16:9', ratio: 16 / 9 },
   { id: '3:4', label: '3:4', ratio: 3 / 4 },
+];
+
+const TEXT_FONTS: Array<{ id: TextFontStyle; label: string; cssFont: string; canvasFontPrefix: string }> = [
+  {
+    id: 'classic',
+    label: 'Classic',
+    cssFont: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
+    canvasFontPrefix: '700',
+  },
+  {
+    id: 'modern',
+    label: 'Modern',
+    cssFont: '"Plus Jakarta Sans", "Inter", system-ui, sans-serif',
+    canvasFontPrefix: '600',
+  },
+  {
+    id: 'neon',
+    label: 'Neon',
+    cssFont: '"Trebuchet MS", system-ui, sans-serif',
+    canvasFontPrefix: '700',
+  },
+  {
+    id: 'typewriter',
+    label: 'Typewriter',
+    cssFont: 'ui-monospace, SFMono-Regular, Menlo, Monaco, monospace',
+    canvasFontPrefix: '700',
+  },
+  {
+    id: 'strong',
+    label: 'Strong',
+    cssFont: 'Impact, "Arial Black", system-ui, sans-serif',
+    canvasFontPrefix: '900',
+  },
 ];
 
 const RECENTS_DB_NAME = 'meetyou_camera_recents';
@@ -129,7 +192,7 @@ async function loadCameraRecents(): Promise<StoredRecentItem[]> {
       getAll.onsuccess = () => {
         const items = (Array.isArray(getAll.result) ? getAll.result : []) as StoredRecentItem[];
         items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        resolve(items.slice(0, 16));
+        resolve(items.slice(0, 18));
       };
       getAll.onerror = () => resolve([]);
     });
@@ -138,15 +201,50 @@ async function loadCameraRecents(): Promise<StoredRecentItem[]> {
   }
 }
 
-async function saveCameraRecent(file: File, mediaType: 'image' | 'video'): Promise<void> {
+async function probeVideoDurationSec(blob: Blob): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    try {
+      const url = URL.createObjectURL(blob);
+      const v = document.createElement('video');
+      v.preload = 'metadata';
+      v.muted = true;
+      const timer = window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+        resolve(undefined);
+      }, 1500);
+      v.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        const dur = Number.isFinite(v.duration) && v.duration > 0 ? Math.round(v.duration) : undefined;
+        URL.revokeObjectURL(url);
+        resolve(dur);
+      };
+      v.onerror = () => {
+        window.clearTimeout(timer);
+        URL.revokeObjectURL(url);
+        resolve(undefined);
+      };
+      v.src = url;
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+async function saveCameraRecent(
+  file: File,
+  mediaType: 'image' | 'video',
+  knownDurationSec?: number,
+): Promise<void> {
   try {
-    // Only cache reasonable sizes (< 12MB) so mobile storage stays fast
-    if (file.size > 12 * 1024 * 1024) return;
+    if (file.size > 16 * 1024 * 1024) return;
+    const durationSec =
+      mediaType === 'video' ? knownDurationSec ?? (await probeVideoDurationSec(file)) : undefined;
     const db = await openRecentsDb();
     const item: StoredRecentItem = {
       id: `rec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       name: file.name,
       mediaType,
+      durationSec,
       blob: file,
       createdAt: Date.now(),
     };
@@ -158,7 +256,7 @@ async function saveCameraRecent(file: File, mediaType: 'image' | 'video'): Promi
       getAll.onsuccess = () => {
         const all = (Array.isArray(getAll.result) ? getAll.result : []) as StoredRecentItem[];
         all.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        for (const extra of all.slice(16)) {
+        for (const extra of all.slice(18)) {
           store.delete(extra.id);
         }
       };
@@ -168,6 +266,13 @@ async function saveCameraRecent(file: File, mediaType: 'image' | 'video'): Promi
   } catch {
     // ignore storage errors
   }
+}
+
+function formatShortVideoDuration(sec?: number): string {
+  const safe = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
@@ -180,7 +285,6 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
 }) => {
   const [mode, setMode] = useState<CameraCaptureMode>(initialMode);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-  const [lowLightBoost, setLowLightBoost] = useState(false);
   const [flashOn, setFlashOn] = useState(false);
   const [torchSupported, setTorchSupported] = useState(false);
   const [effectIndex, setEffectIndex] = useState(0);
@@ -189,10 +293,8 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
 
-  // Recent device photos strip (stored locally + user-picked multi photos)
   const [recentItems, setRecentItems] = useState<DisplayRecentItem[]>([]);
 
-  // Preview state after capture or gallery pick
   const [draft, setDraft] = useState<{
     file: File;
     previewUrl: string;
@@ -203,17 +305,26 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   const [viewOnce, setViewOnce] = useState(false);
   const [exportingEdit, setExportingEdit] = useState(false);
 
-  // Rich Photo Editor state
+  // Interactive Photo Editor state
   const [activeTool, setActiveTool] = useState<EditorTool>('none');
-  const [cropPreset, setCropPreset] = useState<CropPreset>('orig');
+  const [cropPreset, setCropPreset] = useState<CropPreset>('free');
+  const [cropBox, setCropBox] = useState<CropBox>({ x: 0, y: 0, w: 1, h: 1 });
   const [rotationDeg, setRotationDeg] = useState(0);
+  const [rotatedPreviewUrl, setRotatedPreviewUrl] = useState<string | null>(null);
+  const [croppedPreviewUrl, setCroppedPreviewUrl] = useState<string | null>(null);
   const [strokes, setStrokes] = useState<DrawStroke[]>([]);
   const [drawColor, setDrawColor] = useState('#38BDF8');
   const [drawWidth, setDrawWidth] = useState(5);
+
+  // WhatsApp Text Overlay Tool State
   const [textItems, setTextItems] = useState<OverlayTextItem[]>([]);
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [newTextValue, setNewTextValue] = useState('');
   const [newTextColor, setNewTextColor] = useState('#FFFFFF');
-  const [newTextBgStyle, setNewTextBgStyle] = useState<'pill' | 'outline'>('pill');
+  const [newTextBgStyle, setNewTextBgStyle] = useState<TextBgStyle>('solid');
+  const [newTextFontStyle, setNewTextFontStyle] = useState<TextFontStyle>('classic');
+  const [newTextAlign, setNewTextAlign] = useState<'left' | 'center' | 'right'>('center');
+
   const [stickerItems, setStickerItems] = useState<OverlayStickerItem[]>([]);
   const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number }>({ w: 800, h: 800 });
 
@@ -227,17 +338,34 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   const multiRecentsInputRef = useRef<HTMLInputElement | null>(null);
   const nativeFallbackRef = useRef<HTMLInputElement | null>(null);
   const editorStageRef = useRef<HTMLDivElement | null>(null);
+  const cropStageRef = useRef<HTMLDivElement | null>(null);
   const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeStrokeRef = useRef<DrawStroke | null>(null);
-  const draggingOverlayRef = useRef<{ kind: 'text' | 'sticker'; id: string } | null>(null);
+  const draggingOverlayRef = useRef<{ kind: 'text' | 'sticker'; id: string; moved: boolean } | null>(null);
+  const cropDragRef = useRef<{
+    mode: CropDragMode;
+    startX: number;
+    startY: number;
+    startBox: CropBox;
+  } | null>(null);
+  const loadedDraftImgRef = useRef<HTMLImageElement | null>(null);
 
   const resetEditorState = () => {
     setActiveTool('none');
-    setCropPreset('orig');
+    setCropPreset('free');
+    setCropBox({ x: 0, y: 0, w: 1, h: 1 });
     setRotationDeg(0);
+    setRotatedPreviewUrl(null);
+    setCroppedPreviewUrl(null);
+    loadedDraftImgRef.current = null;
     setStrokes([]);
     setTextItems([]);
+    setEditingTextId(null);
     setNewTextValue('');
+    setNewTextColor('#FFFFFF');
+    setNewTextBgStyle('solid');
+    setNewTextFontStyle('classic');
+    setNewTextAlign('center');
     setStickerItems([]);
   };
 
@@ -341,7 +469,10 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
         try {
           stream = await navigator.mediaDevices.getUserMedia(constraints);
         } catch {
-          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facingMode } }, audio: false });
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: facingMode } },
+            audio: false,
+          });
         }
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
@@ -378,6 +509,88 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     };
   }, [open, draft, facingMode, mode]);
 
+  // Load draft image once and keep rotated/cropped preview URLs perfectly synced
+  const rebuildCropPreviews = (img: HTMLImageElement, deg: number, box: CropBox) => {
+    const natW = img.naturalWidth || img.width || 800;
+    const natH = img.naturalHeight || img.height || 800;
+    const rotRad = ((deg % 360) * Math.PI) / 180;
+    const swap = deg % 180 !== 0;
+    const rotW = swap ? natH : natW;
+    const rotH = swap ? natW : natH;
+
+    const previewScale = Math.min(1, 1080 / Math.max(rotW, rotH));
+    const rW = Math.max(1, Math.round(rotW * previewScale));
+    const rH = Math.max(1, Math.round(rotH * previewScale));
+
+    const rotCanvas = document.createElement('canvas');
+    rotCanvas.width = rW;
+    rotCanvas.height = rH;
+    const rCtx = rotCanvas.getContext('2d');
+    if (!rCtx) return;
+    rCtx.translate(rW / 2, rH / 2);
+    rCtx.rotate(rotRad);
+    rCtx.drawImage(img, -(natW * previewScale) / 2, -(natH * previewScale) / 2, natW * previewScale, natH * previewScale);
+    setRotatedPreviewUrl(rotCanvas.toDataURL('image/jpeg', 0.9));
+
+    const cX = Math.round(box.x * rW);
+    const cY = Math.round(box.y * rH);
+    const cW = Math.max(4, Math.round(box.w * rW));
+    const cH = Math.max(4, Math.round(box.h * rH));
+    if (box.x <= 0.002 && box.y <= 0.002 && box.w >= 0.996 && box.h >= 0.996 && deg % 360 === 0) {
+      setCroppedPreviewUrl(null);
+      return;
+    }
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = cW;
+    cropCanvas.height = cH;
+    const cCtx = cropCanvas.getContext('2d');
+    if (cCtx) {
+      cCtx.drawImage(rotCanvas, cX, cY, cW, cH, 0, 0, cW, cH);
+      setCroppedPreviewUrl(cropCanvas.toDataURL('image/jpeg', 0.92));
+    }
+  };
+
+  useEffect(() => {
+    if (!draft || draft.mediaType !== 'image') {
+      loadedDraftImgRef.current = null;
+      setRotatedPreviewUrl(null);
+      setCroppedPreviewUrl(null);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      loadedDraftImgRef.current = img;
+      setImgNaturalSize({ w: img.naturalWidth || img.width, h: img.naturalHeight || img.height });
+      rebuildCropPreviews(img, rotationDeg, cropBox);
+    };
+    img.src = draft.previewUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [draft?.previewUrl, draft?.mediaType]);
+
+  useEffect(() => {
+    if (loadedDraftImgRef.current && draft?.mediaType === 'image') {
+      rebuildCropPreviews(loadedDraftImgRef.current, rotationDeg, cropBox);
+    }
+  }, [rotationDeg, cropBox.x, cropBox.y, cropBox.w, cropBox.h]);
+
+  const rotatedDims = useMemo(() => {
+    const swap = rotationDeg % 180 !== 0;
+    return {
+      w: swap ? imgNaturalSize.h : imgNaturalSize.w,
+      h: swap ? imgNaturalSize.w : imgNaturalSize.h,
+    };
+  }, [rotationDeg, imgNaturalSize]);
+
+  const croppedStageRatio = useMemo(() => {
+    const pw = Math.max(1, cropBox.w * rotatedDims.w);
+    const ph = Math.max(1, cropBox.h * rotatedDims.h);
+    return pw / ph;
+  }, [cropBox, rotatedDims]);
+
   // Repaint draw canvas whenever strokes change or stage resizes
   useEffect(() => {
     const canvas = drawCanvasRef.current;
@@ -406,26 +619,12 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
       }
       ctx.stroke();
     }
-  }, [strokes, cropPreset, rotationDeg, imgNaturalSize, draft?.previewUrl]);
-
-  const activeCropRatio = useMemo(() => {
-    const found = CROP_PRESETS.find((p) => p.id === cropPreset);
-    if (found?.ratio) return found.ratio;
-    const rotated = rotationDeg % 180 !== 0;
-    const w = rotated ? imgNaturalSize.h : imgNaturalSize.w;
-    const h = rotated ? imgNaturalSize.w : imgNaturalSize.h;
-    return w > 0 && h > 0 ? w / h : 1;
-  }, [cropPreset, rotationDeg, imgNaturalSize]);
+  }, [strokes, croppedStageRatio, rotationDeg, imgNaturalSize, draft?.previewUrl, activeTool]);
 
   if (!open) return null;
 
   const activeEffect = EFFECTS[effectIndex] || EFFECTS[0];
-  const combinedFilter = [
-    activeEffect.css,
-    lowLightBoost ? 'brightness(1.38) contrast(1.08)' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const combinedFilter = activeEffect.css;
 
   const toggleFlash = async () => {
     const track = streamRef.current?.getVideoTracks()?.[0];
@@ -506,7 +705,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           type: finalMime,
         });
         const previewUrl = URL.createObjectURL(blob);
-        void saveCameraRecent(file, 'video');
+        void saveCameraRecent(file, 'video', dur);
         resetEditorState();
         setDraft({ file, previewUrl, mediaType: 'video', durationSec: dur });
       };
@@ -573,7 +772,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           ],
         });
         const files = await Promise.all(handles.map((h) => h.getFile()));
-        for (const f of files.slice(0, 12)) {
+        for (const f of files.slice(0, 14)) {
           const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(f.name);
           await saveCameraRecent(f, isVideo ? 'video' : 'image');
         }
@@ -596,7 +795,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     const files = Array.from(e.target.files || []);
     e.target.value = '';
     if (files.length === 0) return;
-    for (const f of files.slice(0, 12)) {
+    for (const f of files.slice(0, 14)) {
       const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(f.name);
       await saveCameraRecent(f, isVideo ? 'video' : 'image');
     }
@@ -615,7 +814,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     });
     const previewUrl = URL.createObjectURL(item.blob);
     resetEditorState();
-    setDraft({ file, previewUrl, mediaType: item.mediaType });
+    setDraft({ file, previewUrl, mediaType: item.mediaType, durationSec: item.durationSec });
   };
 
   const handleRetake = () => {
@@ -629,12 +828,119 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     void refreshRecentsList();
   };
 
+  const isCropped = cropBox.x > 0.002 || cropBox.y > 0.002 || cropBox.w < 0.996 || cropBox.h < 0.996;
   const hasPhotoEdits =
-    cropPreset !== 'orig' ||
+    isCropped ||
     rotationDeg % 360 !== 0 ||
     strokes.length > 0 ||
     textItems.length > 0 ||
     stickerItems.length > 0;
+
+  const applyPresetToCropBox = (preset: CropPreset) => {
+    setCropPreset(preset);
+    if (preset === 'free' || preset === 'orig') {
+      setCropBox({ x: 0, y: 0, w: 1, h: 1 });
+      return;
+    }
+    const found = CROP_PRESETS.find((p) => p.id === preset);
+    if (!found?.ratio) return;
+    const natRatio = rotatedDims.w / Math.max(1, rotatedDims.h);
+    const target = found.ratio;
+    let w = 1;
+    let h = 1;
+    if (natRatio > target) {
+      h = 0.88;
+      w = Math.min(1, (h * target) / natRatio);
+    } else {
+      w = 0.88;
+      h = Math.min(1, (w * natRatio) / target);
+    }
+    setCropBox({
+      x: (1 - w) / 2,
+      y: (1 - h) / 2,
+      w,
+      h,
+    });
+  };
+
+  const startCropDrag = (dragMode: CropDragMode, e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    cropDragRef.current = {
+      mode: dragMode,
+      startX: e.clientX,
+      startY: e.clientY,
+      startBox: { ...cropBox },
+    };
+  };
+
+  const handleCropPointerMove = (e: React.PointerEvent) => {
+    const drag = cropDragRef.current;
+    const stage = cropStageRef.current;
+    if (!drag || !stage) return;
+    const rect = stage.getBoundingClientRect();
+    const dx = (e.clientX - drag.startX) / Math.max(1, rect.width);
+    const dy = (e.clientY - drag.startY) / Math.max(1, rect.height);
+    const minSize = 0.14;
+    const b = drag.startBox;
+
+    if (drag.mode === 'move') {
+      const nextX = Math.max(0, Math.min(1 - b.w, b.x + dx));
+      const nextY = Math.max(0, Math.min(1 - b.h, b.y + dy));
+      setCropBox({ ...b, x: nextX, y: nextY });
+      return;
+    }
+
+    let left = b.x;
+    let top = b.y;
+    let right = b.x + b.w;
+    let bottom = b.y + b.h;
+
+    if (drag.mode.includes('w')) left = Math.max(0, Math.min(right - minSize, b.x + dx));
+    if (drag.mode.includes('e')) right = Math.min(1, Math.max(left + minSize, b.x + b.w + dx));
+    if (drag.mode.includes('n')) top = Math.max(0, Math.min(bottom - minSize, b.y + dy));
+    if (drag.mode.includes('s')) bottom = Math.min(1, Math.max(top + minSize, b.y + b.h + dy));
+
+    let nextW = right - left;
+    let nextH = bottom - top;
+
+    const activePreset = CROP_PRESETS.find((p) => p.id === cropPreset);
+    const lockRatio =
+      cropPreset === 'orig'
+        ? rotatedDims.w / Math.max(1, rotatedDims.h)
+        : activePreset?.ratio || null;
+
+    if (lockRatio) {
+      const natRatio = rotatedDims.w / Math.max(1, rotatedDims.h);
+      const normRatio = lockRatio / natRatio; // (w / h) in normalized 0..1 units
+      if (drag.mode === 'n' || drag.mode === 's') {
+        nextW = Math.max(minSize, nextH * normRatio);
+        if (left + nextW > 1) {
+          nextW = 1 - left;
+          nextH = nextW / normRatio;
+        }
+      } else {
+        nextH = Math.max(minSize, nextW / normRatio);
+        if (top + nextH > 1) {
+          nextH = 1 - top;
+          nextW = nextH * normRatio;
+        }
+      }
+      if (drag.mode.includes('w')) left = Math.max(0, right - nextW);
+      if (drag.mode.includes('n')) top = Math.max(0, bottom - nextH);
+    }
+
+    setCropBox({
+      x: Math.max(0, Math.min(1 - minSize, left)),
+      y: Math.max(0, Math.min(1 - minSize, top)),
+      w: Math.max(minSize, Math.min(1 - left, nextW)),
+      h: Math.max(minSize, Math.min(1 - top, nextH)),
+    });
+  };
+
+  const handleCropPointerUp = () => {
+    cropDragRef.current = null;
+  };
 
   const renderEditedPhotoFile = async (): Promise<File> => {
     if (!draft) throw new Error('No draft');
@@ -662,25 +968,12 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     rCtx.rotate(rotRad);
     rCtx.drawImage(img, -(img.naturalWidth || img.width) / 2, -(img.naturalHeight || img.height) / 2);
 
-    // Step 2: Center-crop according to cropPreset
-    const foundPreset = CROP_PRESETS.find((p) => p.id === cropPreset);
-    let srcX = 0;
-    let srcY = 0;
-    let srcW = rotW;
-    let srcH = rotH;
-    if (foundPreset?.ratio) {
-      const targetRatio = foundPreset.ratio;
-      const currentRatio = rotW / rotH;
-      if (currentRatio > targetRatio) {
-        srcW = Math.round(rotH * targetRatio);
-        srcX = Math.round((rotW - srcW) / 2);
-      } else {
-        srcH = Math.round(rotW / targetRatio);
-        srcY = Math.round((rotH - srcH) / 2);
-      }
-    }
+    // Step 2: Interactive normalized crop box
+    const srcX = Math.max(0, Math.round(cropBox.x * rotW));
+    const srcY = Math.max(0, Math.round(cropBox.y * rotH));
+    const srcW = Math.max(1, Math.min(rotW - srcX, Math.round(cropBox.w * rotW)));
+    const srcH = Math.max(1, Math.min(rotH - srcY, Math.round(cropBox.h * rotH)));
 
-    // Scale output reasonably (max 1600px)
     const maxDim = 1600;
     const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
     const outW = Math.max(1, Math.round(srcW * scale));
@@ -712,32 +1005,59 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
       ctx.stroke();
     }
 
-    // Step 4: Draw text overlays
+    // Step 4: Draw WhatsApp-styled multiline text overlays
     for (const item of textItems) {
-      const fontSize = Math.round(22 * widthScale);
-      ctx.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
-      ctx.textAlign = 'center';
+      const fontMeta = TEXT_FONTS.find((f) => f.id === item.fontStyle) || TEXT_FONTS[0];
+      const fontSize = Math.round(24 * widthScale);
+      const lineHeight = Math.round(fontSize * 1.25);
+      ctx.save();
+      ctx.font = `${fontMeta.canvasFontPrefix} ${fontSize}px ${fontMeta.cssFont}`;
+      ctx.textAlign = item.align;
       ctx.textBaseline = 'middle';
+
+      const lines = item.text.split('\n');
+      const maxWidth = Math.max(...lines.map((ln) => ctx.measureText(ln).width), fontSize);
+      const padX = Math.round(14 * widthScale);
+      const padY = Math.round(8 * widthScale);
+      const totalH = lines.length * lineHeight + padY * 2;
+      const boxW = maxWidth + padX * 2;
       const tx = item.x * outW;
       const ty = item.y * outH;
-      const metrics = ctx.measureText(item.text);
-      const padX = Math.round(12 * widthScale);
-      const padY = Math.round(8 * widthScale);
-      const boxW = metrics.width + padX * 2;
-      const boxH = fontSize + padY * 2;
-      if (item.bgStyle === 'pill') {
-        ctx.fillStyle = item.color === '#0F172A' ? 'rgba(255,255,255,0.9)' : 'rgba(15,23,42,0.78)';
+      const startY = ty - ((lines.length - 1) * lineHeight) / 2;
+
+      if (item.bgStyle === 'solid' || item.bgStyle === 'translucent') {
+        const isLightInk = item.color.toUpperCase() === '#FFFFFF' || item.color.toUpperCase() === '#FACC15';
+        const alpha = item.bgStyle === 'solid' ? 0.94 : 0.62;
+        ctx.fillStyle = isLightInk ? `rgba(15,23,42,${alpha})` : `rgba(255,255,255,${alpha})`;
+        const boxLeft =
+          item.align === 'left'
+            ? tx - padX
+            : item.align === 'right'
+              ? tx - boxW + padX
+              : tx - boxW / 2;
         ctx.beginPath();
-        const r = Math.min(boxH / 2, 14 * widthScale);
-        ctx.roundRect(tx - boxW / 2, ty - boxH / 2, boxW, boxH, r);
+        ctx.roundRect(boxLeft, ty - totalH / 2, boxW, totalH, 12 * widthScale);
         ctx.fill();
-      } else {
-        ctx.lineWidth = Math.max(2, 4 * widthScale);
-        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
-        ctx.strokeText(item.text, tx, ty);
       }
-      ctx.fillStyle = item.color;
-      ctx.fillText(item.text, tx, ty);
+
+      for (let idx = 0; idx < lines.length; idx++) {
+        const ly = startY + idx * lineHeight;
+        if (item.fontStyle === 'neon') {
+          ctx.shadowColor = item.color;
+          ctx.shadowBlur = Math.round(14 * widthScale);
+        } else if (item.bgStyle === 'none') {
+          ctx.shadowColor = 'rgba(0,0,0,0.85)';
+          ctx.shadowBlur = Math.round(6 * widthScale);
+        }
+        if (item.bgStyle === 'outline') {
+          ctx.lineWidth = Math.max(2.5, 4.5 * widthScale);
+          ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+          ctx.strokeText(lines[idx], tx, ly);
+        }
+        ctx.fillStyle = item.color;
+        ctx.fillText(lines[idx], tx, ly);
+      }
+      ctx.restore();
     }
 
     // Step 5: Draw sticker overlays
@@ -761,7 +1081,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     setExportingEdit(true);
     try {
       const finalFile = await renderEditedPhotoFile();
-      void saveCameraRecent(finalFile, draft.mediaType);
+      void saveCameraRecent(finalFile, draft.mediaType, draft.durationSec);
       onSendMedia({
         file: finalFile,
         mediaType: draft.mediaType,
@@ -811,6 +1131,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     if (draggingOverlayRef.current) {
       const pt = getStageCoords(e.clientX, e.clientY);
       const drag = draggingOverlayRef.current;
+      drag.moved = true;
       if (drag.kind === 'text') {
         setTextItems((prev) => prev.map((t) => (t.id === drag.id ? { ...t, x: pt.x, y: pt.y } : t)));
       } else {
@@ -824,26 +1145,76 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     draggingOverlayRef.current = null;
   };
 
-  const handleAddTextOverlay = () => {
-    const clean = newTextValue.trim();
-    if (!clean) return;
-    setTextItems((prev) => [
-      ...prev,
-      {
-        id: `txt_${Date.now()}`,
-        text: clean,
-        color: newTextColor,
-        bgStyle: newTextBgStyle,
-        x: 0.5,
-        y: 0.5,
-      },
-    ]);
+  const openTextEditorForNew = () => {
+    setEditingTextId(null);
+    setNewTextValue('');
+    setActiveTool('text');
+  };
+
+  const openTextEditorForItem = (item: OverlayTextItem) => {
+    setEditingTextId(item.id);
+    setNewTextValue(item.text);
+    setNewTextColor(item.color);
+    setNewTextBgStyle(item.bgStyle);
+    setNewTextFontStyle(item.fontStyle);
+    setNewTextAlign(item.align);
+    setActiveTool('text');
+  };
+
+  const commitTextOverlay = () => {
+    const clean = newTextValue.replace(/\n{3,}/g, '\n\n').trim();
+    if (!clean) {
+      if (editingTextId) {
+        setTextItems((prev) => prev.filter((t) => t.id !== editingTextId));
+      }
+      setEditingTextId(null);
+      setNewTextValue('');
+      setActiveTool('none');
+      return;
+    }
+    if (editingTextId) {
+      setTextItems((prev) =>
+        prev.map((t) =>
+          t.id === editingTextId
+            ? {
+                ...t,
+                text: clean,
+                color: newTextColor,
+                bgStyle: newTextBgStyle,
+                fontStyle: newTextFontStyle,
+                align: newTextAlign,
+              }
+            : t,
+        ),
+      );
+    } else {
+      setTextItems((prev) => [
+        ...prev,
+        {
+          id: `txt_${Date.now()}`,
+          text: clean,
+          color: newTextColor,
+          bgStyle: newTextBgStyle,
+          fontStyle: newTextFontStyle,
+          align: newTextAlign,
+          x: 0.5,
+          y: 0.48,
+        },
+      ]);
+    }
+    setEditingTextId(null);
     setNewTextValue('');
     setActiveTool('none');
   };
 
   // --- Preview & Photo Editor Step ---
   if (draft) {
+    const activeFontMeta = TEXT_FONTS.find((f) => f.id === newTextFontStyle) || TEXT_FONTS[0];
+    const displayImageUrl =
+      activeTool === 'crop'
+        ? rotatedPreviewUrl || draft.previewUrl
+        : croppedPreviewUrl || draft.previewUrl;
+
     return (
       <div className="fixed inset-0 z-50 bg-black text-white flex flex-col justify-between select-none">
         {/* Top bar */}
@@ -851,7 +1222,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           <button
             type="button"
             onClick={initialDraft ? onClose : handleRetake}
-            className="min-w-[44px] min-h-[44px] px-3 rounded-full bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-xs font-semibold transition-colors"
+            className="min-w-[44px] min-h-[44px] px-3 rounded-full bg-black/55 hover:bg-black/75 border border-white/10 flex items-center gap-1.5 text-xs font-semibold transition-colors"
             style={{ touchAction: 'manipulation' }}
           >
             {initialDraft ? <X className="w-5 h-5" /> : <RotateCcw className="w-4 h-4" />}
@@ -859,49 +1230,52 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           </button>
 
           {draft.mediaType === 'image' ? (
-            <div className="flex items-center gap-1.5 bg-white/10 backdrop-blur-md rounded-full p-1">
+            <div className="flex items-center gap-1.5 bg-black/55 backdrop-blur-md border border-white/10 rounded-full p-1">
               <button
                 type="button"
                 onClick={() => setActiveTool((t) => (t === 'crop' ? 'none' : 'crop'))}
                 title="Crop & Rotate"
-                className={`min-h-[36px] px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition-colors ${
+                className={`min-h-[38px] px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition-colors ${
                   activeTool === 'crop' ? 'bg-[#0284C7] text-white' : 'text-white/90 hover:bg-white/15'
                 }`}
               >
-                <Crop className="w-3.5 h-3.5" />
+                <Crop className="w-4 h-4" />
                 <span className="hidden sm:inline">Crop</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTool((t) => (t === 'draw' ? 'none' : 'draw'))}
                 title="Draw"
-                className={`min-h-[36px] px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition-colors ${
+                className={`min-h-[38px] px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition-colors ${
                   activeTool === 'draw' ? 'bg-[#0284C7] text-white' : 'text-white/90 hover:bg-white/15'
                 }`}
               >
-                <Pencil className="w-3.5 h-3.5" />
+                <Pencil className="w-4 h-4" />
                 <span className="hidden sm:inline">Draw</span>
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTool((t) => (t === 'text' ? 'none' : 'text'))}
+                onClick={() => {
+                  if (activeTool === 'text') setActiveTool('none');
+                  else openTextEditorForNew();
+                }}
                 title="Add Text"
-                className={`min-h-[36px] px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition-colors ${
+                className={`min-h-[38px] px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition-colors ${
                   activeTool === 'text' ? 'bg-[#0284C7] text-white' : 'text-white/90 hover:bg-white/15'
                 }`}
               >
-                <Type className="w-3.5 h-3.5" />
+                <Type className="w-4 h-4" />
                 <span className="hidden sm:inline">Text</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTool((t) => (t === 'sticker' ? 'none' : 'sticker'))}
                 title="Add Sticker"
-                className={`min-h-[36px] px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition-colors ${
+                className={`min-h-[38px] px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition-colors ${
                   activeTool === 'sticker' ? 'bg-[#0284C7] text-white' : 'text-white/90 hover:bg-white/15'
                 }`}
               >
-                <Smile className="w-3.5 h-3.5" />
+                <Smile className="w-4 h-4" />
                 <span className="hidden sm:inline">Sticker</span>
               </button>
             </div>
@@ -914,7 +1288,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
+            className="w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 border border-white/10 flex items-center justify-center transition-colors"
             aria-label="Close preview"
             style={{ touchAction: 'manipulation' }}
           >
@@ -922,8 +1296,8 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           </button>
         </div>
 
-        {/* Interactive Tool Controls Sub-bar */}
-        {draft.mediaType === 'image' && activeTool !== 'none' && (
+        {/* Sub-bars for Crop / Draw / Sticker */}
+        {draft.mediaType === 'image' && activeTool !== 'none' && activeTool !== 'text' && (
           <div className="px-3 sm:px-6 pb-2 z-20 flex justify-center">
             {activeTool === 'crop' && (
               <div className="flex flex-wrap items-center justify-center gap-1.5 bg-[#111B21]/95 border border-white/15 rounded-2xl px-3 py-2">
@@ -931,8 +1305,8 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setCropPreset(p.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                    onClick={() => applyPresetToCropBox(p.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold ${
                       cropPreset === p.id ? 'bg-[#0284C7] text-white' : 'bg-white/10 text-slate-200'
                     }`}
                   >
@@ -942,10 +1316,29 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setRotationDeg((r) => (r + 90) % 360)}
-                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold flex items-center gap-1"
+                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold flex items-center gap-1"
                 >
                   <RotateCw className="w-3.5 h-3.5" />
-                  <span>Rotate 90°</span>
+                  <span>Rotate</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCropPreset('free');
+                    setCropBox({ x: 0, y: 0, w: 1, h: 1 });
+                    setRotationDeg(0);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-slate-300"
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTool('none')}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Done</span>
                 </button>
               </div>
             )}
@@ -953,7 +1346,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
             {activeTool === 'draw' && (
               <div className="flex flex-wrap items-center justify-center gap-2 bg-[#111B21]/95 border border-white/15 rounded-2xl px-3 py-2">
                 <div className="flex items-center gap-1.5">
-                  {DRAW_COLORS.map((col) => (
+                  {DRAW_COLORS.slice(0, 8).map((col) => (
                     <button
                       key={col}
                       type="button"
@@ -1003,55 +1396,6 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
               </div>
             )}
 
-            {activeTool === 'text' && (
-              <div className="w-full max-w-md bg-[#111B21]/95 border border-white/15 rounded-2xl p-2.5 space-y-2">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={newTextValue}
-                    onChange={(e) => setNewTextValue(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddTextOverlay();
-                      }
-                    }}
-                    placeholder="Type text to place on photo..."
-                    className="flex-1 px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddTextOverlay}
-                    className="px-3 py-1.5 rounded-xl bg-[#0284C7] text-white text-xs font-bold"
-                  >
-                    Place
-                  </button>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    {DRAW_COLORS.slice(0, 6).map((col) => (
-                      <button
-                        key={col}
-                        type="button"
-                        onClick={() => setNewTextColor(col)}
-                        className={`w-5 h-5 rounded-full border-2 ${
-                          newTextColor === col ? 'border-white scale-110' : 'border-white/30'
-                        }`}
-                        style={{ backgroundColor: col }}
-                      />
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setNewTextBgStyle((s) => (s === 'pill' ? 'outline' : 'pill'))}
-                    className="px-2.5 py-1 rounded-lg bg-white/10 text-[10.5px] font-semibold"
-                  >
-                    Style: {newTextBgStyle === 'pill' ? 'Backdrop' : 'Outline'}
-                  </button>
-                </div>
-              </div>
-            )}
-
             {activeTool === 'sticker' && (
               <div className="flex flex-wrap items-center justify-center gap-1.5 bg-[#111B21]/95 border border-white/15 rounded-2xl px-3 py-2 max-w-md">
                 {EDITOR_STICKERS.map((emoji) => (
@@ -1081,35 +1425,155 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           </div>
         )}
 
-        {/* Media Display & Interactive Editor Stage */}
+        {/* Interactive Image Crop Mode OR Live Cropped Editor Stage */}
         <div
           className="flex-1 flex items-center justify-center px-3 py-2 overflow-hidden min-h-0"
-          onPointerMove={handleStagePointerMove}
-          onPointerUp={handleStagePointerUp}
-          onPointerCancel={handleStagePointerUp}
+          onPointerMove={(e) => {
+            if (activeTool === 'crop') handleCropPointerMove(e);
+            else handleStagePointerMove(e);
+          }}
+          onPointerUp={() => {
+            if (activeTool === 'crop') handleCropPointerUp();
+            else handleStagePointerUp();
+          }}
+          onPointerCancel={() => {
+            if (activeTool === 'crop') handleCropPointerUp();
+            else handleStagePointerUp();
+          }}
         >
-          {draft.mediaType === 'image' ? (
+          {draft.mediaType === 'image' && activeTool === 'crop' ? (
+            <div
+              ref={cropStageRef}
+              style={{ aspectRatio: `${rotatedDims.w / Math.max(1, rotatedDims.h)}` }}
+              className="relative max-w-full max-h-[64vh] h-full bg-black select-none overflow-hidden rounded-xl"
+            >
+              <img
+                src={displayImageUrl}
+                alt="Crop workspace"
+                className="w-full h-full object-contain pointer-events-none select-none"
+              />
+              {/* Dimmed outside mask */}
+              <div
+                className="absolute bg-black/60 pointer-events-none"
+                style={{ left: 0, right: 0, top: 0, height: `${cropBox.y * 100}%` }}
+              />
+              <div
+                className="absolute bg-black/60 pointer-events-none"
+                style={{ left: 0, right: 0, bottom: 0, height: `${(1 - cropBox.y - cropBox.h) * 100}%` }}
+              />
+              <div
+                className="absolute bg-black/60 pointer-events-none"
+                style={{
+                  left: 0,
+                  width: `${cropBox.x * 100}%`,
+                  top: `${cropBox.y * 100}%`,
+                  height: `${cropBox.h * 100}%`,
+                }}
+              />
+              <div
+                className="absolute bg-black/60 pointer-events-none"
+                style={{
+                  right: 0,
+                  width: `${(1 - cropBox.x - cropBox.w) * 100}%`,
+                  top: `${cropBox.y * 100}%`,
+                  height: `${cropBox.h * 100}%`,
+                }}
+              />
+
+              {/* Draggable Interactive Crop Box with Grid & Corner Handles */}
+              <div
+                onPointerDown={(e) => startCropDrag('move', e)}
+                style={{
+                  left: `${cropBox.x * 100}%`,
+                  top: `${cropBox.y * 100}%`,
+                  width: `${cropBox.w * 100}%`,
+                  height: `${cropBox.h * 100}%`,
+                  touchAction: 'none',
+                }}
+                className="absolute border-2 border-white cursor-move shadow-[0_0_0_1px_rgba(0,0,0,0.5)]"
+              >
+                {/* 3x3 Rule-of-thirds gridlines */}
+                <div className="absolute inset-0 pointer-events-none">
+                  <div className="absolute left-1/3 inset-y-0 w-px bg-white/45" />
+                  <div className="absolute left-2/3 inset-y-0 w-px bg-white/45" />
+                  <div className="absolute top-1/3 inset-x-0 h-px bg-white/45" />
+                  <div className="absolute top-2/3 inset-x-0 h-px bg-white/45" />
+                </div>
+
+                {/* 4 L-shaped WhatsApp corner handles */}
+                <div
+                  onPointerDown={(e) => startCropDrag('nw', e)}
+                  style={{ touchAction: 'none' }}
+                  className="absolute -top-2 -left-2 w-8 h-8 cursor-nwse-resize flex items-start justify-start p-1"
+                >
+                  <span className="w-4 h-4 border-t-[3.5px] border-l-[3.5px] border-white block" />
+                </div>
+                <div
+                  onPointerDown={(e) => startCropDrag('ne', e)}
+                  style={{ touchAction: 'none' }}
+                  className="absolute -top-2 -right-2 w-8 h-8 cursor-nesw-resize flex items-start justify-end p-1"
+                >
+                  <span className="w-4 h-4 border-t-[3.5px] border-r-[3.5px] border-white block" />
+                </div>
+                <div
+                  onPointerDown={(e) => startCropDrag('sw', e)}
+                  style={{ touchAction: 'none' }}
+                  className="absolute -bottom-2 -left-2 w-8 h-8 cursor-nesw-resize flex items-end justify-start p-1"
+                >
+                  <span className="w-4 h-4 border-b-[3.5px] border-l-[3.5px] border-white block" />
+                </div>
+                <div
+                  onPointerDown={(e) => startCropDrag('se', e)}
+                  style={{ touchAction: 'none' }}
+                  className="absolute -bottom-2 -right-2 w-8 h-8 cursor-nwse-resize flex items-end justify-end p-1"
+                >
+                  <span className="w-4 h-4 border-b-[3.5px] border-r-[3.5px] border-white block" />
+                </div>
+
+                {/* Side edge drag bars */}
+                <div
+                  onPointerDown={(e) => startCropDrag('n', e)}
+                  style={{ touchAction: 'none' }}
+                  className="absolute -top-1.5 left-1/4 right-1/4 h-3 cursor-ns-resize flex items-center justify-center"
+                >
+                  <span className="w-8 h-1 rounded-full bg-white" />
+                </div>
+                <div
+                  onPointerDown={(e) => startCropDrag('s', e)}
+                  style={{ touchAction: 'none' }}
+                  className="absolute -bottom-1.5 left-1/4 right-1/4 h-3 cursor-ns-resize flex items-center justify-center"
+                >
+                  <span className="w-8 h-1 rounded-full bg-white" />
+                </div>
+                <div
+                  onPointerDown={(e) => startCropDrag('w', e)}
+                  style={{ touchAction: 'none' }}
+                  className="absolute -left-1.5 top-1/4 bottom-1/4 w-3 cursor-ew-resize flex items-center justify-center"
+                >
+                  <span className="h-8 w-1 rounded-full bg-white" />
+                </div>
+                <div
+                  onPointerDown={(e) => startCropDrag('e', e)}
+                  style={{ touchAction: 'none' }}
+                  className="absolute -right-1.5 top-1/4 bottom-1/4 w-3 cursor-ew-resize flex items-center justify-center"
+                >
+                  <span className="h-8 w-1 rounded-full bg-white" />
+                </div>
+              </div>
+            </div>
+          ) : draft.mediaType === 'image' ? (
             <div
               ref={editorStageRef}
               onPointerDown={handleStagePointerDown}
               style={{
-                aspectRatio: `${activeCropRatio}`,
+                aspectRatio: `${croppedStageRatio}`,
                 touchAction: activeTool === 'draw' ? 'none' : 'auto',
               }}
               className="relative max-w-full max-h-[64vh] h-full rounded-2xl overflow-hidden shadow-2xl bg-black flex items-center justify-center"
             >
               <img
-                src={draft.previewUrl}
+                src={displayImageUrl}
                 alt="Capture preview"
-                onLoad={(e) => {
-                  const el = e.currentTarget;
-                  if (el.naturalWidth && el.naturalHeight) {
-                    setImgNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
-                  }
-                }}
-                style={{
-                  transform: rotationDeg ? `rotate(${rotationDeg}deg)` : undefined,
-                }}
                 className="w-full h-full object-cover pointer-events-none select-none"
               />
 
@@ -1121,42 +1585,66 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                 }`}
               />
 
-              {/* Draggable Text Overlays */}
-              {textItems.map((item) => (
-                <div
-                  key={item.id}
-                  onPointerDown={(e) => {
-                    if (activeTool === 'draw') return;
-                    e.stopPropagation();
-                    draggingOverlayRef.current = { kind: 'text', id: item.id };
-                  }}
-                  style={{
-                    left: `${item.x * 100}%`,
-                    top: `${item.y * 100}%`,
-                    color: item.color,
-                  }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing px-3 py-1 rounded-xl font-bold text-lg whitespace-nowrap group ${
-                    item.bgStyle === 'pill'
-                      ? item.color === '#0F172A'
-                        ? 'bg-white/90 shadow'
-                        : 'bg-slate-900/80 shadow'
-                      : 'drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]'
-                  }`}
-                >
-                  {item.text}
-                  <button
-                    type="button"
+              {/* Draggable & Tappable WhatsApp Text Overlays */}
+              {textItems.map((item) => {
+                const fMeta = TEXT_FONTS.find((f) => f.id === item.fontStyle) || TEXT_FONTS[0];
+                const isLightInk =
+                  item.color.toUpperCase() === '#FFFFFF' || item.color.toUpperCase() === '#FACC15';
+                const bgClass =
+                  item.bgStyle === 'solid'
+                    ? isLightInk
+                      ? 'bg-[#0F172A]/95 shadow-lg'
+                      : 'bg-white/95 shadow-lg'
+                    : item.bgStyle === 'translucent'
+                      ? isLightInk
+                        ? 'bg-[#0F172A]/65 backdrop-blur-sm shadow'
+                        : 'bg-white/65 backdrop-blur-sm shadow'
+                      : '';
+                return (
+                  <div
+                    key={item.id}
+                    onPointerDown={(e) => {
+                      if (activeTool === 'draw') return;
+                      e.stopPropagation();
+                      draggingOverlayRef.current = { kind: 'text', id: item.id, moved: false };
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setTextItems((prev) => prev.filter((t) => t.id !== item.id));
+                      if (draggingOverlayRef.current?.moved) return;
+                      if (activeTool === 'none') openTextEditorForItem(item);
                     }}
-                    className="ml-2 inline-flex items-center justify-center w-4 h-4 rounded-full bg-red-600 text-white text-[10px]"
-                    aria-label="Remove text"
+                    style={{
+                      left: `${item.x * 100}%`,
+                      top: `${item.y * 100}%`,
+                      color: item.color,
+                      fontFamily: fMeta.cssFont,
+                      textAlign: item.align,
+                      textShadow:
+                        item.fontStyle === 'neon'
+                          ? `0 0 10px ${item.color}, 0 0 22px ${item.color}`
+                          : item.bgStyle === 'outline'
+                            ? '-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000'
+                            : item.bgStyle === 'none'
+                              ? '0 2px 6px rgba(0,0,0,0.85)'
+                              : undefined,
+                    }}
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing px-3.5 py-1.5 rounded-xl font-bold text-xl leading-tight whitespace-pre-wrap max-w-[85%] ${bgClass}`}
                   >
-                    ×
-                  </button>
-                </div>
-              ))}
+                    {item.text}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTextItems((prev) => prev.filter((t) => t.id !== item.id));
+                      }}
+                      className="ml-2 inline-flex items-center justify-center w-4 h-4 rounded-full bg-red-600 text-white text-[10px] align-middle"
+                      aria-label="Remove text"
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
 
               {/* Draggable Sticker Overlays */}
               {stickerItems.map((st) => (
@@ -1165,14 +1653,14 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                   onPointerDown={(e) => {
                     if (activeTool === 'draw') return;
                     e.stopPropagation();
-                    draggingOverlayRef.current = { kind: 'sticker', id: st.id };
+                    draggingOverlayRef.current = { kind: 'sticker', id: st.id, moved: false };
                   }}
                   style={{
                     left: `${st.x * 100}%`,
                     top: `${st.y * 100}%`,
                     fontSize: `${st.size}px`,
                   }}
-                  className="absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing leading-none select-none group"
+                  className="absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing leading-none select-none"
                 >
                   <span>{st.emoji}</span>
                   <button
@@ -1201,6 +1689,109 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           )}
         </div>
 
+        {/* Full-Screen WhatsApp Text Editor Overlay */}
+        {draft.mediaType === 'image' && activeTool === 'text' && (
+          <div className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between gap-2 pt-safe">
+              <button
+                type="button"
+                onClick={commitTextOverlay}
+                className="min-h-[42px] px-4 rounded-full bg-white text-black text-xs font-bold flex items-center gap-1.5 shadow-lg"
+              >
+                <Check className="w-4 h-4" />
+                <span>Done</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = TEXT_FONTS.findIndex((f) => f.id === newTextFontStyle);
+                    setNewTextFontStyle(TEXT_FONTS[(idx + 1) % TEXT_FONTS.length].id);
+                  }}
+                  style={{ fontFamily: activeFontMeta.cssFont }}
+                  className="min-h-[40px] px-3.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold text-white"
+                >
+                  {activeFontMeta.label}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const order: TextBgStyle[] = ['solid', 'translucent', 'outline', 'none'];
+                    setNewTextBgStyle(order[(order.indexOf(newTextBgStyle) + 1) % order.length]);
+                  }}
+                  title="Text backdrop style"
+                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 flex items-center justify-center text-xs font-extrabold"
+                >
+                  <span className="px-1.5 py-0.5 rounded bg-white text-black leading-none">A</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNewTextAlign((a) => (a === 'center' ? 'left' : a === 'left' ? 'right' : 'center'))
+                  }
+                  title="Text alignment"
+                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 flex items-center justify-center"
+                >
+                  {newTextAlign === 'left' ? (
+                    <AlignLeft className="w-4 h-4" />
+                  ) : newTextAlign === 'right' ? (
+                    <AlignRight className="w-4 h-4" />
+                  ) : (
+                    <AlignCenter className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 flex items-center justify-center relative px-4">
+              <textarea
+                autoFocus
+                rows={3}
+                value={newTextValue}
+                onChange={(e) => setNewTextValue(e.target.value)}
+                placeholder="Type something..."
+                style={{
+                  color: newTextColor,
+                  fontFamily: activeFontMeta.cssFont,
+                  textAlign: newTextAlign,
+                  textShadow:
+                    newTextFontStyle === 'neon'
+                      ? `0 0 12px ${newTextColor}, 0 0 24px ${newTextColor}`
+                      : undefined,
+                }}
+                className={`w-full max-w-md resize-none bg-transparent text-2xl sm:text-3xl font-bold focus:outline-none px-4 py-3 rounded-2xl placeholder:text-white/40 ${
+                  newTextBgStyle === 'solid'
+                    ? newTextColor === '#FFFFFF' || newTextColor === '#FACC15'
+                      ? 'bg-[#0F172A]/90'
+                      : 'bg-white/90'
+                    : newTextBgStyle === 'translucent'
+                      ? 'bg-black/55'
+                      : ''
+                }`}
+              />
+            </div>
+
+            {/* Color Swatch Strip */}
+            <div className="flex items-center justify-center gap-2 pb-safe pb-3 overflow-x-auto">
+              {DRAW_COLORS.map((col) => (
+                <button
+                  key={col}
+                  type="button"
+                  onClick={() => setNewTextColor(col)}
+                  aria-label={`Text color ${col}`}
+                  className={`w-8 h-8 rounded-full border-2 shrink-0 transition-transform ${
+                    newTextColor === col ? 'border-white scale-115 shadow-lg' : 'border-white/40'
+                  }`}
+                  style={{ backgroundColor: col }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Bottom Caption + ① View Once Toggle + Send */}
         <div className="px-3 sm:px-6 pb-5 pt-2 bg-gradient-to-t from-black/95 via-black/80 to-transparent space-y-2.5 z-20">
           {viewOnce && (
@@ -1213,7 +1804,6 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           )}
 
           <div className="flex items-center gap-2">
-            {/* Caption bar with ① View Once toggle INSIDE the right edge */}
             <div className="flex-1 flex items-center bg-[#1F2C34] border border-white/15 rounded-full pl-4 pr-1.5 py-1.5 min-h-[48px]">
               <input
                 type="text"
@@ -1270,7 +1860,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     );
   }
 
-  // --- Live Camera View (IMG_7085 style with Device Photo Suggestions Strip + Clear Switch Camera) ---
+  // --- Exact WhatsApp Live Camera View (IMG_7090_660d0652.png) ---
   return (
     <div className="fixed inset-0 z-50 bg-black text-white flex flex-col justify-between select-none">
       {/* Hidden inputs for Gallery, Multi Device Library, and System fallback */}
@@ -1298,56 +1888,12 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
         onChange={handleFileChosen}
       />
 
-      {/* Top Bar: X (left), Low-Light & Flash (right) */}
-      <div className="flex items-center justify-between px-4 pt-4 pb-2 z-20">
-        <button
-          type="button"
-          onClick={onClose}
-          style={{ touchAction: 'manipulation' }}
-          className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md flex items-center justify-center transition-colors"
-          aria-label="Close camera"
-        >
-          <X className="w-6 h-6" />
-        </button>
-
-        {recording && (
-          <div className="px-3.5 py-1 rounded-full bg-red-600/90 text-white text-xs font-mono font-bold flex items-center gap-2 shadow-lg">
-            <span>REC</span>
-            <span>{formatTimer(recordSec)}</span>
-          </div>
-        )}
-
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setLowLightBoost((v) => !v)}
-            title="Low-light boost"
-            style={{ touchAction: 'manipulation' }}
-            className={`w-11 h-11 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
-              lowLightBoost ? 'bg-amber-400 text-black' : 'bg-white/15 hover:bg-white/25 text-white'
-            }`}
-          >
-            <Moon className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void toggleFlash()}
-            title="Flash"
-            style={{ touchAction: 'manipulation' }}
-            className={`w-11 h-11 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
-              flashOn ? 'bg-amber-400 text-black' : 'bg-white/15 hover:bg-white/25 text-white'
-            }`}
-          >
-            {flashOn ? <Zap className="w-5 h-5" /> : <ZapOff className="w-5 h-5" />}
-          </button>
-        </div>
-      </div>
-
-      {/* Live Video Preview Area */}
-      <div className="relative flex-1 flex items-center justify-center overflow-hidden mx-2 sm:mx-6 my-1 rounded-3xl bg-[#080B0F]">
+      {/* Full-Bleed Live Camera Preview Stage */}
+      <div className="relative flex-1 bg-[#080B0F] overflow-hidden">
         {flashOn && facingMode === 'user' && !torchSupported && (
           <div className="absolute inset-0 bg-white/20 pointer-events-none z-10" />
         )}
+
         <video
           ref={videoRef}
           autoPlay
@@ -1357,20 +1903,24 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
             filter: combinedFilter || undefined,
             transform: facingMode === 'user' ? 'scaleX(-1)' : undefined,
           }}
-          className={`w-full h-full object-cover transition-all ${
-            mode === 'video-note' ? 'max-w-[300px] max-h-[300px] aspect-square rounded-full border-4 border-white/40' : 'rounded-3xl'
-          }`}
+          className="w-full h-full object-cover"
         />
+
+        {mode === 'video-note' && cameraReady && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
+            <div className="w-[280px] h-[280px] rounded-full border-[3px] border-white/65 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />
+          </div>
+        )}
 
         {!cameraReady && !cameraError && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
-            <Camera className="w-8 h-8 opacity-60 animate-pulse" />
+            <Camera className="w-8 h-8 opacity-60 animate-spin" />
             <span>Starting camera...</span>
           </div>
         )}
 
         {cameraError && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center bg-black/85">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center bg-black/85 z-10">
             <Camera className="w-10 h-10 text-slate-400" />
             <p className="text-sm text-slate-200 max-w-xs">{cameraError}</p>
             <div className="flex items-center gap-2.5">
@@ -1392,38 +1942,57 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           </div>
         )}
 
-        {activeEffect.id !== 'none' && cameraReady && (
-          <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/60 text-[11px] font-semibold text-amber-300">
-            Filter: {activeEffect.label}
-          </div>
-        )}
-      </div>
+        {/* Top Bar Overlay: X (top-left) | Optional REC badge (center) | Flash (top-right) */}
+        <div className="absolute top-0 inset-x-0 flex items-center justify-between px-4 pt-safe pt-3 z-20">
+          <button
+            type="button"
+            onClick={onClose}
+            style={{ touchAction: 'manipulation' }}
+            className="w-11 h-11 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center transition-colors"
+            aria-label="Close camera"
+          >
+            <X className="w-6 h-6 text-white" />
+          </button>
 
-      {/* Bottom Controls Dock with Device Photo Suggestions Strip (IMG_7085 layout) */}
-      <div className="px-4 pt-1 pb-5 space-y-3 z-20">
-        {/* Device Photo Suggestions Strip */}
-        <div className="max-w-lg mx-auto space-y-1.5">
-          <div className="flex justify-center">
-            <span className="w-9 h-1 rounded-full bg-white/30" />
-          </div>
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-            <button
-              type="button"
-              onClick={() => void handleMultiDevicePick()}
-              style={{ touchAction: 'manipulation' }}
-              className="w-14 h-14 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 flex flex-col items-center justify-center gap-0.5 shrink-0 text-[10px] font-semibold text-white"
-              title="Browse photos & videos from your device"
-            >
-              <Plus className="w-4 h-4 text-[#38BDF8]" />
-              <span>Photos</span>
-            </button>
+          {recording ? (
+            <div className="px-3.5 py-1 rounded-full bg-red-600/90 text-white text-xs font-mono font-bold flex items-center gap-2 shadow-lg">
+              <span>REC</span>
+              <span>{formatTimer(recordSec)}</span>
+            </div>
+          ) : activeEffect.id !== 'none' && cameraReady ? (
+            <div className="px-3 py-1 rounded-full bg-black/55 backdrop-blur-sm text-[11px] font-semibold text-amber-300">
+              {activeEffect.label}
+            </div>
+          ) : (
+            <span />
+          )}
 
+          <button
+            type="button"
+            onClick={() => void toggleFlash()}
+            title="Flash"
+            style={{ touchAction: 'manipulation' }}
+            className={`w-11 h-11 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
+              flashOn ? 'bg-amber-400 text-black' : 'bg-black/45 hover:bg-black/65 text-white'
+            }`}
+          >
+            {flashOn ? <Zap className="w-5 h-5" /> : <ZapOff className="w-5 h-5" />}
+          </button>
+        </div>
+
+        {/* Bottom Viewfinder Overlay: Grabber Pill + Sharp-Square Recent Strip + Controls Row */}
+        <div className="absolute bottom-0 inset-x-0 z-20 bg-gradient-to-t from-black/85 via-black/40 to-transparent pt-6 pb-3">
+          {/* Centered White Pill Grabber */}
+          <div className="w-8 h-1 rounded-full bg-white/85 mx-auto mb-2.5" />
+
+          {/* Edge-to-Edge Sharp-Square Device Recent Media Strip */}
+          <div className="flex items-center gap-[3px] overflow-x-auto no-scrollbar w-full">
             {recentItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectRecent(item)}
-                className="relative w-14 h-14 rounded-xl overflow-hidden border border-white/20 hover:border-[#38BDF8] shrink-0 bg-slate-900"
+                className="relative w-[76px] h-[76px] rounded-none overflow-hidden shrink-0 bg-slate-900 active:opacity-80"
                 title={item.name}
               >
                 {item.mediaType === 'video' ? (
@@ -1432,81 +2001,92 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                   <img src={item.previewUrl} alt={item.name} className="w-full h-full object-cover" />
                 )}
                 {item.mediaType === 'video' && (
-                  <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[9px] font-bold">
-                    VID
+                  <span className="absolute bottom-1 left-1.5 text-[11px] font-semibold font-mono text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+                    {formatShortVideoDuration(item.durationSec || 15)}
                   </span>
                 )}
               </button>
             ))}
+
+            <button
+              type="button"
+              onClick={() => void handleMultiDevicePick()}
+              style={{ touchAction: 'manipulation' }}
+              className="w-[76px] h-[76px] rounded-none bg-black/55 hover:bg-black/70 border border-white/15 flex flex-col items-center justify-center gap-1 shrink-0 text-[10px] font-semibold text-white/90"
+              title="Add photos & videos from device"
+            >
+              <Plus className="w-5 h-5 text-white" />
+              <span>Device</span>
+            </button>
+          </div>
+
+          {/* Shutter Row matching IMG_7090_660d0652.png */}
+          <div className="flex items-center justify-between px-5 pt-4">
+            <div className="flex items-center gap-3.5 w-[108px]">
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                style={{ touchAction: 'manipulation' }}
+                className="w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md flex items-center justify-center transition-colors"
+                aria-label="Open gallery"
+                title="Gallery"
+              >
+                <ImageIcon className="w-5 h-5 text-white" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setEffectIndex((i) => (i + 1) % EFFECTS.length)}
+                style={{ touchAction: 'manipulation' }}
+                className={`w-10 h-10 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
+                  effectIndex !== 0 ? 'bg-amber-400 text-black' : 'bg-black/55 hover:bg-black/75 text-white'
+                }`}
+                aria-label="Cycle camera effects"
+                title={`Effects (${activeEffect.label})`}
+              >
+                <Sparkles className="w-4.5 h-4.5" />
+              </button>
+            </div>
+
+            {/* White Double-Ring Shutter Button */}
+            <button
+              type="button"
+              onClick={handleShutterPress}
+              disabled={!cameraReady && !cameraError}
+              style={{ touchAction: 'manipulation' }}
+              aria-label={mode === 'photo' ? 'Take photo' : recording ? 'Stop recording' : 'Start recording'}
+              className="w-[74px] h-[74px] rounded-full border-[3.5px] border-white p-[4px] flex items-center justify-center transition-transform active:scale-95 disabled:opacity-50"
+            >
+              <span
+                className={`transition-all ${
+                  recording
+                    ? 'w-7 h-7 rounded-md bg-red-500'
+                    : mode === 'photo'
+                      ? 'w-full h-full rounded-full bg-white'
+                      : 'w-full h-full rounded-full bg-red-500'
+                }`}
+              />
+            </button>
+
+            {/* Right Circular Flip Camera Button */}
+            <div className="flex items-center justify-end w-[108px]">
+              <button
+                type="button"
+                onClick={() => setFacingMode((f) => (f === 'environment' ? 'user' : 'environment'))}
+                style={{ touchAction: 'manipulation' }}
+                className="w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md flex items-center justify-center transition-colors"
+                aria-label="Switch camera"
+                title={facingMode === 'environment' ? 'Switch to Front Camera' : 'Switch to Back Camera'}
+              >
+                <RefreshCw className="w-5 h-5 text-white" />
+              </button>
+            </div>
           </div>
         </div>
+      </div>
 
-        <div className="flex items-center justify-between max-w-md mx-auto">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => galleryInputRef.current?.click()}
-              style={{ touchAction: 'manipulation' }}
-              className="w-12 h-12 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
-              aria-label="Open gallery"
-              title="Gallery"
-            >
-              <ImageIcon className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setEffectIndex((i) => (i + 1) % EFFECTS.length)}
-              style={{ touchAction: 'manipulation' }}
-              className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
-                effectIndex !== 0 ? 'bg-amber-400 text-black' : 'bg-white/15 hover:bg-white/25 text-white'
-              }`}
-              aria-label="Cycle camera effects"
-              title={`Effects (${activeEffect.label})`}
-            >
-              <Sparkles className="w-5 h-5" />
-            </button>
-          </div>
-
-          {/* Shutter / Record Button */}
-          <button
-            type="button"
-            onClick={handleShutterPress}
-            disabled={!cameraReady && !cameraError}
-            style={{ touchAction: 'manipulation' }}
-            aria-label={mode === 'photo' ? 'Take photo' : recording ? 'Stop recording' : 'Start recording'}
-            className="w-[74px] h-[74px] rounded-full border-4 border-white p-1 flex items-center justify-center transition-transform active:scale-95 disabled:opacity-50"
-          >
-            <span
-              className={`transition-all ${
-                recording
-                  ? 'w-7 h-7 rounded-md bg-red-500'
-                  : mode === 'photo'
-                    ? 'w-full h-full rounded-full bg-white'
-                    : 'w-full h-full rounded-full bg-red-500'
-              }`}
-            />
-          </button>
-
-          {/* Unmistakable Switch Camera (Front / Back) Button */}
-          <div className="flex items-center justify-end w-[108px]">
-            <button
-              type="button"
-              onClick={() => setFacingMode((f) => (f === 'environment' ? 'user' : 'environment'))}
-              style={{ touchAction: 'manipulation' }}
-              className="min-h-[48px] px-3 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 flex items-center gap-1.5 transition-colors"
-              aria-label="Switch front and back camera"
-              title={facingMode === 'environment' ? 'Switch to Front Camera' : 'Switch to Back Camera'}
-            >
-              <SwitchCamera className="w-5 h-5 text-[#38BDF8] shrink-0" />
-              <span className="text-[11px] font-bold">
-                {facingMode === 'environment' ? 'Front' : 'Back'}
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {/* Mode Strip: VIDEO | PHOTO | VIDEO NOTE */}
-        <div className="flex items-center justify-center gap-6">
+      {/* Bottom Mode Strip on Pure Black Background */}
+      <div className="bg-black pb-safe pt-3 pb-4 shrink-0">
+        <div className="flex items-center justify-center gap-7">
           {(
             [
               { id: 'video', label: 'VIDEO' },
@@ -1522,8 +2102,8 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                 disabled={recording}
                 onClick={() => setMode(tab.id)}
                 style={{ touchAction: 'manipulation' }}
-                className={`px-2 py-1 text-xs font-bold tracking-wider transition-colors ${
-                  active ? 'text-[#F59E0B]' : 'text-slate-300 hover:text-white'
+                className={`px-2 py-1 text-[12px] font-bold tracking-wider transition-colors ${
+                  active ? 'text-[#F59E0B]' : 'text-white/90 hover:text-white'
                 } disabled:opacity-50`}
               >
                 {tab.label}

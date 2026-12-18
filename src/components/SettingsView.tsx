@@ -55,6 +55,7 @@ import {
   deleteConversationMediaApi,
   deletePasskeyApi,
   deleteStickerApi,
+  exportAccountBackupApi,
   fetchBlockedUsers,
   fetchStickersApi,
   fetchStorageSummaryApi,
@@ -62,6 +63,7 @@ import {
   logoutAccount,
   lookupUserByNumberApi,
   removeDeviceSessionApi,
+  restoreAccountBackupApi,
   rotatePrivateNumberApi,
   rotateQrTokenApi,
   setTwoStepApi,
@@ -210,6 +212,7 @@ type ActiveSubSheet =
   | 'language'
   | 'storage'
   | 'free-up-storage'
+  | 'backup'
   | 'invite';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -358,6 +361,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Backup & Restore state
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [backupPreview, setBackupPreview] = useState<{
+    exportedAt: string;
+    contactsCount: number;
+    favouritesCount: number;
+    stickersCount: number;
+    conversationsCount: number;
+    summaryText: string;
+  } | null>(null);
+  const [restoreResult, setRestoreResult] = useState<{
+    restoredContacts: number;
+    restoredFavourites: number;
+    restoredStickers: number;
+  } | null>(null);
 
   const inviteUrl = useMemo(() => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -849,6 +869,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       icon: <Database className="w-4.5 h-4.5" />,
       onClick: () => setActiveSheet('storage'),
     },
+    {
+      id: 'backup',
+      label: 'Chat Backup & Restore',
+      detail: 'JSON',
+      icon: <RotateCcw className="w-4.5 h-4.5" />,
+      onClick: () => setActiveSheet('backup'),
+    },
     ...(onOpenContacts
       ? [
           {
@@ -868,9 +895,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return item.label.toLowerCase().includes(q);
   };
 
+  const subPageTitle = activeSheet
+    ? activeSheet === 'qr'
+      ? 'Profile sharing'
+      : activeSheet === 'devices'
+        ? 'Linked devices'
+        : activeSheet === 'stickers'
+          ? 'Sticker Studio'
+          : activeSheet === 'appearance'
+            ? tr(appLang, 'appearance')
+            : activeSheet === 'language'
+              ? tr(appLang, 'language')
+              : activeSheet === 'storage'
+                ? tr(appLang, 'storageData')
+                : activeSheet === 'free-up-storage'
+                  ? 'Free up storage'
+                  : activeSheet === 'backup'
+                    ? 'Chat Backup & Restore'
+                    : activeSheet === 'profile'
+                      ? tr(appLang, 'profile')
+                      : activeSheet === 'invite'
+                        ? 'Invite Friends'
+                        : activeSheet.charAt(0).toUpperCase() + activeSheet.slice(1)
+    : '';
+
+  const handleSubPageBack = () => {
+    if (activeSheet === 'privacy' && privacySubView !== 'main') {
+      setPrivacySubView('main');
+    } else if (activeSheet === 'account' && accountSection !== 'none') {
+      setAccountSection('none');
+    } else if (activeSheet === 'free-up-storage' && selectedChatStorageConvId) {
+      setSelectedChatStorageConvId(null);
+    } else if (activeSheet === 'free-up-storage' && selectedLargeFilesView) {
+      setSelectedLargeFilesView(false);
+    } else {
+      stopQrCamera();
+      setActiveSheet(null);
+    }
+  };
+
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-[#F4F6F8] dark:bg-[#0B141A] p-4 sm:p-6">
-      <div className="max-w-xl mx-auto space-y-5 pb-24 md:pb-8">
+    <div className="flex-1 h-full flex flex-col bg-[#F4F6F8] dark:bg-[#0B141A] overflow-hidden">
+      {!activeSheet ? (
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <div className="max-w-xl mx-auto space-y-5 pb-24 md:pb-8">
         {/* Top utility icons matching IMG_6992 */}
         <div className="flex items-center justify-between">
           <button
@@ -1242,63 +1310,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
+        </div>
       </div>
+      ) : (
+        <div className="flex-1 h-full flex flex-col bg-[#F4F6F8] dark:bg-[#0B141A] overflow-hidden">
+          <header className="min-h-[56px] px-3 sm:px-6 bg-white/95 dark:bg-[#111B21]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleSubPageBack}
+              aria-label="Back to settings"
+              className="min-w-[44px] h-10 px-2 rounded-xl hover:bg-slate-100 dark:hover:bg-[#1C2A33] flex items-center gap-1 text-[#0284C7] dark:text-[#87CEEB] text-sm font-semibold shrink-0"
+            >
+              <ChevronLeft className="w-5 h-5" />
+              <span>Back</span>
+            </button>
+            <h2 className="font-display font-bold text-base text-[#102A43] dark:text-white truncate text-center">
+              {subPageTitle}
+            </h2>
+            <div className="w-16 shrink-0" aria-hidden="true" />
+          </header>
 
-      {/* Sub-sheets / Modals for every menu row */}
-      {activeSheet && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setActiveSheet(null)}
-        >
-          <div
-            className="w-full max-w-lg max-h-[88vh] overflow-y-auto bg-white dark:bg-[#102A43] border border-slate-200 dark:border-slate-700 rounded-2xl p-5 sm:p-6 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeSheet === 'privacy' && privacySubView !== 'main') {
-                    setPrivacySubView('main');
-                  } else {
-                    setActiveSheet(null);
-                  }
-                }}
-                aria-label="Back"
-                className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-[#102A43] dark:text-white"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-              <h2 className="font-display font-bold text-base text-[#102A43] dark:text-white">
-                {activeSheet === 'qr'
-                  ? 'Profile sharing'
-                  : activeSheet === 'devices'
-                    ? 'Linked devices'
-                    : activeSheet === 'stickers'
-                      ? 'Sticker Studio'
-                      : activeSheet === 'appearance'
-                        ? tr(appLang, 'appearance')
-                        : activeSheet === 'language'
-                          ? tr(appLang, 'language')
-                          : activeSheet === 'storage'
-                            ? tr(appLang, 'storageData')
-                            : activeSheet === 'free-up-storage'
-                              ? 'Free up storage'
-                              : activeSheet === 'profile'
-                                ? tr(appLang, 'profile')
-                                : activeSheet === 'invite'
-                                  ? 'Invite Friends'
-                                  : activeSheet.charAt(0).toUpperCase() + activeSheet.slice(1)}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setActiveSheet(null)}
-                aria-label="Close"
-                className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <div className="max-w-xl mx-auto space-y-4 pb-24 md:pb-10">
+              {error && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+              {notice && (
+                <div className="p-3 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#102A43] dark:text-[#87CEEB] text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{notice}</span>
+                </div>
+              )}
+
+              <div className="bg-white dark:bg-[#161F27] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4">
 
             {activeSheet === 'qr' && (
               <div className="space-y-5 py-1">
@@ -3233,10 +3280,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={handleExportAccountData}
+                      onClick={() => setActiveSheet('backup')}
                       className="w-full px-4 py-3.5 flex items-center justify-between text-sm text-[#102A43] dark:text-white hover:bg-white/60 dark:hover:bg-[#16324F]/40"
                     >
-                      <span>Chat backup (Export JSON)</span>
+                      <span>Chat backup & restore</span>
                       <ChevronRight className="w-4 h-4 text-slate-400" />
                     </button>
                   </div>
@@ -3450,6 +3497,158 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
+            {activeSheet === 'backup' && (
+              <div className="space-y-5">
+                <div className="p-4 rounded-2xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                      Encrypted Account & Chat Backup
+                    </h3>
+                    <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {formatPrivateNumber(currentUser.privateNumber)}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Export a portable JSON archive containing your profile preferences, contacts, favourites, custom stickers, and conversation history. Restore anytime on a new device.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={backupBusy}
+                    onClick={async () => {
+                      setBackupBusy(true);
+                      setError(null);
+                      try {
+                        const data = await exportAccountBackupApi();
+                        const contactsCount = Array.isArray(data.contacts) ? data.contacts.length : contacts.length;
+                        const favouritesCount = Array.isArray(data.favourites) ? data.favourites.length : favourites.length;
+                        const stickersCount = Array.isArray(data.stickers) ? data.stickers.length : myCustomStickers.length;
+                        const conversationsCount = Array.isArray(data.conversations) ? data.conversations.length : 0;
+                        const exportedAt =
+                          typeof data.exportedAt === 'string' ? data.exportedAt : new Date().toISOString();
+                        const summaryText = `MEET YOU Backup (${formatPrivateNumber(currentUser.privateNumber)}) · ${exportedAt} · Contacts: ${contactsCount} · Favourites: ${favouritesCount} · Custom Stickers: ${stickersCount} · Chats: ${conversationsCount}`;
+                        setBackupPreview({
+                          exportedAt,
+                          contactsCount,
+                          favouritesCount,
+                          stickersCount,
+                          conversationsCount,
+                          summaryText,
+                        });
+                        const today = new Date().toISOString().slice(0, 10);
+                        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `meetyou-backup-${currentUser.privateNumber}-${today}.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        flash('Full backup downloaded.');
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Unable to export backup.');
+                      } finally {
+                        setBackupBusy(false);
+                      }
+                    }}
+                    className="w-full min-h-[44px] px-4 rounded-xl bg-[#0284C7] text-white text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>{backupBusy ? 'Preparing Backup...' : 'Download Full Backup (.json)'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const summary =
+                        backupPreview?.summaryText ||
+                        `MEET YOU Backup (${formatPrivateNumber(currentUser.privateNumber)}) · Contacts: ${contacts.length} · Favourites: ${favourites.length} · Stickers: ${myCustomStickers.length}`;
+                      await safeCopyText(summary);
+                      flash('Backup summary copied to clipboard.');
+                    }}
+                    className="w-full min-h-[44px] px-4 rounded-xl bg-[#EAF7FC] dark:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center justify-center gap-2"
+                  >
+                    <Copy className="w-4 h-4" />
+                    <span>Copy Backup Summary</span>
+                  </button>
+                </div>
+
+                {backupPreview && (
+                  <div className="p-3.5 rounded-xl bg-[#F4F6F8] dark:bg-[#0B1929] border border-slate-200 dark:border-slate-800 space-y-1 text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                    <div>Exported: {new Date(backupPreview.exportedAt).toLocaleString()}</div>
+                    <div>
+                      Contacts: {backupPreview.contactsCount} · Favourites: {backupPreview.favouritesCount} · Stickers:{' '}
+                      {backupPreview.stickersCount} · Chats: {backupPreview.conversationsCount}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <div>
+                    <h4 className="font-display font-bold text-sm text-[#102A43] dark:text-white">
+                      Restore from Backup File
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Select a previously exported MEET YOU `.json` backup file to restore your profile settings, saved contacts, favourites, and custom stickers.
+                    </p>
+                  </div>
+
+                  <label className="w-full min-h-[48px] px-4 py-3 rounded-xl border border-dashed border-[#0284C7]/50 dark:border-[#87CEEB]/40 bg-[#EAF7FC]/40 dark:bg-[#16324F]/40 hover:bg-[#EAF7FC] dark:hover:bg-[#16324F] text-[#0284C7] dark:text-[#87CEEB] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors">
+                    <Upload className="w-4 h-4" />
+                    <span>{restoreBusy ? 'Restoring backup...' : 'Restore from Backup File (.json)'}</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      disabled={restoreBusy}
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setRestoreBusy(true);
+                        setError(null);
+                        setRestoreResult(null);
+                        try {
+                          const rawText = await file.text();
+                          const parsed = JSON.parse(rawText) as unknown;
+                          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                            throw new Error('Invalid backup file format. Choose a valid MEET YOU JSON archive.');
+                          }
+                          const res = await restoreAccountBackupApi(parsed as Record<string, unknown>);
+                          if (res.user) {
+                            onProfileUpdated(res.user);
+                          }
+                          setRestoreResult({
+                            restoredContacts: res.restoredContacts || 0,
+                            restoredFavourites: res.restoredFavourites || 0,
+                            restoredStickers: res.restoredStickers || 0,
+                          });
+                          void loadAuxData();
+                          flash(
+                            `Backup restored: ${res.restoredContacts} contacts, ${res.restoredFavourites} favourites, ${res.restoredStickers} stickers.`,
+                          );
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Unable to restore backup file.');
+                        } finally {
+                          setRestoreBusy(false);
+                        }
+                      }}
+                    />
+                  </label>
+
+                  {restoreResult && (
+                    <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
+                      Restored {restoreResult.restoredContacts} contacts · {restoreResult.restoredFavourites} favourites ·{' '}
+                      {restoreResult.restoredStickers} stickers
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+              </div>
+            </div>
           </div>
         </div>
       )}

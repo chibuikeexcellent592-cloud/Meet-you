@@ -46,6 +46,7 @@ interface AuthScreenProps {
   siteConfig: SiteConfig;
   pendingInvite?: { number: string; refName?: string } | null;
   suspendedNotice?: SuspendedBannerState | null;
+  initialAdminView?: boolean;
   onClearSuspendedNotice?: () => void;
   onOpenLegalPage?: (tab: 'terms' | 'privacy' | 'faq') => void;
   onAuthenticated: (user: UserProfile, siteConfig: SiteConfig, openAdmin?: boolean) => void;
@@ -59,11 +60,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   siteConfig,
   pendingInvite,
   suspendedNotice,
+  initialAdminView = false,
   onClearSuspendedNotice,
   onOpenLegalPage,
   onAuthenticated,
 }) => {
-  const [view, setView] = useState<AuthScreenView>(suspendedNotice ? 'suspended' : 'welcome');
+  const [view, setView] = useState<AuthScreenView>(() =>
+    initialAdminView ? 'admin' : suspendedNotice ? 'suspended' : 'welcome',
+  );
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [termsErrorPulse, setTermsErrorPulse] = useState(false);
 
@@ -106,6 +110,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const accent = siteConfig.accentColor || '#0284C7';
   const appName = siteConfig.appName || 'MEET YOU';
+  const secretTapThreshold = Math.max(3, Math.min(50, siteConfig.adminSecretTapCount || 15));
+  const secretTapTarget = siteConfig.adminSecretTapTarget || 'app_name';
+  const isTapTarget = (target: NonNullable<SiteConfig['adminSecretTapTarget']>) => secretTapTarget === target;
+  const maintenanceLocked = Boolean(siteConfig.maintenanceMode) && view !== 'admin';
+
+  useEffect(() => {
+    if (initialAdminView) {
+      setView('admin');
+    }
+  }, [initialAdminView]);
 
   useEffect(() => {
     if (suspendedNotice) {
@@ -124,7 +138,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     tapCountRef.current += 1;
     if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
 
-    if (tapCountRef.current >= 15) {
+    if (tapCountRef.current >= secretTapThreshold) {
       tapCountRef.current = 0;
       setError(null);
       setTwoStepRequired(false);
@@ -390,6 +404,61 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center px-6 py-6">
+        {maintenanceLocked ? (
+          <div className="w-full max-w-md bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 rounded-3xl p-7 sm:p-9 text-center space-y-5 shadow-lg">
+            <div className="flex flex-col items-center gap-3">
+              <div
+                onClick={isTapTarget('logo') ? handleAppNameTap : undefined}
+                className={isTapTarget('logo') ? 'cursor-pointer select-none active:scale-95 transition-transform' : 'select-none'}
+              >
+                <BrandLogo
+                  size="lg"
+                  showWordmark={false}
+                  logoUrl={siteConfig.logoUrl}
+                  appName={appName}
+                  accentColor={accent}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={isTapTarget('app_name') ? handleAppNameTap : undefined}
+                style={{ color: darkMode ? '#87CEEB' : accent }}
+                className="font-display text-2xl font-extrabold tracking-tight select-none focus:outline-none"
+              >
+                {appName}
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={isTapTarget('maintenance_badge') ? handleAppNameTap : undefined}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-semibold select-none"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Scheduled Maintenance</span>
+              </button>
+
+              <h1
+                onClick={isTapTarget('headline') ? handleAppNameTap : undefined}
+                style={{ textWrap: 'balance' }}
+                className="font-display text-2xl font-bold text-[#102A43] dark:text-white leading-tight select-none"
+              >
+                {siteConfig.maintenanceTitle?.trim() || `${appName} is Under Maintenance`}
+              </h1>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {siteConfig.maintenanceMessage ||
+                  `${appName} is undergoing planned infrastructure upgrades. Your chats and media remain safely preserved and service will resume shortly.`}
+              </p>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              All messaging, calling, and sign-in actions are temporarily paused until maintenance completes.
+            </div>
+          </div>
+        ) : (
+        <>
         {view === 'suspended' && suspendedState && (
           <div className="w-full max-w-md bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 text-center space-y-5 shadow-lg">
             <div className="w-16 h-16 mx-auto rounded-full bg-red-500/15 text-red-500 flex items-center justify-center">
@@ -481,23 +550,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
         {view === 'welcome' && (
           <div className="w-full max-w-md flex flex-col items-center text-center">
-            <button
-              type="button"
-              onClick={handleAppNameTap}
-              className="flex flex-col items-center gap-2 font-display text-4xl sm:text-5xl font-extrabold tracking-tight select-none cursor-pointer focus:outline-none py-2 px-4 rounded-2xl active:scale-95 transition-transform"
-              style={{ color: darkMode ? '#87CEEB' : accent }}
-            >
+            <div className="flex flex-col items-center gap-2 py-2 px-4">
               {siteConfig.logoUrl && (
-                <BrandLogo
-                  size="lg"
-                  showWordmark={false}
-                  logoUrl={siteConfig.logoUrl}
-                  appName={appName}
-                  accentColor={accent}
-                />
+                <button
+                  type="button"
+                  onClick={isTapTarget('logo') ? handleAppNameTap : undefined}
+                  className="select-none cursor-pointer focus:outline-none active:scale-95 transition-transform"
+                >
+                  <BrandLogo
+                    size="lg"
+                    showWordmark={false}
+                    logoUrl={siteConfig.logoUrl}
+                    appName={appName}
+                    accentColor={accent}
+                  />
+                </button>
               )}
-              <span>{appName}</span>
-            </button>
+              <button
+                type="button"
+                onClick={isTapTarget('app_name') ? handleAppNameTap : undefined}
+                className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight select-none cursor-pointer focus:outline-none active:scale-95 transition-transform"
+                style={{ color: darkMode ? '#87CEEB' : accent }}
+              >
+                {appName}
+              </button>
+            </div>
 
             <ul className="mt-8 w-full space-y-5 text-left">
               {siteConfig.welcomeBullets.map((bullet, idx) => (
@@ -510,7 +587,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               ))}
             </ul>
 
-            <p className="mt-9 text-lg font-medium text-slate-500 dark:text-slate-400">
+            <p
+              onClick={isTapTarget('headline') ? handleAppNameTap : undefined}
+              className="mt-9 text-lg font-medium text-slate-500 dark:text-slate-400 select-none"
+            >
               {siteConfig.tagline || 'Be Private'}
             </p>
 
@@ -1058,9 +1138,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </form>
           </div>
         )}
+        </>
+        )}
       </main>
 
-      <footer className="pb-5 px-6 text-center text-[11px] text-slate-400">
+      <footer
+        onClick={isTapTarget('footer') ? handleAppNameTap : undefined}
+        className="pb-5 px-6 text-center text-[11px] text-slate-400 select-none"
+      >
         {siteConfig.footerText || `${appName} Communication Platform`}
       </footer>
 
